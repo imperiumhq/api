@@ -6,6 +6,7 @@ import { isPanelMethod, panelCall, permissionFor } from '../plugins/panel'
 import { adminView, allPlugins, clientView, getPlugin, publicSettings, type PluginRow } from '../plugins/registry'
 import type { PluginManifest } from '../plugins/sdk/manifest'
 import { assetPath } from '../plugins/store'
+import { revocationStatus, verifiedOnly, verifiedOnlyForced } from '../plugins/verify'
 import { forward, kvDelete, kvGet, kvList, kvSet, runtimeState } from '../plugins/supervisor'
 
 export const plugins = new Hono()
@@ -15,7 +16,8 @@ plugins.get('/plugins', async (c) => {
   const rows = await allPlugins()
   const theme = rows.find((r) => r.kind === 'theme' && r.enabled && r.default_theme)
   const items = u.admin ? rows.map((r) => adminView(r, runtimeState(r.id))) : rows.filter((r) => r.enabled).map(clientView)
-  return c.json({ items, theme: theme ? clientView(theme) : null })
+  const policy = u.admin ? { verifiedOnly: await verifiedOnly(), forced: verifiedOnlyForced(), revocations: await revocationStatus() } : undefined
+  return c.json({ items, theme: theme ? clientView(theme) : null, ...(policy ? { policy } : {}) })
 })
 
 const TYPES: Record<string, string> = {

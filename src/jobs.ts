@@ -5,6 +5,7 @@ import { adminGame, unbanIdCommand } from './lib/gamecmd'
 import { enterprise } from './lib/license'
 import { ONLINE } from './lib/nodes'
 import { runDueJobs } from './plugins/supervisor'
+import { checkRevocations } from './plugins/verify'
 
 type BanRow = { id: string; server_id: string; player_id: string | null; identifier: string; name: string; uuid: string; node_id: string; game: string; software: string; online: boolean }
 
@@ -99,7 +100,11 @@ export async function pluginJobs() {
   return runDueJobs()
 }
 
-export const jobs = { liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs }
+export async function pluginRevocations() {
+  return checkRevocations()
+}
+
+export const jobs = { liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginRevocations }
 
 export async function runJobs(db: Sql = sql) {
   const out: Record<string, unknown> = {}
