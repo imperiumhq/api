@@ -93,8 +93,8 @@ describe('github', () => {
   })
 
   test('repo names and urls', () => {
-    expect(parseRepo('survivalsmp/server-config')).toBe('survivalsmp/server-config')
-    expect(parseRepo('https://github.com/survivalsmp/server-config.git')).toBe('survivalsmp/server-config')
+    expect(parseRepo('example/server-config')).toBe('example/server-config')
+    expect(parseRepo('https://github.com/example/server-config.git')).toBe('example/server-config')
     expect(parseRepo('github.com/a/b/')).toBe('a/b')
     expect(parseRepo('not a repo')).toBeNull()
     expect(parseRepo('a/..')).toBeNull()

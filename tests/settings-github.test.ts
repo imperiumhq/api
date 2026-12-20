@@ -16,7 +16,7 @@ beforeEach(() =>
 )
 afterEach(() => useGithubFetch())
 
-const repo = { repository: 'https://github.com/survivalsmp/server-config.git', branch: 'main', targetDir: '/plugins', keep: 'LuckPerms, CoreProtect/database.db', autoDeploy: true, after: 'restart' }
+const repo = { repository: 'https://github.com/example/server-config.git', branch: 'main', targetDir: '/plugins', keep: 'LuckPerms, CoreProtect/database.db', autoDeploy: true, after: 'restart' }
 
 async function connect(w: Awaited<ReturnType<typeof world>>, extra: Record<string, unknown> = {}) {
   const r = await api('POST', '/servers/smp00001/github', { cookie: w.cookie, body: { ...repo, ...extra } })
@@ -40,7 +40,7 @@ describe('repositories', () => {
     const w = await world()
     const r = await connect(w, { token: 'ghp_abcdefghijklmnopqrstuvwxyz0123' })
     expect(r.secret).toMatch(/^whsec_[A-Za-z0-9]{24}$/)
-    expect(r.repo).toMatchObject({ name: 'server-config', repository: 'survivalsmp/server-config', branch: 'main', sourceDir: '/', targetDir: '/plugins', mode: 'overwrite', keep: ['LuckPerms', 'CoreProtect/database.db'], private: true, autoDeploy: true, after: 'restart' })
+    expect(r.repo).toMatchObject({ name: 'server-config', repository: 'example/server-config', branch: 'main', sourceDir: '/', targetDir: '/plugins', mode: 'overwrite', keep: ['LuckPerms', 'CoreProtect/database.db'], private: true, autoDeploy: true, after: 'restart' })
     expect(r.repo.webhookUrl).toEndWith(`/api/hooks/github/${r.repo.id}`)
     const [row] = await sql`select token_enc, webhook_secret_enc from git_repos`
     expect(await open(row.token_enc)).toBe('ghp_abcdefghijklmnopqrstuvwxyz0123')
@@ -86,7 +86,7 @@ describe('deploys', () => {
     expect(d.status).toBe(201)
     expect(d.data).toMatchObject({ status: 'success', trigger: 'manual', commit: '4f9c2e1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', message: 'Raise spawn protection', author: 'owner', error: null })
     const pull = calls.find((c) => c.path.endsWith('/files/pull'))!
-    expect(pull.body).toEqual({ root: '/.imperium-deploy-1', url: 'https://codeload.github.com/survivalsmp/server-config/tar.gz/main', file_name: 'source.tar.gz' })
+    expect(pull.body).toEqual({ root: '/.imperium-deploy-1', url: 'https://codeload.github.com/example/server-config/tar.gz/main', file_name: 'source.tar.gz' })
     const renames = calls.filter((c) => c.path.endsWith('/files/rename')).map((c) => (c.body as any).files[0])
     expect(renames).toEqual([
       { from: '.imperium-deploy-1/server-config-main/Essentials', to: 'plugins/Essentials' },
