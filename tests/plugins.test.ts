@@ -431,6 +431,10 @@ describe('assets and the plugin list', () => {
     expect((await api('GET', '/plugins', { cookie: a.cookie })).data.items).toHaveLength(1)
     expect((await api('GET', '/plugins')).status).toBe(401)
     expect((await raw('GET', '/plugins/acme.notes/asset/client.js')).status).toBe(404)
+    expect((await raw('GET', '/plugins/acme.notes/asset/client.js', { headers: { cookie: w.cookie } })).status).toBe(404)
+    const own = await raw('GET', '/plugins/acme.notes/asset/client.js', { headers: { cookie: a.cookie } })
+    expect(own.status).toBe(200)
+    expect(own.headers.get('cache-control')).toBe('private, no-store')
   })
 })
 

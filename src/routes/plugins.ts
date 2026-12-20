@@ -42,14 +42,15 @@ const TYPES: Record<string, string> = {
 
 const ASSET_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
 
-async function enabledPlugin(id: string) {
+async function enabledPlugin(id: string, adminSeesAll = false) {
   const row = /^[a-z0-9.-]{1,48}$/.test(id) ? await getPlugin(id) : null
-  if (!row || !row.enabled) throw notFound('Plugin')
+  if (!row || (!row.enabled && !adminSeesAll)) throw notFound('Plugin')
   return row
 }
 
 plugins.get('/plugins/:id/asset/*', async (c) => {
-  const row = await enabledPlugin(c.req.param('id'))
+  const auth = c.get('auth')
+  const row = await enabledPlugin(c.req.param('id'), !!auth?.user.admin && !auth.user.suspended)
   const prefix = `/api/plugins/${row.id}/asset/`
   const rawPath = c.req.path.startsWith(prefix) ? c.req.path.slice(prefix.length) : ''
   let rel: string
@@ -66,7 +67,7 @@ plugins.get('/plugins/:id/asset/*', async (c) => {
   const etag = `"${info.sri}"`
   const headers: Record<string, string> = {
     'content-type': type ?? 'application/octet-stream',
-    'cache-control': c.req.query('v') ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
+    'cache-control': !row.enabled ? 'private, no-store' : c.req.query('v') ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
     etag,
     'x-content-type-options': 'nosniff',
     'content-security-policy': ASSET_CSP,
