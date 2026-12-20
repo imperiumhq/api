@@ -129,6 +129,8 @@ test('allowed routes still refuse the dangerous parts', async () => {
   await deny('PUT', '/admin/plugins/acme.player-notes/settings', {})
   await deny('POST', '/plugins/acme.other/rpc', { method: 'settings.get' })
   await deny('POST', `/servers/${smp}/power`, { signal: 'start', extra: 1 })
+  for (const extra of [{ owner: p.user }, { startup: 'sh' }, { allocation: '1' }, { allocations: ['1'] }, { threads: '0' }, { ioWeight: 100 }, { oomKiller: true }, { start: true }, { databases: 5 }])
+    await deny('POST', '/servers', { name: 'Demo', template: '1', node: '1', memory: 1024, disk: 1024, ...extra })
   expect((await api('PATCH', `/admin/users/${p.user}`, { cookie, body: { name: 'Alex R.' } })).status).toBe(200)
 })
 
