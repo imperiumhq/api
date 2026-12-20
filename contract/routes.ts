@@ -69,7 +69,7 @@ export const catalog = [
 
 export const servers = [
   r('GET', '/servers', 'self'),
-  r('POST', '/servers', 'self'),
+  r('POST', '/servers', 'self', 'both', 'POST /api/servers'),
   s('GET', '', 'console.read'),
   s('PUT', '/place', 'console.read'),
   s('GET', '/ws-token', 'console.read', 'both', 'POST /api/servers/{uuid}/tokens'),

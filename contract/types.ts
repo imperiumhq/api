@@ -43,6 +43,33 @@ export type CardLimits = { memoryMiB: number; cpuPct: number; diskMiB: number }
 
 export type Limits = { memoryMiB: number; swapMiB: number; diskMiB: number; cpuPct: number; databases: number; backups: number; ports: number }
 
+export type CreateServerBody = {
+  name: string
+  description?: string
+  template: string
+  node?: string
+  location?: string
+  memory: number
+  disk: number
+  cpu?: number
+  swap?: number
+  image?: string
+  variables?: Record<string, string>
+  port?: number
+  subdomain?: string | { name: string; zone: string }
+  owner?: string
+  databases?: number
+  backups?: number
+  ports?: number
+  startup?: string
+  allocation?: string
+  allocations?: string[]
+  threads?: string | null
+  ioWeight?: number
+  oomKiller?: boolean
+  start?: boolean
+}
+
 export type Server = ServerCard & {
   uuid: string
   description: string
