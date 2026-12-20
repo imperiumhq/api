@@ -1,6 +1,8 @@
 import { Hono } from 'hono'
 import { secureHeaders } from 'hono/secure-headers'
 import { ee } from '../ee'
+import { useDemo } from './demo'
+import { demoInfo } from './demo/routes'
 import { authenticate } from './lib/auth'
 import { onError } from './lib/http'
 import { account } from './routes/account'
@@ -25,6 +27,8 @@ export function createApp() {
   app.onError(onError)
   app.notFound((c) => c.json({ error: { code: 'not_found', message: 'No such route.' } }, 404))
   app.get('/health', (c) => c.json({ ok: true }))
+  useDemo(app)
+  app.route('/', demoInfo)
   for (const r of [auth, account, catalog, servers, files, content, players, backups, automation, settings, admin, daemon, plugins]) app.route('/', r)
   app.route('/', ee)
   usePanelApp(app)

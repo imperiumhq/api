@@ -1,4 +1,5 @@
 import { createApp } from './app'
+import { isDemo, startDemo } from './demo'
 import { startJobs } from './jobs'
 import { sql } from './lib/db'
 import { migrate } from './lib/migrate'
@@ -9,7 +10,8 @@ if (applied.length) console.log(`applied ${applied.join(', ')}`)
 
 const port = Number(process.env.PORT ?? 3080)
 Bun.serve({ port, fetch: createApp().fetch })
-if (process.env.NODE_ENV !== 'test') {
+if (isDemo()) await startDemo()
+else if (process.env.NODE_ENV !== 'test') {
   startJobs(Number(process.env.JOB_INTERVAL_MS ?? 60_000))
   void startAll()
   for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => void stopAll().finally(() => process.exit(0)))
