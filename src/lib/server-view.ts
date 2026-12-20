@@ -109,18 +109,18 @@ export async function livePower(rows: { uuid: string; node_id: string }[]): Prom
   return out
 }
 
-export async function liveUsage(ids: string[]): Promise<Map<string, { cpuPct: number | null; memMiB: number | null }>> {
-  const out = new Map<string, { cpuPct: number | null; memMiB: number | null }>()
+export async function liveUsage(ids: string[]): Promise<Map<string, { cpuPct: number | null; memMiB: number | null; players: number | null }>> {
+  const out = new Map<string, { cpuPct: number | null; memMiB: number | null; players: number | null }>()
   if (!ids.length) return out
   const rows = await sql`
-    select distinct on (server_id) server_id::text, cpu_pct, mem_mib from usage_samples
+    select distinct on (server_id) server_id::text, cpu_pct, mem_mib, players from usage_samples
     where server_id = any(${ids}::bigint[]) and at > now() - interval '15 minutes' order by server_id, at desc`
   const n = (v: unknown) => (v === null || v === undefined ? null : Math.round(Number(v) * 10) / 10)
-  for (const r of rows) out.set(r.server_id, { cpuPct: n(r.cpu_pct), memMiB: n(r.mem_mib) })
+  for (const r of rows) out.set(r.server_id, { cpuPct: n(r.cpu_pct), memMiB: n(r.mem_mib), players: r.players === null || r.players === undefined ? null : Number(r.players) })
   return out
 }
 
-export const toCard = (r: CardRow, userId: string, power: Power = 'offline', usage?: { cpuPct: number | null; memMiB: number | null }): ServerCard => ({
+export const toCard = (r: CardRow, userId: string, power: Power = 'offline', usage?: { cpuPct: number | null; memMiB: number | null; players?: number | null }): ServerCard => ({
   id: r.short_id,
   name: r.name,
   game: r.game,
@@ -131,7 +131,7 @@ export const toCard = (r: CardRow, userId: string, power: Power = 'offline', usa
   node: r.node_name,
   status: r.status,
   power,
-  players: 0,
+  players: power === 'running' ? (usage?.players ?? 0) : 0,
   slots: r.slots,
   folder: r.folder,
   tags: r.tags ?? [],
