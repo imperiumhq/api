@@ -1,0 +1,152 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { open } from '../src/lib/crypto'
+import { sql } from '../src/lib/db'
+import { useResolver } from '../src/lib/dns'
+import { ApiError } from '../src/lib/http'
+import { settled } from '../src/routes/settings/imports'
+import { api, calls, reply, signIn, user, world } from './helpers'
+
+async function member(serverId: string, permissions: string[]) {
+  const u = await user()
+  await sql`insert into server_members (server_id, user_id, permissions) values (${serverId}, ${u.id}, ${permissions})`
+  return { ...u, cookie: await signIn(u.id) }
+}
+
+const hosts: Record<string, string[]> = { 'files.oldhost.com': ['45.137.98.20'], 'cdn.example.com': ['93.184.216.34'], 'internal.example.com': ['10.0.0.5'] }
+
+beforeEach(() =>
+  useResolver({
+    resolve4: async (h) => hosts[h] ?? [],
+    resolve6: async () => [],
+    resolveCname: async () => [],
+    resolveSrv: async () => [],
+    resolveTxt: async () => [],
+  }),
+)
+afterEach(() => useResolver())
+
+describe('import profiles', () => {
+  test('save, keep secrets, update and remove', async () => {
+    const w = await world()
+    const put = await api('PUT', '/servers/smp00001/imports/profiles', { cookie: w.cookie, body: { profiles: [{ name: 'Old host', protocol: 'sftp', host: 'files.oldhost.com', port: 2022, username: 'smp_4821', secret: 'p4ss' }] } })
+    expect(put.status).toBe(200)
+    const p = put.data.items[0]
+    expect(p).toMatchObject({ name: 'Old host', protocol: 'sftp', host: 'files.oldhost.com', port: 2022, username: 'smp_4821', path: '/', keyAuth: false, hasSecret: true })
+    expect(JSON.stringify(put.data)).not.toContain('p4ss')
+    const [row] = await sql`select secret_enc from import_profiles`
+    expect(await open(row.secret_enc)).toBe('p4ss')
+    const again = await api('PUT', '/servers/smp00001/imports/profiles', { cookie: w.cookie, body: { profiles: [{ ...p, name: 'Renamed' }, { name: 'FTP', protocol: 'ftp', host: 'cdn.example.com', username: 'u' }] } })
+    expect(again.data.items.map((x: any) => [x.name, x.hasSecret, x.port])).toEqual([['Renamed', true, 2022], ['FTP', false, 21]])
+    const cleared = await api('PUT', '/servers/smp00001/imports/profiles', { cookie: w.cookie, body: { profiles: [{ ...p, secret: null }] } })
+    expect(cleared.data.items).toEqual([{ ...p, hasSecret: false }])
+    expect((await api('GET', '/servers/smp00001/imports/profiles', { cookie: w.cookie })).data.items.length).toBe(1)
+    expect((await api('PUT', '/servers/smp00001/imports/profiles', { cookie: w.cookie, body: { profiles: [] } })).data.items).toEqual([])
+  })
+
+  test('validation', async () => {
+    const w = await world()
+    const put = (profiles: unknown) => api('PUT', '/servers/smp00001/imports/profiles', { cookie: w.cookie, body: { profiles } })
+    expect((await put('nope')).status).toBe(422)
+    expect((await put([{ name: 'x', protocol: 'scp', host: 'a.com', username: 'u' }])).status).toBe(422)
+    expect((await put([{ name: 'x', host: 'a b', username: 'u' }])).status).toBe(422)
+    expect((await put([{ name: 'x', host: 'a.com', username: 'u', path: '../etc' }])).status).toBe(422)
+    expect((await put([{ id: '999', name: 'x', host: 'a.com', username: 'u' }])).status).toBe(422)
+    expect((await put(Array.from({ length: 11 }, (_, i) => ({ name: `p${i}`, host: 'a.com', username: 'u' })))).status).toBe(422)
+  })
+})
+
+describe('import test and run', () => {
+  test('private hosts are refused after DNS, SFTP is not supported yet', async () => {
+    const w = await world()
+    const t = (body: unknown) => api('POST', '/servers/smp00001/imports/test', { cookie: w.cookie, body })
+    expect((await t({ protocol: 'sftp', host: 'internal.example.com', port: 22, username: 'u' })).status).toBe(422)
+    expect((await t({ protocol: 'sftp', host: '127.0.0.1', username: 'u' })).data.error.message).toContain('private network')
+    const ok = await t({ protocol: 'sftp', host: 'files.oldhost.com', username: 'u' })
+    expect(ok.status).toBe(503)
+    expect(ok.data.error.code).toBe('not_supported')
+    expect((await t({ url: 'http://internal.example.com/world.zip' })).status).toBe(422)
+    expect((await t({ url: 'https://cdn.example.com/world.zip' })).data).toEqual({ ok: true, kind: 'url', url: 'https://cdn.example.com/world.zip' })
+    const run = await api('POST', '/servers/smp00001/imports', { cookie: w.cookie, body: { protocol: 'sftp', host: 'files.oldhost.com', username: 'u' } })
+    expect(run.status).toBe(503)
+    expect((await sql`select 1 from imports`).length).toBe(0)
+    expect(calls.length).toBe(0)
+  })
+
+  test('saved profiles are checked too', async () => {
+    const w = await world()
+    await sql`insert into import_profiles (server_id, name, protocol, host, port, username) values (${w.server.id}, 'bad', 'sftp', 'internal.example.com', 22, 'u')`
+    const [p] = await sql`select id::text from import_profiles`
+    expect((await api('POST', '/servers/smp00001/imports/test', { cookie: w.cookie, body: { profile: p.id } })).status).toBe(422)
+  })
+
+  test('URL imports pull, unpack and finish', async () => {
+    const w = await world()
+    reply('POST /api/servers/.*/files/pull', { path: '/world/world.zip', bytes: 4096 })
+    const r = await api('POST', '/servers/smp00001/imports', { cookie: w.cookie, body: { url: 'https://cdn.example.com/world.zip', targetDir: '/world' } })
+    expect(r.status).toBe(202)
+    expect(r.data).toMatchObject({ status: 'running', bytesDone: 0, targetDir: '/world', error: null, finishedAt: null })
+    await settled(r.data.id)
+    const list = await api('GET', '/servers/smp00001/imports', { cookie: w.cookie })
+    expect(list.status).toBe(200)
+    expect(list.data.items).toHaveLength(1)
+    expect(list.data.items[0]).toMatchObject({ id: r.data.id, status: 'done', bytesDone: 4096, targetDir: '/world', error: null })
+    expect(list.data.items[0].finishedAt).not.toBeNull()
+    const u = w.server.uuid
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([`POST /api/servers/${u}/files/create-directory`, `POST /api/servers/${u}/files/pull`, `POST /api/servers/${u}/files/decompress`, `POST /api/servers/${u}/files/delete`])
+    expect(calls[1]!.body).toEqual({ root: '/world', url: 'https://cdn.example.com/world.zip' })
+    expect(calls[2]!.body).toEqual({ root: '/world', file: 'world.zip' })
+  })
+
+  test('a failed pull is recorded and the next import can start', async () => {
+    const w = await world()
+    reply('POST /api/servers/.*/files/pull', () => {
+      throw new ApiError(502, 'daemon_error', 'https://cdn.example.com/x.jar answered 404 Not Found')
+    })
+    const r = await api('POST', '/servers/smp00001/imports', { cookie: w.cookie, body: { url: 'https://cdn.example.com/x.jar' } })
+    expect(r.status).toBe(202)
+    await settled(r.data.id)
+    const [row] = await sql`select status, error from imports where id = ${r.data.id}`
+    expect(row.status).toBe('failed')
+    expect(row.error).toContain('404')
+    expect(calls.some((c) => c.path.endsWith('decompress'))).toBe(false)
+    expect((await api('POST', '/servers/smp00001/imports', { cookie: w.cookie, body: { url: 'https://cdn.example.com/y.jar' } })).status).toBe(202)
+  })
+
+  test('cancel only stops running imports', async () => {
+    const w = await world()
+    const [running] = await sql`insert into imports (server_id, source_url, status) values (${w.server.id}, 'https://cdn.example.com/a.zip', 'running') returning id::text`
+    expect((await api('POST', '/servers/smp00001/imports', { cookie: w.cookie, body: { url: 'https://cdn.example.com/b.zip' } })).status).toBe(409)
+    expect((await api('DELETE', `/servers/smp00001/imports/${running.id}`, { cookie: w.cookie })).status).toBe(204)
+    expect((await sql`select status from imports`)[0].status).toBe('cancelled')
+    expect((await api('DELETE', `/servers/smp00001/imports/${running.id}`, { cookie: w.cookie })).status).toBe(409)
+    expect((await api('DELETE', '/servers/smp00001/imports/424242', { cookie: w.cookie })).status).toBe(404)
+  })
+
+  test('cancel aborts a running import between steps', async () => {
+    const w = await world()
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    reply('POST /api/servers/.*/files/pull', async () => {
+      await gate
+      return { path: '/world.zip', bytes: 10 }
+    })
+    const r = await api('POST', '/servers/smp00001/imports', { cookie: w.cookie, body: { url: 'https://cdn.example.com/world.zip' } })
+    expect(r.status).toBe(202)
+    for (let i = 0; i < 100 && !calls.some((c) => c.path.endsWith('files/pull')); i++) await Bun.sleep(5)
+    expect((await api('DELETE', `/servers/smp00001/imports/${r.data.id}`, { cookie: w.cookie })).status).toBe(204)
+    release()
+    await settled(r.data.id)
+    const [row] = await sql`select status, bytes_done from imports where id = ${r.data.id}`
+    expect(row.status).toBe('cancelled')
+    expect(Number(row.bytes_done)).toBe(0)
+    expect(calls.some((c) => c.path.endsWith('decompress'))).toBe(false)
+  })
+
+  test('needs settings.import', async () => {
+    const w = await world()
+    const m = await member(w.server.id, ['files.write'])
+    expect((await api('GET', '/servers/smp00001/imports/profiles', { cookie: m.cookie })).status).toBe(403)
+    expect((await api('GET', '/servers/smp00001/imports', { cookie: m.cookie })).status).toBe(403)
+    expect((await api('POST', '/servers/smp00001/imports', { cookie: m.cookie, body: { url: 'https://cdn.example.com/a.zip' } })).status).toBe(403)
+  })
+})
