@@ -1,0 +1,253 @@
+import { Hono } from 'hono'
+import type { Context } from 'hono'
+import { bad, body, bool, int, notFound, str } from '../lib/http'
+import { camel, daemonOf, mint, raw } from '../lib/server-view'
+import { access, log, type Access } from '../lib/servers'
+
+export const files = new Hono()
+
+export function cleanPath(input: unknown, field = 'path', fallback?: string): string {
+  if (input === undefined || input === null || input === '') {
+    if (fallback !== undefined) return fallback
+    throw bad(`${field} is required.`, field)
+  }
+  if (typeof input !== 'string') throw bad(`${field} must be text.`, field)
+  if (input.includes('\0')) throw bad(`${field} has a character that can't be in a file name.`, field)
+  if (input.length > 4096) throw bad(`${field} is too long.`, field)
+  const out: string[] = []
+  for (const part of input.replace(/\\/g, '/').split('/')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') {
+      if (!out.length) throw bad(`${field} points outside the server's folder.`, field)
+      out.pop()
+      continue
+    }
+    out.push(part)
+  }
+  return `/${out.join('/')}`
+}
+
+const relative = (input: unknown, field: string) => {
+  const p = cleanPath(input, field).slice(1)
+  if (!p) throw bad(`${field} can't be the server's folder itself.`, field)
+  return p
+}
+
+const list = (v: unknown, field: string, max = 1000) => {
+  if (!Array.isArray(v) || !v.length) throw bad(`Pick at least one file.`, field)
+  if (v.length > max) throw bad(`You can pick at most ${max} files at once.`, field)
+  return v
+}
+
+const plainName = (v: unknown, field: string) => {
+  const n = str(v, field, { max: 255 })
+  if (n === '.' || n === '..' || n.includes('/') || n.includes('\\') || n.includes('\0')) throw bad(`${field} must be a plain name without slashes.`, field)
+  return n
+}
+
+const at = (a: Access, rest: string) => `/api/servers/${a.server.uuid}/files/${rest}`
+const ip = (c: Context) => c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || undefined
+
+files.get('/servers/:id/files', async (c) => {
+  const a = await access(c, 'files.read')
+  const directory = cleanPath(c.req.query('directory') ?? c.req.query('path'), 'directory', '/')
+  const d = await daemonOf(a)
+  const items = await d.call<unknown[]>('GET', at(a, 'list-directory'), undefined, { directory })
+  return c.json({ directory, items: camel(Array.isArray(items) ? items : []) })
+})
+
+files.get('/servers/:id/files/contents', async (c) => {
+  const a = await access(c, 'files.read-content')
+  const file = cleanPath(c.req.query('file'), 'file')
+  const content = await raw(a.server.node_id, 'GET', at(a, 'contents'), undefined, { file })
+  return c.json({ file, content })
+})
+
+files.put('/servers/:id/files/contents', async (c) => {
+  const a = await access(c, 'files.write')
+  const b = await body<Record<string, unknown>>(c)
+  const file = cleanPath(b.file, 'file')
+  if (file === '/') throw bad("file can't be the server's folder itself.", 'file')
+  if (typeof b.content !== 'string') throw bad('content must be text.', 'content')
+  if (b.content.length > 32 * 1024 * 1024) throw bad('That file is too big to save from the editor.', 'content')
+  await raw(a.server.node_id, 'POST', at(a, 'write'), b.content, { file })
+  await log(a, 'file.write', file, {}, ip(c))
+  return c.json({ file })
+})
+
+files.post('/servers/:id/files/upload-url', async (c) => {
+  const a = await access(c, 'files.write')
+  const b = await body<Record<string, unknown>>(c)
+  const directory = cleanPath(b.directory ?? b.path, 'directory', '/')
+  const m = await mint(a, 'upload')
+  const u = new URL(`${m.base}${m.path || `/upload/file?token=${encodeURIComponent(m.token)}`}`)
+  u.searchParams.set('directory', directory)
+  await log(a, 'file.upload', directory, {}, ip(c))
+  return c.json({ url: u.toString(), expiresAt: m.expiresAt })
+})
+
+files.get('/servers/:id/files/download-url', async (c) => {
+  const a = await access(c, 'files.read-content')
+  const file = cleanPath(c.req.query('file'), 'file')
+  if (file === '/') throw bad("file can't be the server's folder itself.", 'file')
+  const m = await mint(a, 'download', { file })
+  await log(a, 'file.download', file, {}, ip(c))
+  return c.json({ url: `${m.base}${m.path || `/download/file?token=${encodeURIComponent(m.token)}`}`, expiresAt: m.expiresAt })
+})
+
+files.post('/servers/:id/files/folder', async (c) => {
+  const a = await access(c, 'files.write')
+  const b = await body<Record<string, unknown>>(c)
+  const path = cleanPath(b.path ?? b.root, 'path', '/')
+  const name = plainName(b.name, 'name')
+  const d = await daemonOf(a)
+  await d.call('POST', at(a, 'create-directory'), { name, path })
+  await log(a, 'file.folder', `${path === '/' ? '' : path}/${name}`, {}, ip(c))
+  return c.json({ path: `${path === '/' ? '' : path}/${name}` })
+})
+
+files.put('/servers/:id/files/rename', async (c) => {
+  const a = await access(c, 'files.write')
+  const b = await body<Record<string, unknown>>(c)
+  const root = cleanPath(b.root, 'root', '/')
+  const items = list(b.files, 'files').map((f, i) => {
+    if (!f || typeof f !== 'object') throw bad('Each rename needs from and to.', `files.${i}`)
+    const r = f as Record<string, unknown>
+    return { from: relative(r.from, `files.${i}.from`), to: relative(r.to, `files.${i}.to`) }
+  })
+  const d = await daemonOf(a)
+  const res = await d.call<{ renamed?: number }>('PUT', at(a, 'rename'), { root, files: items })
+  await log(a, 'file.rename', root, { files: items }, ip(c))
+  return c.json({ renamed: res?.renamed ?? items.length })
+})
+
+files.post('/servers/:id/files/copy', async (c) => {
+  const a = await access(c, 'files.write')
+  const b = await body<Record<string, unknown>>(c)
+  const location = cleanPath(b.location ?? b.file, 'location')
+  if (location === '/') throw bad("location can't be the server's folder itself.", 'location')
+  const d = await daemonOf(a)
+  const res = await d.call<{ path?: string }>('POST', at(a, 'copy'), { location })
+  await log(a, 'file.copy', location, {}, ip(c))
+  return c.json({ path: res?.path ?? null })
+})
+
+files.post('/servers/:id/files/chmod', async (c) => {
+  const a = await access(c, 'files.write')
+  const b = await body<Record<string, unknown>>(c)
+  const root = cleanPath(b.root, 'root', '/')
+  const items = list(b.files, 'files').map((f, i) => {
+    if (!f || typeof f !== 'object') throw bad('Each change needs a file and a mode.', `files.${i}`)
+    const r = f as Record<string, unknown>
+    const mode = typeof r.mode === 'number' ? r.mode.toString(8) : str(r.mode, `files.${i}.mode`)
+    if (!/^[0-7]{3,4}$/.test(mode)) throw bad('mode must look like 644 or 0755.', `files.${i}.mode`)
+    return { file: relative(r.file, `files.${i}.file`), mode }
+  })
+  const d = await daemonOf(a)
+  await d.call('POST', at(a, 'chmod'), { root, files: items })
+  return c.json({ ok: true })
+})
+
+files.post('/servers/:id/files/delete', async (c) => {
+  const a = await access(c, 'files.delete')
+  const b = await body<Record<string, unknown>>(c)
+  const root = cleanPath(b.root, 'root', '/')
+  const names = list(b.files, 'files').map((f, i) => relative(f, `files.${i}`))
+  const trash = b.trash === undefined ? true : bool(b.trash, 'trash')
+  const d = await daemonOf(a)
+  await d.call('POST', at(a, 'delete'), { root, files: names, trash })
+  await log(a, 'file.delete', root, { files: names, trash }, ip(c))
+  return c.json({ ok: true })
+})
+
+const formats = ['tar_gz', 'tar.gz', 'tgz', 'tar_zst', 'tar.zst', 'tar', 'zip', 'tar_xz', 'tar.xz', 'txz', 'tar_bz2', 'tar.bz2', 'tbz2']
+
+files.post('/servers/:id/files/compress', async (c) => {
+  const a = await access(c, 'files.archive')
+  const b = await body<Record<string, unknown>>(c)
+  const root = cleanPath(b.root, 'root', '/')
+  const names = list(b.files, 'files').map((f, i) => relative(f, `files.${i}`))
+  const format = b.format === undefined || b.format === null || b.format === '' ? 'tar_gz' : str(b.format, 'format')
+  if (!formats.includes(format)) throw bad('format must be zip, tar, tar.gz, tar.zst, tar.xz or tar.bz2.', 'format')
+  const name = b.name === undefined || b.name === null || b.name === '' ? undefined : plainName(b.name, 'name')
+  const d = await daemonOf(a)
+  const res = await d.call<{ path?: string }>('POST', at(a, 'compress'), { root, files: names, format, ...(name ? { name } : {}) })
+  await log(a, 'file.compress', root, { files: names, path: res?.path ?? null }, ip(c))
+  return c.json({ path: res?.path ?? null })
+})
+
+files.post('/servers/:id/files/decompress', async (c) => {
+  const a = await access(c, 'files.archive')
+  const b = await body<Record<string, unknown>>(c)
+  const root = cleanPath(b.root, 'root', '/')
+  const file = relative(b.file, 'file')
+  const d = await daemonOf(a)
+  const res = await d.call<{ entries?: number }>('POST', at(a, 'decompress'), { root, file })
+  await log(a, 'file.decompress', `${root === '/' ? '' : root}/${file}`, { entries: res?.entries ?? null }, ip(c))
+  return c.json({ entries: res?.entries ?? null })
+})
+
+files.post('/servers/:id/files/pull', async (c) => {
+  const a = await access(c, 'files.write')
+  const b = await body<Record<string, unknown>>(c)
+  const root = cleanPath(b.root ?? b.directory, 'root', '/')
+  const url = str(b.url, 'url', { max: 2048 })
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    throw bad('url must be a full web address.', 'url')
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw bad('url must start with http:// or https://.', 'url')
+  const fileName = b.fileName === undefined || b.fileName === null || b.fileName === '' ? undefined : plainName(b.fileName, 'fileName')
+  const d = await daemonOf(a)
+  const res = await d.call<{ path?: string; bytes?: number }>('POST', at(a, 'pull'), { root, url, ...(fileName ? { file_name: fileName } : {}) })
+  await log(a, 'file.pull', url, { root, path: res?.path ?? null }, ip(c))
+  return c.json({ path: res?.path ?? null, bytes: res?.bytes ?? null })
+})
+
+files.get('/servers/:id/files/search', async (c) => {
+  const a = await access(c, 'files.read')
+  const root = cleanPath(c.req.query('root'), 'root', '/')
+  const query = str(c.req.query('query') ?? c.req.query('q'), 'query', { max: 200 })
+  const content = c.req.query('content') === '1' || c.req.query('content') === 'true'
+  const limitQ = c.req.query('limit')
+  const limit = limitQ === undefined ? 100 : int(limitQ, 'limit', { min: 1, max: 1000 })
+  const d = await daemonOf(a)
+  const found = await d.call<unknown[]>('GET', at(a, 'search'), undefined, { root, query, include_content: String(content), limit: String(limit) })
+  return c.json(camel(Array.isArray(found) ? found : []))
+})
+
+files.get('/servers/:id/files/sizes', async (c) => {
+  const a = await access(c, 'files.read')
+  const root = cleanPath(c.req.query('root'), 'root', '/')
+  const d = await daemonOf(a)
+  const sizes = await d.call<unknown[]>('GET', at(a, 'directory-sizes'), undefined, { root })
+  return c.json(camel(Array.isArray(sizes) ? sizes : []))
+})
+
+files.get('/servers/:id/files/trash', async (c) => {
+  const a = await access(c, 'files.read')
+  const d = await daemonOf(a)
+  const items = await d.call<{ id: string; path: string; deleted_at: number; bytes: number; directory: boolean }[]>('GET', at(a, 'trash'))
+  return c.json((Array.isArray(items) ? items : []).map((t) => ({ id: t.id, path: t.path, bytes: t.bytes, directory: t.directory, deletedAt: t.deleted_at ? new Date(t.deleted_at * 1000).toISOString() : null })))
+})
+
+files.post('/servers/:id/files/trash/:item/restore', async (c) => {
+  const a = await access(c, 'files.write')
+  const item = c.req.param('item')
+  if (!/^[A-Za-z0-9_.-]{1,128}$/.test(item) || item === '.' || item === '..') throw notFound('That trash item')
+  const d = await daemonOf(a)
+  const res = await d.call<{ path?: string }>('POST', at(a, `trash/${item}/restore`))
+  await log(a, 'file.trash.restore', res?.path ?? item, {}, ip(c))
+  return c.json({ path: res?.path ?? null })
+})
+
+files.delete('/servers/:id/files/trash', async (c) => {
+  const a = await access(c, 'files.delete')
+  const d = await daemonOf(a)
+  const res = await d.call<{ removed?: number }>('DELETE', at(a, 'trash'))
+  await log(a, 'file.trash.empty', '', { removed: res?.removed ?? null }, ip(c))
+  return c.json({ removed: res?.removed ?? 0 })
+})
+
