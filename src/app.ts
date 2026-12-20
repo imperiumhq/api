@@ -1,0 +1,29 @@
+import { Hono } from 'hono'
+import { secureHeaders } from 'hono/secure-headers'
+import { ee } from '../ee'
+import { authenticate } from './lib/auth'
+import { onError } from './lib/http'
+import { account } from './routes/account'
+import { admin } from './routes/admin'
+import { auth } from './routes/auth'
+import { automation } from './routes/automation'
+import { backups } from './routes/backups'
+import { catalog } from './routes/catalog'
+import { content } from './routes/content'
+import { daemon } from './routes/daemon'
+import { files } from './routes/files'
+import { players } from './routes/players'
+import { servers } from './routes/servers'
+import { settings } from './routes/settings'
+
+export function createApp() {
+  const app = new Hono().basePath('/api')
+  app.use(secureHeaders())
+  app.use(authenticate)
+  app.onError(onError)
+  app.notFound((c) => c.json({ error: { code: 'not_found', message: 'No such route.' } }, 404))
+  app.get('/health', (c) => c.json({ ok: true }))
+  for (const r of [auth, account, catalog, servers, files, content, players, backups, automation, settings, admin, daemon]) app.route('/', r)
+  app.route('/', ee)
+  return app
+}
