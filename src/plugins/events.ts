@@ -1,0 +1,32 @@
+import type { PanelEvent } from './sdk/manifest'
+import { deliver, runningPlugins } from './supervisor'
+
+const needs: Record<PanelEvent, string> = {
+  'server.started': 'servers.read',
+  'server.stopped': 'servers.read',
+  'backup.finished': 'servers.read',
+  'user.created': 'users.read',
+}
+
+export type EventPayloads = {
+  'server.started': { server: string; uuid: string; name: string; at: string }
+  'server.stopped': { server: string; uuid: string; name: string; signal: 'stop' | 'kill'; at: string }
+  'backup.finished': { server: string; uuid: string; name: string; backup: string; backupName: string; ok: boolean; bytes: number | null; error: string | null; at: string }
+  'user.created': { user: string; username: string; at: string }
+}
+
+const inflight = new Set<Promise<unknown>>()
+
+export function emit<E extends PanelEvent>(event: E, payload: Omit<EventPayloads[E], 'at'>) {
+  const full = { ...payload, at: new Date().toISOString() }
+  for (const p of runningPlugins()) {
+    if (!p.granted.includes('events') || !p.granted.includes(needs[event]) || !p.events.includes(event)) continue
+    const job = deliver(p.id, event, full).catch(() => false)
+    inflight.add(job)
+    void job.finally(() => inflight.delete(job))
+  }
+}
+
+export async function settled() {
+  while (inflight.size) await Promise.allSettled([...inflight])
+}
