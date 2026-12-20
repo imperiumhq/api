@@ -86,7 +86,6 @@ const reads = [
 ]
 
 const notes = ['acme.player-notes']
-const themes = ['acme.midnight']
 
 const writes: Record<string, Rule> = {
   'POST /auth/login': { keys: ['login', 'password', 'remember'] },
@@ -130,9 +129,6 @@ const writes: Record<string, Rule> = {
   'PUT /admin/templates/:template': {},
   'POST /admin/roles': { creates: true },
   'PUT /admin/roles/:role': {},
-  'POST /admin/plugins/:id/enable': { plugins: themes },
-  'POST /admin/plugins/:id/disable': { plugins: themes },
-  'PUT /admin/plugins/:id/default': { plugins: themes },
   'POST /plugins/:id/rpc': { plugins: notes, maxBytes: 2048 },
   'GET /plugins/:id/*': { plugins: notes },
   'POST /plugins/:id/*': { plugins: notes, creates: true, maxBytes: 4096 },

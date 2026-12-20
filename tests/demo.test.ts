@@ -109,7 +109,6 @@ test('harmless writes work and reach no daemon', async () => {
   const logs = await api('GET', `/servers/${smp}/logs?lines=5`, { cookie })
   expect(logs.data.lines.join('\n')).toContain('list')
   expect((await api('GET', `/servers/${smp}/stats`, { cookie })).data.power).toBe('stopping')
-  expect((await api('POST', '/admin/plugins/acme.midnight/disable', { cookie })).status).toBe(200)
 })
 
 test('allowed routes still refuse the dangerous parts', async () => {
@@ -125,6 +124,8 @@ test('allowed routes still refuse the dangerous parts', async () => {
   await deny('PATCH', `/servers/${smp}/settings`, { icon: 'https://example.com/a.png' })
   await deny('POST', '/admin/plugins/acme.player-notes/enable')
   await deny('POST', '/admin/plugins/acme.player-notes/disable')
+  await deny('POST', '/admin/plugins/acme.midnight/disable')
+  await deny('PUT', '/admin/plugins/acme.midnight/default', { default: true })
   await deny('PUT', '/admin/plugins/acme.player-notes/settings', {})
   await deny('POST', '/plugins/acme.other/rpc', { method: 'settings.get' })
   await deny('POST', `/servers/${smp}/power`, { signal: 'start', extra: 1 })
