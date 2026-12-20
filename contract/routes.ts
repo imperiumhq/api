@@ -257,6 +257,11 @@ export const admin = [
   r('GET', '/admin/branding', 'admin.settings'),
   r('PUT', '/admin/branding', 'admin.settings'),
   r('GET', '/branding', 'public'),
+  r('PUT', '/admin/branding/login', 'admin.settings'),
+  r('PUT', '/admin/branding/background', 'admin.settings'),
+  r('DELETE', '/admin/branding/background', 'admin.settings'),
+  r('GET', '/branding/background/:file', 'public'),
+  r('GET', '/branding/servers', 'public'),
 ]
 
 export const enterprise = [

@@ -118,8 +118,11 @@ export type SsoSettings = { oidc: OidcSettings; saml: SamlSettings; callbacks: {
 export type ScimStatus = { enabled: boolean; baseUrl: string; createdAt: Time | null; lastUsedAt: Time | null }
 export type AuditRetention = { days: number | null }
 
-export type Branding = { name: string; logoUrl: string | null; accent: string | null; hideAttribution: boolean }
-export type BrandingSettings = { name: string; logoUrl: string; accent: string; hideAttribution: boolean; hideAttributionLicensed: boolean }
+export type LoginStyle = 'centered' | 'split' | 'bleed' | 'minimal' | 'console' | 'showcase'
+export type LoginLook = { style: LoginStyle; tagline: string; background: string | null; showServers: boolean }
+export type Branding = { name: string; logoUrl: string | null; accent: string | null; hideAttribution: boolean; login: LoginLook }
+export type BrandingSettings = { name: string; logoUrl: string; accent: string; hideAttribution: boolean; hideAttributionLicensed: boolean; login: LoginLook }
+export type PublicServer = { name: string; game: string; status: 'online' | 'starting' | 'offline'; players: number | null }
 export type AuthMethods = { password: boolean; passkey: boolean; oauth: ('discord' | 'github' | 'google')[]; sso: { id: 'oidc' | 'saml'; name: string }[]; registration: 'open' | 'invite' | 'off' }
 
 export type PluginPermission = 'ui.server' | 'ui.admin' | 'ui.account' | 'servers.read' | 'servers.power' | 'console.read' | 'console.write' | 'files.read' | 'files.write' | 'players.read' | 'players.manage' | 'users.read' | 'nodes.read' | 'storage' | 'routes' | 'jobs' | 'events' | 'network'
