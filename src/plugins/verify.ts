@@ -117,8 +117,8 @@ export function revocationUrl() {
 }
 
 export async function revocationStatus() {
-  const [r] = await sql`select issued_at, fetched_at, last_error, jsonb_array_length(entries)::int as entries from plugin_revocations where id = 1`
-  return { enabled: revocationUrl() !== null, url: revocationUrl(), issuedAt: r?.issued_at ? new Date(r.issued_at).toISOString() : null, checkedAt: r?.fetched_at ? new Date(r.fetched_at).toISOString() : null, entries: r?.entries ?? 0, error: r?.last_error ?? null }
+  const [r] = await sql`select issued_at, checked_at, last_error, jsonb_array_length(entries)::int as entries from plugin_revocations where id = 1`
+  return { enabled: revocationUrl() !== null, url: revocationUrl(), issuedAt: r?.issued_at ? new Date(r.issued_at).toISOString() : null, checkedAt: r?.checked_at ? new Date(r.checked_at).toISOString() : null, entries: r?.entries ?? 0, error: r?.last_error ?? null }
 }
 
 export async function applyRevocations() {
@@ -147,8 +147,8 @@ export async function checkRevocations(opts: { force?: boolean } = {}) {
     if (text.length > 1024 * 1024) throw new Error('The revocation list is over 1 MB.')
     const list = await verifyRevocations(text, registryKeys())
     if (cur?.issued_at && Date.parse(list.issuedAt) < new Date(cur.issued_at).getTime()) throw new Error('The revocation list is older than the one this panel already has.')
-    await sql`insert into plugin_revocations (id, issued_at, entries, fetched_at, last_error) values (1, ${list.issuedAt}, ${JSON.stringify(list.entries)}::text::jsonb, now(), null)
-      on conflict (id) do update set issued_at = excluded.issued_at, entries = excluded.entries, fetched_at = now(), last_error = null`
+    await sql`insert into plugin_revocations (id, issued_at, entries, fetched_at, checked_at, last_error) values (1, ${list.issuedAt}, ${JSON.stringify(list.entries)}::text::jsonb, now(), now(), null)
+      on conflict (id) do update set issued_at = excluded.issued_at, entries = excluded.entries, fetched_at = now(), checked_at = now(), last_error = null`
   } catch (e) {
     const message = (e instanceof Error ? e.message : String(e)).slice(0, 500)
     await sql`insert into plugin_revocations (id, fetched_at, last_error) values (1, now() - interval '23 hours', ${message})

@@ -209,8 +209,13 @@ describe('revocations', () => {
       expect((await api('POST', '/admin/plugins/revocations/check', { cookie: a.cookie })).data.checked).toBe(true)
       const stale = await revocationList({ issuedAt: '2026-11-01T00:00:00Z', entries: [] })
       fakeNetwork(() => new Response(stale))
+      const good = (await api('GET', '/plugins', { cookie: a.cookie })).data.policy.revocations.checkedAt
+      expect(good).toBeString()
       expect((await api('POST', '/admin/plugins/revocations/check', { cookie: a.cookie })).data.error).toContain('older')
       expect((await sql`select enabled from plugins`)[0].enabled).toBe(true)
+      const after = (await api('GET', '/plugins', { cookie: a.cookie })).data.policy.revocations
+      expect(after.checkedAt).toBe(good)
+      expect(after.error).toContain('older')
     } finally {
       delete process.env.PLUGIN_REVOCATION_URL
     }
