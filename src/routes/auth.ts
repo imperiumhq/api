@@ -9,6 +9,7 @@ import { claimInvite } from '../lib/invites'
 import { enterprise } from '../lib/license'
 import { linkMail, panelLink, panelUrl, send } from '../lib/mail'
 import { authenticationOptions, verifyAuthentication } from '../lib/passkeys'
+import { DEMO_USERNAME, isDemo } from '../demo/mode'
 import { clientIp, limit } from '../lib/ratelimit'
 import { log } from '../lib/servers'
 import { normalizeRecovery, verifyTotp } from '../lib/totp'
@@ -59,7 +60,7 @@ auth.post('/auth/login', async (c) => {
   const remember = b.remember === undefined || b.remember === null ? true : bool(b.remember, 'remember')
   const ip = clientIp(c) ?? 'unknown'
   limit(`login:ip:${ip}`, 30, 15 * MINUTE)
-  limit(`login:account:${login}`, 10, 15 * MINUTE)
+  if (!isDemo() || login !== DEMO_USERNAME) limit(`login:account:${login}`, 10, 15 * MINUTE)
   const [u] = await sql`select id::text, password_hash, suspended_at from users where username = ${login}::citext or email = ${login}::citext limit 1`
   const ok = u?.password_hash ? await Bun.password.verify(b.password, u.password_hash) : (await Bun.password.verify(b.password, await dummyHash()), false)
   if (!u || !ok) {
