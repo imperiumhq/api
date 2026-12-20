@@ -48,6 +48,7 @@ export const schema = {
   },
   audit: { retentionDays: { kind: 'int', min: 0, max: 36500 } as Field },
   plugins: { verifiedOnly: flag },
+  login: { style: oneOf('centered', 'split', 'bleed', 'minimal', 'console', 'showcase'), tagline: text(140), showServers: flag },
 } satisfies Record<string, Spec>
 
 export type SettingKey = keyof typeof schema
@@ -70,11 +71,12 @@ export const defaults: Record<SettingKey, unknown> = {
   },
   audit: { retentionDays: 0 },
   plugins: { verifiedOnly: false },
+  login: { style: 'centered', tagline: '', showServers: false },
 }
 
 export const enterpriseKeys: readonly SettingKey[] = ['sso', 'audit']
 
-export const ownRouteKeys: readonly SettingKey[] = ['plugins']
+export const ownRouteKeys: readonly SettingKey[] = ['plugins', 'login']
 
 export const settingKeys = Object.keys(schema) as SettingKey[]
 
