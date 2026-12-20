@@ -1,0 +1,89 @@
+# Imperium API
+
+The backend for Imperium Panel: accounts, permissions, nodes, servers and every panel-only feature. Game servers themselves run in `imperiumd`.
+
+Bun, Hono and Postgres 17, with plain SQL migrations.
+
+## What is here
+
+- `src/`: the API. `src/app.ts` mounts every router under `/api`, `src/index.ts` runs migrations, starts the server and the background jobs in `src/jobs.ts`.
+- `ee/`: Imperium Enterprise. SAML and OIDC single sign-on, SCIM, audit export and retention. Source-available under `ee/LICENSE`, not the root license. Each route checks the license itself; without one they answer 402 `enterprise_required` and the rest of the panel is unaffected.
+- `db/migrations/`: the Postgres schema, applied in order on start.
+- `db/seeds/`: Pterodactyl eggs that `scripts/seed.ts` imports as templates.
+- `contract/`: the API contract the Vue panel codes against. Types, every route with the permission it checks, and which routes the daemon answers.
+- `docs/backend.md`: the conventions every route follows. Read it before changing code.
+- `docs/daemon-map.md`: what each panel page needs from the daemon, what exists, and what is missing.
+
+## Local setup
+
+You need Bun 1.5 and podman.
+
+```sh
+bun install
+scripts/dev.sh
+```
+
+`scripts/dev.sh` does everything a fresh checkout needs:
+
+1. Starts a Postgres 17 container called `imperium-dev` on `127.0.0.1:55432`, with its data in the `imperium-dev-data` volume. If the container already exists it is reused, and started if it was stopped.
+2. Writes a random `APP_KEY` to `.env.local` the first time, and loads that file every time after. Keep the file: the key unlocks every sealed secret in the database. It is gitignored.
+3. Runs the migrations and `scripts/seed.ts`. The seed is safe to run again. It makes an admin called `admin` (password from `SEED_ADMIN_PASSWORD`, or a random one printed once), a `local` location and the bundled templates.
+4. Runs `bun --watch src/index.ts` on port 3080, with `PANEL_URL=http://localhost:5191` for the Vue panel's dev server.
+
+Check it with `curl localhost:3080/api/health`. Stop it with Ctrl+C. The database keeps running; stop it with `podman stop imperium-dev`, or wipe it with `podman rm -f imperium-dev && podman volume rm imperium-dev-data`.
+
+The panel uses hash routes, so every link the API builds looks like `http://localhost:5191/#/reset?token=…` (`panelLink` in `src/lib/mail.ts`).
+
+Without mail set up, verify, reset and invite links are printed to the console so you can click them. That only happens when `NODE_ENV` is not `production`.
+
+## Environment
+
+| Variable | What it does |
+|---|---|
+| `DATABASE_URL` | Postgres connection string. |
+| `APP_KEY` | 32 random bytes, base64. Seals secrets in the database. Losing it loses them. |
+| `PORT` | HTTP port. Defaults to 3080. |
+| `PANEL_URL` | Where the Vue panel lives. Used in mail links and as the passkey origin. |
+| `API_URL` | Public address of this API, for OAuth callbacks. Defaults to `PANEL_URL`. |
+| `PANEL_NAME` | Name shown in passkey prompts. Defaults to Imperium. |
+| `NODE_ENV` | `production` stops mail links being logged. `test` keeps mail in memory. `scripts/dev.sh` uses `development`. |
+| `COOKIE_SECURE` | Set to `1` to always mark the session cookie Secure. Otherwise it is Secure when the request came over https, or over a trusted proxy (`TRUST_PROXY`) that says `X-Forwarded-Proto: https`, so LAN installs on plain http can still sign in. |
+| `TRUST_PROXY` | Set when behind a reverse proxy so `x-forwarded-for` is trusted for rate limits and logs. |
+| `RESEND_API_KEY`, `MAIL_FROM` | Mail fallback when the admin mail settings are empty. The admin settings win. |
+| `DOMAIN_ZONE`, `DOMAIN_ZONES` | Zones offered for free subdomains when none are set in the admin settings. |
+| `JOB_INTERVAL_MS` | How often background jobs run. Defaults to one minute. |
+| `SEED_ADMIN_PASSWORD` | Password for the seeded `admin`. `ADMIN_USERNAME` and `ADMIN_EMAIL` change the name and email. |
+| `SEED_LOCATION`, `SEED_LOCATION_NAME` | The seeded location. Defaults to `local` / Local. |
+| `LICENSE_PUBLIC_KEY` | Ed25519 public key (SPKI, base64) that Enterprise licenses are checked against. Release builds bake it in; empty means no license is accepted. |
+
+## Scripts
+
+| Command | What it does |
+|---|---|
+| `scripts/dev.sh` | Local Postgres, migrations, seed and the API with reload. |
+| `scripts/test.sh [files...]` | Starts a throwaway Postgres in podman, migrates it, then runs each test file in its own Bun process. With no files it runs all of them. |
+| `bunx tsc --noEmit -p .` | Type check. |
+| `bun scripts/check-routes.ts` | Checks the contract: no duplicate routes, every route has a known permission, every permission is used. |
+| `scripts/check-db.sh` | Applies the migrations to a throwaway Postgres with psql. |
+| `bun scripts/seed.ts` | Migrations and seed against `DATABASE_URL`. |
+| `bun src/lib/migrate.ts` | Migrations only. |
+
+## First admin
+
+On a fresh database the first account made through `POST /api/auth/register` is an admin, whatever the registration setting says. This is how the installer makes the owner's account. It is written to the audit log as `users.first_admin`. After that, registration follows the admin setting. `scripts/dev.sh` seeds an admin, so in local development this only matters on an empty database.
+
+## Free and Enterprise
+
+Everything outside `ee/` is free and open source: two-factor, passkeys, Discord, GitHub and Google sign-in, custom admin roles, and the panel's own name, logo and accent colour (`GET /api/branding`, edited at `/api/admin/branding`).
+
+An Enterprise license is pasted under Admin, License (`PUT /api/admin/license`). It is a string `IMPERIUM-LICENSE-v1.<payload>.<signature>`, checked offline against `LICENSE_PUBLIC_KEY`. The panel never calls home. Features are named in the payload: `saml`, `oidc`, `scim`, `audit` and `white-label`. A license keeps working for 14 days after it runs out. More nodes than seats only shows a warning.
+
+`white-label` is the one that lets an admin hide the small Powered by Imperium label. Without it `PUT /api/admin/branding` refuses `hideAttribution: true` with 402, and `GET /api/branding` always reports it as false.
+
+Admin roles give staff some admin areas without making them full admins. The areas are `admin.overview`, `admin.users`, `admin.servers`, `admin.nodes`, `admin.templates`, `admin.resources`, `admin.settings` and `admin.audit`, and the route list in `contract/routes.ts` says which area each admin route needs. Roles, the license, SCIM tokens and promoting admins stay with full admins.
+
+## Daemon link
+
+Nodes run `imperiumd`. A node enrols with `POST /api/daemon/enrol` and a one-time token from the admin area, and gets back a bearer token of the form `<node uuid>.<secret>`. Every other `/api/daemon/*` route needs that token. The daemon uses them to fetch server specs, report installs, backups, transfers, crashes, usage and activity, and to check SFTP logins.
+
+The panel calls the daemon's game API through `daemonFor(nodeId)` in `src/daemon/client.ts`. In local development without a node, server create and power calls fail with 502 or 503. The tests use a fake daemon instead. See `docs/daemon-map.md` for the full map.

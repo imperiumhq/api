@@ -1,0 +1,24 @@
+{
+  "name": "@imperium/api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun src/index.ts",
+    "migrate": "bun src/lib/migrate.ts",
+    "test": "scripts/test.sh",
+    "check": "tsc --noEmit && bun scripts/check-routes.ts",
+    "check:db": "scripts/check-db.sh"
+  },
+  "dependencies": {
+    "@node-saml/node-saml": "^5.2.0",
+    "@simplewebauthn/server": "13",
+    "hono": "^4.13.27",
+    "jose": "^6.3.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "typescript": "5",
+    "xml-crypto": "^6.4.0"
+  }
+}
