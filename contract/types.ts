@@ -125,7 +125,16 @@ export type AuthMethods = { password: boolean; passkey: boolean; oauth: ('discor
 export type PluginPermission = 'ui.server' | 'ui.admin' | 'ui.account' | 'servers.read' | 'servers.power' | 'console.read' | 'console.write' | 'files.read' | 'files.write' | 'players.read' | 'players.manage' | 'users.read' | 'nodes.read' | 'storage' | 'routes' | 'jobs' | 'events' | 'network'
 export type PluginAsset = { url: string; integrity: string }
 export type PluginSettingDef = { key: string; type: 'text' | 'number' | 'toggle' | 'select' | 'color' | 'secret'; label: string; description?: string; default?: string | number | boolean; min?: number; max?: number; options?: { value: string; label: string }[] }
-type PluginBase = { id: string; name: string; version: string; description: string; author: { name: string; url?: string; email?: string } | null; icon: PluginAsset | null; signature: 'verified' | 'unverified' }
+export type PluginVerification = {
+  status: 'verified' | 'unverified' | 'invalid'
+  label: 'Verified by Imperium' | 'Unverified, not reviewed by Imperium' | 'Signature invalid'
+  keyId: string | null
+  signer: string | null
+  signedAt: Time | null
+  verifiedAt: Time | null
+  revoked: string | null
+}
+type PluginBase = { id: string; name: string; version: string; description: string; author: { name: string; url?: string; email?: string } | null; icon: PluginAsset | null; signature: 'verified' | 'unverified' | 'invalid'; verification: PluginVerification }
 export type ClientPlugin = PluginBase & { kind: 'plugin'; trusted: boolean; permissions: PluginPermission[]; client: PluginAsset | null; settings: Record<string, unknown> }
 export type ClientTheme = PluginBase & {
   kind: 'theme'
@@ -150,5 +159,6 @@ export type AdminPlugin = (ClientPlugin | ClientTheme) & {
   enabledAt: Time | null
   runtime: PluginRuntime
 }
-export type PluginList = { items: (ClientPlugin | ClientTheme | AdminPlugin)[]; theme: ClientTheme | null }
-export type PluginInstallResult = { plugin: AdminPlugin; update: boolean; addedPermissions: PluginPermission[]; review: { permissions: PluginPermission[]; network: string[]; signature: 'verified' | 'unverified'; unverified: boolean } }
+export type PluginPolicy = { verifiedOnly: boolean; forced: boolean; revocations: { enabled: boolean; url: string | null; issuedAt: Time | null; checkedAt: Time | null; entries: number; error: string | null } }
+export type PluginList = { items: (ClientPlugin | ClientTheme | AdminPlugin)[]; theme: ClientTheme | null; policy?: PluginPolicy }
+export type PluginInstallResult = { plugin: AdminPlugin; update: boolean; addedPermissions: PluginPermission[]; review: { permissions: PluginPermission[]; network: string[]; signature: 'verified' | 'unverified' | 'invalid'; unverified: boolean; verification: PluginVerification } }

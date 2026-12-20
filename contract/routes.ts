@@ -300,6 +300,8 @@ export const plugins = [
   r('PUT', '/admin/plugins/:id/settings', 'admin'),
   r('PUT', '/admin/plugins/:id/default', 'admin'),
   r('DELETE', '/admin/plugins/:id', 'admin'),
+  r('PUT', '/admin/plugins/policy', 'admin'),
+  r('POST', '/admin/plugins/revocations/check', 'admin'),
 ]
 
 export const daemonLink = [
