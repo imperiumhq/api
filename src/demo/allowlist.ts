@@ -75,6 +75,8 @@ const reads = [
   'GET /admin/roles',
   'GET /admin/branding',
   'GET /branding',
+  'GET /branding/servers',
+  'GET /branding/background/:file',
   'GET /admin/sso',
   'GET /admin/scim',
   'GET /admin/audit/export',

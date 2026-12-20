@@ -131,6 +131,24 @@ test('allowed routes still refuse the dangerous parts', async () => {
   expect((await api('PATCH', `/admin/users/${p.user}`, { cookie, body: { name: 'Alex R.' } })).status).toBe(200)
 })
 
+test('the sign-in look and its images cannot be changed', async () => {
+  for (const [m, path, body] of [
+    ['PUT', '/admin/branding/login', { style: 'console' }],
+    ['PUT', '/admin/branding', { name: 'Hacked' }],
+    ['DELETE', '/admin/branding/background', undefined],
+    ['PATCH', `/admin/servers/${smp}`, { public: true }],
+  ] as const) {
+    const res = await api(m, path, { cookie, body })
+    expect(res.data?.error?.code, `${m} ${path}`).toBe('demo_read_only')
+  }
+  const { app } = await import('./helpers')
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 1, 0, 0, 0, 1, 0, 8, 2, 0, 0, 0, 0, 0, 0, 0])
+  const up = await app.request('/api/admin/branding/background', { method: 'PUT', headers: { cookie, 'content-type': 'image/png' }, body: png })
+  expect(((await up.json()) as { error: { code: string } }).error.code).toBe('demo_read_only')
+  expect((await api('GET', '/branding')).data.login.style).toBe('centered')
+  expect((await sql`select count(*)::int as n from branding_assets`)[0].n).toBe(0)
+})
+
 test('big bodies and big file writes are refused', async () => {
   const small = await api('PUT', `/servers/${smp}/files/contents`, { cookie, body: { file: '/server.properties', content: 'motd=hi\n' } })
   expect(small.status).toBe(200)
