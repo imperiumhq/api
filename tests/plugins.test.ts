@@ -49,7 +49,7 @@ describe('install and lifecycle', () => {
     const r = await upload(a.cookie, serverPlugin())
     expect(r.status).toBe(201)
     expect(r.data.update).toBe(false)
-    expect(r.data.review).toEqual({ permissions: ALL, network: ['api.example.net'], signature: 'unverified', unverified: true })
+    expect(r.data.review).toMatchObject({ permissions: ALL, network: ['api.example.net'], signature: 'unverified', unverified: true, verification: { status: 'unverified', label: 'Unverified, not reviewed by Imperium' } })
     expect(r.data.plugin).toMatchObject({ id: 'acme.notes', enabled: false, trusted: false, permissions: [], requested: ALL, signature: 'unverified' })
     expect(r.data.plugin.packageHash).toMatch(/^[0-9a-f]{64}$/)
     const [row] = await sql`select enabled, granted, installed_by::text from plugins`
@@ -123,31 +123,11 @@ describe('install and lifecycle', () => {
     expect(r.data.error.code).toBe('incompatible')
   })
 
-  test('signed packages are verified against the trusted keys', async () => {
-    const a = await boss()
-    const pair = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify'])) as CryptoKeyPair
-    process.env.PLUGIN_SIGNING_KEYS = Buffer.from(await crypto.subtle.exportKey('spki', pair.publicKey)).toString('base64')
-    try {
-      const bytes = serverPlugin()
-      const digest = new Uint8Array(new Bun.CryptoHasher('sha256').update(bytes).digest())
-      const sig = Buffer.from(await crypto.subtle.sign({ name: 'Ed25519' }, pair.privateKey, digest)).toString('base64')
-      const bad = await upload(a.cookie, serverPlugin(ALL, { version: '1.0.0', description: 'tampered' }), sig)
-      expect(bad.status).toBe(422)
-      expect(bad.data.error.field).toBe('signature')
-      const ok = await upload(a.cookie, bytes, sig)
-      expect(ok.status).toBe(201)
-      expect(ok.data.review.signature).toBe('verified')
-      expect(ok.data.plugin.signedBy).toMatch(/^[0-9a-f]{16}$/)
-    } finally {
-      delete process.env.PLUGIN_SIGNING_KEYS
-    }
-  })
-
   test('install from a URL refuses private addresses', async () => {
     const a = await boss()
     const r = await api('POST', '/admin/plugins', { cookie: a.cookie, body: { url: 'https://127.0.0.1/x.imp' } })
     expect(r.status).toBe(422)
-    fakeNetwork(() => new Response(new Uint8Array(serverPlugin())))
+    fakeNetwork((url) => (url.endsWith('.sig') ? new Response('', { status: 404 }) : new Response(new Uint8Array(serverPlugin()))))
     const ok = await api('POST', '/admin/plugins', { cookie: a.cookie, body: { url: 'https://cdn.example.net/notes.imp' } })
     expect(ok.status).toBe(201)
     expect((await audits('plugins.install'))[0].after.source).toBe('https://cdn.example.net/notes.imp')

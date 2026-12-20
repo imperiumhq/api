@@ -7,6 +7,22 @@ import { sql } from '../src/lib/db'
 import { bwrapAvailable, network, stopAll } from '../src/plugins/supervisor'
 import { crc32, writeZip } from '../src/plugins/sdk/zip'
 import { app } from './helpers'
+import { TEST_REGISTRY_KEY_ID } from '../src/plugins/keys'
+import { signPackage, signRevocations, type Revocations } from '../src/plugins/sdk/signature'
+
+export const TEST_REGISTRY_PRIVATE_KEY = 'MC4CAQAwBQYDK2VwBCIEIOMc527huYgmGFZdst2Taeko7MFEW9L6QH8roZzJ79lZ'
+
+const testKey = crypto.subtle.importKey('pkcs8', Buffer.from(TEST_REGISTRY_PRIVATE_KEY, 'base64'), { name: 'Ed25519' }, false, ['sign'])
+
+export const sha256Hex = (bytes: Uint8Array) => new Bun.CryptoHasher('sha256').update(bytes).digest('hex')
+
+export async function registrySign(bytes: Uint8Array, id: string, version: string, opts: { keyId?: string; key?: CryptoKey } = {}) {
+  return JSON.stringify(await signPackage(opts.key ?? (await testKey), opts.keyId ?? TEST_REGISTRY_KEY_ID, id, version, sha256Hex(bytes), new Date('2026-12-01T12:00:00Z')))
+}
+
+export async function revocationList(list: Revocations, key?: CryptoKey) {
+  return JSON.stringify(await signRevocations(key ?? (await testKey), TEST_REGISTRY_KEY_ID, list))
+}
 
 const dir = mkdtempSync(join(tmpdir(), 'imperium-plugins-'))
 process.env.DATA_DIR = dir
@@ -110,7 +126,7 @@ export function rawZip(entries: RawEntry[]) {
 export async function upload(cookie: string, bytes: Uint8Array, signature?: string) {
   const form = new FormData()
   form.append('file', new File([new Uint8Array(bytes)], 'plugin.imp', { type: 'application/zip' }))
-  if (signature) form.append('signature', signature)
+  if (signature) form.append('signature', new File([signature], 'plugin.imp.sig', { type: 'application/json' }))
   const res = await app.request('/api/admin/plugins', { method: 'POST', headers: { cookie }, body: form })
   const text = await res.text()
   let data: any = text
