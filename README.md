@@ -61,6 +61,10 @@ Without mail set up, verify, reset and invite links are printed to the console s
 | `SEED_ADMIN_PASSWORD` | Password for the seeded `admin`. `ADMIN_USERNAME` and `ADMIN_EMAIL` change the name and email. |
 | `SEED_LOCATION`, `SEED_LOCATION_NAME` | The seeded location. Defaults to `local` / Local. |
 | `LICENSE_PUBLIC_KEY` | Ed25519 public key (SPKI, base64) that Enterprise licenses are checked against. Release builds bake it in; empty means no license is accepted. |
+| `DATA_DIR` | Where installed plugin and theme packages are kept, under `plugins/`. Defaults to `./data`. |
+| `PLUGIN_SANDBOX` | `auto` (default) runs plugin server code inside bubblewrap (`bwrap`) and refuses untrusted plugin code when it is missing. `bwrap` always requires it. `off` runs plugin code as a plain process, for development only. |
+| `PLUGIN_SIGNING_KEYS` | Comma-separated ed25519 public keys (SPKI, base64) whose signatures mark a plugin package as verified. |
+| `IMPERIUM_VERSION` | The panel version plugin `engine` ranges are checked against. Defaults to 1.0.0. |
 
 ## Scripts
 
@@ -77,6 +81,10 @@ Without mail set up, verify, reset and invite links are printed to the console s
 ## First admin
 
 On a fresh database the first account made through `POST /api/auth/register` is an admin, whatever the registration setting says. This is how the installer makes the owner's account. It is written to the audit log as `users.first_admin`. After that, registration follows the admin setting. `scripts/dev.sh` seeds an admin, so in local development this only matters on an empty database.
+
+## Plugins and themes
+
+Admins install `.imp` packages with `POST /api/admin/plugins` (upload or https link), review the permissions, then turn them on. Plugin server code runs in its own Bun subprocess, sandboxed with bubblewrap, with a stripped environment and its own Postgres role that can only reach the schema `plugin_<id>`. The database user in `DATABASE_URL` therefore needs `CREATEROLE`. The plugin SDK lives in [imperiumhq/plugins](https://github.com/imperiumhq/plugins); `src/plugins/sdk` is a copy made by `scripts/sync-plugin-sdk.sh`.
 
 ## Free and Enterprise
 
