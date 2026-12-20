@@ -7,6 +7,7 @@ import { sql } from '../src/lib/db'
 import { ApiError } from '../src/lib/http'
 import { feature, hasFeature } from '../src/lib/license'
 import { panelUrl } from '../src/lib/mail'
+import { clientIp, limit } from '../src/lib/ratelimit'
 import { audit } from '../src/routes/admin/common'
 import { freeUsername } from '../src/routes/auth'
 
@@ -59,7 +60,10 @@ scim.use('/scim/v2/*', async (c, next) => {
   const header = c.req.header('authorization') ?? ''
   const t = header.startsWith('Bearer ') ? header.slice(7).trim() : ''
   const s = await stored()
-  if (!t || !s || !same(hash(t), s.tokenHash)) throw new ScimError(401, 'A valid SCIM bearer token is required.')
+  if (!t || !s || !same(hash(t), s.tokenHash)) {
+    limit(`scim:ip:${clientIp(c) ?? 'unknown'}`, 20, 15 * 60_000)
+    throw new ScimError(401, 'A valid SCIM bearer token is required.')
+  }
   if (!(await hasFeature('scim'))) throw new ScimError(402, 'SCIM provisioning is part of Imperium Enterprise. Add a license to turn it on.')
   if (!s.lastUsedAt || Date.now() - Date.parse(s.lastUsedAt) > 60_000) await sql`update panel_settings set value = jsonb_set(value, '{lastUsedAt}', to_jsonb(${new Date().toISOString()}::text)) where key = 'scim'`
   await next()
@@ -115,7 +119,7 @@ const userQuery = (where: { id?: string | null; userName?: string | null; extern
   select u.id::text, u.username::text, u.email::text, u.name, u.suspended_at, u.scim_external_id, u.created_at, u.updated_at,
     r.scim_id::text as role_scim_id, r.name::text as role_name
   from users u left join admin_roles r on r.id = u.admin_role_id
-  where u.scim_hidden_at is null
+  where u.scim_hidden_at is null and not u.admin
     and (${where.id ?? null}::bigint is null or u.id = ${where.id ?? null}::bigint)
     and (${where.userName ?? null}::citext is null or u.email = ${where.userName ?? null}::citext or u.username = ${where.userName ?? null}::citext)
     and (${where.externalId ?? null}::text is null or u.scim_external_id = ${where.externalId ?? null})
@@ -123,7 +127,7 @@ const userQuery = (where: { id?: string | null; userName?: string | null; extern
 
 const userCount = (where: { userName?: string | null; externalId?: string | null }) => sql`
   select count(*)::int as n from users u
-  where u.scim_hidden_at is null
+  where u.scim_hidden_at is null and not u.admin
     and (${where.userName ?? null}::citext is null or u.email = ${where.userName ?? null}::citext or u.username = ${where.userName ?? null}::citext)
     and (${where.externalId ?? null}::text is null or u.scim_external_id = ${where.externalId ?? null})`
 
@@ -194,7 +198,7 @@ async function setActive(id: string, active: boolean) {
 }
 
 async function scimAudit(c: Context, action: string, target: string, after: unknown) {
-  await sql`insert into audit_log (actor_id, action, target, before, after, ip) values (null, ${action}, ${target}, null, ${after as object}, null)`
+  await sql`insert into audit_log (actor_id, action, target, before, after, ip) values (null, ${action}, ${target}, null, ${after as object}, ${clientIp(c) ?? null})`
 }
 
 scim.get('/scim/v2/ServiceProviderConfig', (c) =>
@@ -310,7 +314,7 @@ scim.delete('/scim/v2/Users/:user', async (c) => {
 })
 
 const groupResource = async (r: any) => {
-  const members = await sql`select id::text, email::text from users where admin_role_id = ${r.id} and scim_hidden_at is null order by id`
+  const members = await sql`select id::text, email::text from users where admin_role_id = ${r.id} and scim_hidden_at is null and not admin order by id`
   return {
     schemas: [GROUP],
     id: r.scim_id,
