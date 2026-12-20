@@ -22,8 +22,8 @@ const qs = (o: Record<string, string | undefined>) => {
 const opt = (v: unknown) => (v === undefined || v === null ? undefined : String(v))
 
 const routes: Record<PanelMethod, (p: Record<string, unknown>) => Call> = {
-  'servers.list': () => ({ method: 'GET', path: '/servers' }),
-  'servers.get': (p) => ({ method: 'GET', path: `/servers/${server(p)}` }),
+  'servers.list': () => ({ method: 'GET', path: '/servers?live=1' }),
+  'servers.get': (p) => ({ method: 'GET', path: `/servers/${server(p)}?live=1` }),
   'servers.power': (p) => ({ method: 'POST', path: `/servers/${server(p)}/power`, body: { signal: p.signal } }),
   'console.logs': (p) => ({ method: 'GET', path: `/servers/${server(p)}/logs${qs({ lines: opt(p.lines) })}` }),
   'console.socket': (p) => ({ method: 'GET', path: `/servers/${server(p)}/ws-token` }),
