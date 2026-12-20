@@ -1,0 +1,50 @@
+import { isIP } from 'node:net'
+import { sql, type Sql } from './db'
+import { bad } from './http'
+
+export const ONLINE = '2 minutes'
+
+export type Usage = { node_id: string; memory_used: number; disk_used: number; servers: number }
+
+export async function usage(db: Sql = sql) {
+  const rows = await db`select node_id::text, coalesce(sum(memory_mib), 0)::bigint as memory_used, coalesce(sum(disk_mib), 0)::bigint as disk_used, count(*)::int as servers from servers group by node_id`
+  return new Map<string, { memory: number; disk: number; servers: number }>(rows.map((r: any) => [r.node_id, { memory: Number(r.memory_used), disk: Number(r.disk_used), servers: r.servers }]))
+}
+
+export const allowance = (total: number, over: number) => (over === -1 ? Infinity : Math.floor(total * (1 + over / 100)))
+
+export async function fits(nodeId: string, memory: number, disk: number, db: Sql = sql) {
+  const [n] = await db`
+    select n.memory_mib, n.memory_over, n.disk_mib, n.disk_over,
+      (select coalesce(sum(memory_mib), 0) from servers where node_id = n.id)::bigint as mem_used,
+      (select coalesce(sum(disk_mib), 0) from servers where node_id = n.id)::bigint as disk_used
+    from nodes n where n.id = ${nodeId}`
+  if (!n) return { memory: false, disk: false }
+  return {
+    memory: Number(n.mem_used) + memory <= allowance(Number(n.memory_mib), n.memory_over),
+    disk: Number(n.disk_used) + disk <= allowance(Number(n.disk_mib), n.disk_over),
+  }
+}
+
+export function parsePorts(input: unknown, field = 'ports') {
+  const raw = Array.isArray(input) ? input.join(',') : typeof input === 'number' ? String(input) : input
+  if (typeof raw !== 'string' || !raw.trim()) throw bad('Add ports, like 25565-25600,27015.', field)
+  const out = new Set<number>()
+  for (const part of raw.split(',').map((p) => p.trim()).filter(Boolean)) {
+    const m = /^(\d{1,5})(?:\s*-\s*(\d{1,5}))?$/.exec(part)
+    if (!m) throw bad(`${part} is not a port or a range like 25565-25600.`, field)
+    const from = Number(m[1])
+    const to = m[2] ? Number(m[2]) : from
+    if (from < 1024 || to > 65535 || from > to) throw bad(`${part} must be between 1024 and 65535, low to high.`, field)
+    for (let p = from; p <= to; p++) {
+      out.add(p)
+      if (out.size > 2000) throw bad('Add at most 2000 ports at a time.', field)
+    }
+  }
+  return [...out].sort((a, b) => a - b)
+}
+
+export function ip(v: unknown, field = 'ip') {
+  if (typeof v !== 'string' || !isIP(v.trim())) throw bad(`${field} must be an IPv4 or IPv6 address.`, field)
+  return v.trim()
+}
