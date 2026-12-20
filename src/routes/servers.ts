@@ -1,0 +1,408 @@
+import { Hono } from 'hono'
+import type { Server } from '../../contract/types'
+import { me } from '../lib/auth'
+import { sql } from '../lib/db'
+import { imageList } from '../lib/eggs'
+import { ApiError, bad, body, bool, conflict, forbidden, int, notFound, str } from '../lib/http'
+import { findPrompt, promptsFor } from '../lib/prompts'
+import {
+  allow,
+  cardRows,
+  checkRules,
+  daemonOf,
+  diagnose,
+  exceptionOf,
+  livePower,
+  liveUsage,
+  mint,
+  share,
+  toCard,
+  toPower,
+  toStats,
+  type DaemonCrash,
+} from '../lib/server-view'
+import { access, log, type Access } from '../lib/servers'
+import type { Daemon } from '../daemon/client'
+import { createOnDaemon } from '../lib/spec'
+import { saveSubdomain, subdomainChoice } from './settings/network'
+
+export const servers = new Hono()
+
+const signals = ['start', 'stop', 'restart', 'kill'] as const
+type Signal = (typeof signals)[number]
+
+servers.get('/servers', async (c) => {
+  const u = me(c)
+  const all = u.admin && c.req.query('all') === '1'
+  const rows = await cardRows(u.id, { all })
+  const isLive = c.req.query('live') === '1'
+  const live = isLive ? await livePower(rows) : new Map()
+  const usage = isLive ? await liveUsage(rows.map((r) => r.pk)) : new Map()
+  return c.json(rows.map((r) => toCard(r, u.id, live.get(r.uuid) ?? 'offline', usage.get(r.pk))))
+})
+
+type NodeRow = { id: string; name: string; public: boolean; maintenance: boolean; memory_mib: number; memory_over: number; disk_mib: number; disk_over: number; used_mem: number; used_disk: number; free_ports: number }
+
+const room = (total: number, over: number, used: number) => (over === -1 ? Number.POSITIVE_INFINITY : total * (1 + over / 100) - used)
+
+async function nodeRows(where: { node?: string; location?: string }) {
+  const node = where.node ?? null
+  const location = where.location ?? null
+  const rows = await sql`
+    select n.id::text, n.name, n.public, n.maintenance, n.memory_mib, n.memory_over, n.disk_mib, n.disk_over,
+      coalesce((select sum(memory_mib) from servers s where s.node_id = n.id), 0) as used_mem,
+      coalesce((select sum(disk_mib) from servers s where s.node_id = n.id), 0) as used_disk,
+      (select count(*) from allocations a where a.node_id = n.id and a.server_id is null) as free_ports
+    from nodes n
+    left join locations l on l.id = n.location_id
+    where (${node}::text is null or n.id::text = ${node} or n.name = ${node})
+      and (${location}::text is null or l.id::text = ${location} or l.short = ${location})`
+  return rows.map((r: Record<string, unknown>) => ({
+    ...r,
+    memory_mib: Number(r.memory_mib),
+    memory_over: Number(r.memory_over),
+    disk_mib: Number(r.disk_mib),
+    disk_over: Number(r.disk_over),
+    used_mem: Number(r.used_mem),
+    used_disk: Number(r.used_disk),
+    free_ports: Number(r.free_ports),
+  })) as NodeRow[]
+}
+
+const fits = (n: NodeRow, memory: number, disk: number) => room(n.memory_mib, n.memory_over, n.used_mem) >= memory && room(n.disk_mib, n.disk_over, n.used_disk) >= disk
+
+async function pickNode(input: { node?: unknown; location?: unknown }, memory: number, disk: number, isAdmin: boolean): Promise<NodeRow> {
+  if (input.node !== undefined && input.node !== null && input.node !== '') {
+    const ref = typeof input.node === 'number' ? String(input.node) : str(input.node, 'node')
+    const [n] = await nodeRows({ node: ref })
+    if (!n || (!n.public && !isAdmin)) throw bad('That node was not found.', 'node')
+    if (n.maintenance) throw bad('That node is under maintenance. Pick another one.', 'node')
+    if (!fits(n, memory, disk)) throw bad('That node does not have enough free memory or disk for this server.', 'node')
+    if (n.free_ports < 1) throw bad('That node has no free ports left.', 'node')
+    return n
+  }
+  if (input.location === undefined || input.location === null || input.location === '') throw bad('Pick a node or a location.', 'node')
+  const loc = typeof input.location === 'number' ? String(input.location) : str(input.location, 'location')
+  const rows = (await nodeRows({ location: loc })).filter((n) => !n.maintenance && (n.public || isAdmin) && n.free_ports > 0 && fits(n, memory, disk))
+  if (!rows.length) throw bad('No node in that location has room for this server right now.', 'location')
+  rows.sort((a, b) => room(b.memory_mib, b.memory_over, b.used_mem) - room(a.memory_mib, a.memory_over, a.used_mem))
+  return rows[0]
+}
+
+type TemplateRow = {
+  id: string
+  name: string
+  game: string
+  software: string
+  images: unknown
+  startup: string
+}
+
+function pickImage(t: TemplateRow, input: unknown) {
+  const images = imageList(t.images)
+  if (input === undefined || input === null || input === '') {
+    if (!images.length) throw bad('This template has no images to run.', 'image')
+    return images[0].image
+  }
+  const want = str(input, 'image')
+  const hit = images.find((x) => x.image === want) ?? images.find((x) => x.label === want)
+  if (!hit) throw bad('That image is not offered by this template.', 'image')
+  return hit.image
+}
+
+async function setting(key: string): Promise<unknown> {
+  const v = (await sql`select value from panel_settings where key = ${key}`)[0]?.value
+  if (typeof v === 'string' && v.startsWith('"')) {
+    try {
+      return JSON.parse(v)
+    } catch {}
+  }
+  return v
+}
+
+servers.post('/servers', async (c) => {
+  const u = me(c)
+  const creation = await setting('creation')
+  if (!u.admin && creation !== 'anyone') throw forbidden('Only admins can create servers on this panel.')
+  const b = await body<Record<string, unknown>>(c)
+  const name = str(b.name, 'name', { max: 64 })
+  const description = str(b.description, 'description', { max: 500, optional: true })
+  const memory = int(b.memory, 'memory', { min: 0, max: 4_194_304 })
+  const disk = int(b.disk, 'disk', { min: 0, max: 268_435_456 })
+  const cpu = b.cpu === undefined ? 0 : int(b.cpu, 'cpu', { min: 0, max: 100_000 })
+  const swap = b.swap === undefined ? 0 : int(b.swap, 'swap', { min: -1, max: 4_194_304 })
+  const templateRef = typeof b.template === 'number' ? String(b.template) : str(b.template, 'template')
+  const [t] = (await sql`
+    select id::text, name, game, software, images, startup
+    from templates where id::text = ${templateRef} or uuid::text = ${templateRef}`) as TemplateRow[]
+  if (!t) throw bad('That template was not found.', 'template')
+  const image = pickImage(t, b.image)
+
+  let ownerId = u.id
+  if (b.owner !== undefined && b.owner !== null && b.owner !== '') {
+    if (!u.admin) throw forbidden('Only admins can create servers for someone else.')
+    const ref = String(b.owner)
+    const [o] = await sql`select id::text from users where id::text = ${ref} or username = ${ref}`
+    if (!o) throw bad('That owner was not found.', 'owner')
+    ownerId = o.id
+  }
+
+  const given = b.variables && typeof b.variables === 'object' && !Array.isArray(b.variables) ? (b.variables as Record<string, unknown>) : {}
+  const vars = await sql`select id::text, env, name, default_value, rules, user_editable from template_variables where template_id = ${t.id} order by sort, id`
+  const values: { id: string; env: string; value: string }[] = []
+  for (const v of vars) {
+    const editable = v.user_editable || u.admin
+    const input = editable && v.env in given ? given[v.env] : v.default_value
+    values.push({ id: v.id, env: v.env, value: checkRules(input, v.rules, v.name, `variables.${v.env}`) })
+  }
+
+  const limits = {
+    databases: u.admin && b.databases !== undefined ? int(b.databases, 'databases', { min: 0, max: 1000 }) : 0,
+    backups: u.admin && b.backups !== undefined ? int(b.backups, 'backups', { min: 0, max: 1000 }) : 0,
+    ports: u.admin && b.ports !== undefined ? int(b.ports, 'ports', { min: 0, max: 1000 }) : 0,
+  }
+
+  const port = b.port === undefined || b.port === null || b.port === '' ? null : int(b.port, 'port', { min: 1, max: 65535 })
+  const sub = b.subdomain === undefined || b.subdomain === null || b.subdomain === '' ? null : typeof b.subdomain === 'object' && !Array.isArray(b.subdomain) ? await subdomainChoice((b.subdomain as Record<string, unknown>).name, (b.subdomain as Record<string, unknown>).zone, 'subdomain') : await subdomainChoice(b.subdomain, undefined, 'subdomain')
+
+  const node = await pickNode({ node: b.node, location: b.location }, memory, disk, u.admin)
+
+  const created = await sql.begin(async (tx) => {
+    const [alloc] = port === null
+      ? await tx`select id::text, host(ip) as ip, port from allocations where node_id = ${node.id} and server_id is null order by ip, port limit 1 for update skip locked`
+      : await tx`select id::text, host(ip) as ip, port from allocations where node_id = ${node.id} and server_id is null and port = ${port} order by ip limit 1 for update skip locked`
+    if (!alloc) throw port === null ? conflict('That node has no free ports left.') : bad(`Port ${port} is not free on ${node.name}. Pick another one.`, 'port')
+    const [s] = await tx`
+      insert into servers (owner_id, node_id, template_id, allocation_id, name, description, game, software, status, memory_mib, swap_mib, disk_mib, cpu_pct, database_limit, backup_limit, port_limit, startup, image)
+      values (${ownerId}, ${node.id}, ${t.id}, ${alloc.id}, ${name}, ${description}, ${t.game}, ${t.software}, 'installing', ${memory}, ${swap}, ${disk}, ${cpu}, ${limits.databases}, ${limits.backups}, ${limits.ports}, ${t.startup}, ${image})
+      returning id::text, uuid::text, short_id`
+    await tx`update allocations set server_id = ${s.id} where id = ${alloc.id}`
+    for (const v of values) await tx`insert into server_variables (server_id, variable_id, value) values (${s.id}, ${v.id}, ${v.value})`
+    if (sub) await saveSubdomain(tx, s.id, sub.name, sub.zone)
+    await createOnDaemon(s.id, tx)
+    return s as { id: string; uuid: string; short_id: string }
+  })
+  await log({ server: { id: created.id }, user: { id: u.id } }, 'server.create', name, { node: node.name, template: t.name, ...(port ? { port } : {}), ...(sub ? { subdomain: `${sub.name}.${sub.zone}` } : {}) })
+  const [row] = await cardRows(ownerId, { serverId: created.id })
+  return c.json(toCard(row, u.id), 201)
+})
+
+servers.get('/servers/:id', async (c) => {
+  const a = await access(c, 'console.read')
+  const [row] = await cardRows(a.user.id, { serverId: a.server.id, all: true })
+  const [x] = await sql`
+    select s.description, s.memory_mib, s.swap_mib, s.disk_mib, s.cpu_pct, s.database_limit, s.backup_limit, s.port_limit, s.auto_update, s.crash_restart, p.short_id as parent, t.features
+    from servers s join templates t on t.id = s.template_id left join servers p on p.id = s.parent_id
+    where s.id = ${a.server.id}`
+  const isLive = c.req.query('live') === '1'
+  const power = isLive ? ((await livePower([row])).get(row.uuid) ?? 'offline') : 'offline'
+  const usage = isLive ? (await liveUsage([row.pk])).get(row.pk) : undefined
+  const children = await sql`select short_id, name from servers where parent_id = ${a.server.id} order by id`
+  const out: Server = {
+    ...toCard(row, a.user.id, power, usage),
+    uuid: a.server.uuid,
+    description: x.description,
+    limits: { memoryMiB: x.memory_mib, swapMiB: x.swap_mib, diskMiB: x.disk_mib, cpuPct: x.cpu_pct, databases: x.database_limit, backups: x.backup_limit, ports: x.port_limit },
+    permissions: a.permissions,
+    features: x.features ?? [],
+    autoUpdate: x.auto_update,
+    crashRestart: x.crash_restart,
+    parent: x.parent ?? null,
+    children: children.map((k: { short_id: string; name: string }) => ({ id: k.short_id, name: k.name })),
+  }
+  return c.json(out)
+})
+
+servers.put('/servers/:id/place', async (c) => {
+  const a = await access(c, 'console.read')
+  const b = await body<Record<string, unknown>>(c)
+  let folderId: string | null = null
+  if (b.folder !== undefined && b.folder !== null && b.folder !== '') {
+    const folder = str(b.folder, 'folder', { max: 64 })
+    const [f] = await sql`
+      insert into folders (user_id, name, sort) values (${a.user.id}, ${folder}, coalesce((select max(sort) + 1 from folders where user_id = ${a.user.id}), 0))
+      on conflict (user_id, name) do update set name = excluded.name returning id::text`
+    folderId = f.id
+  }
+  let tags: string[] = []
+  if (b.tags !== undefined && b.tags !== null) {
+    if (!Array.isArray(b.tags)) throw bad('tags must be a list.', 'tags')
+    if (b.tags.length > 20) throw bad('A server can have at most 20 tags.', 'tags')
+    tags = [...new Set(b.tags.map((t) => str(t, 'tags', { max: 32 })))]
+  }
+  const pinned = b.pinned === undefined ? false : bool(b.pinned, 'pinned')
+  await sql`
+    insert into server_places (user_id, server_id, folder_id, tags, pinned) values (${a.user.id}, ${a.server.id}, ${folderId}, ${sql.array(tags, 'TEXT')}, ${pinned})
+    on conflict (user_id, server_id) do update set folder_id = excluded.folder_id, tags = excluded.tags, pinned = excluded.pinned`
+  return c.json({ folder: folderId ? str(b.folder, 'folder') : null, tags, pinned })
+})
+
+const wsPermissions = (perms: string[]) => {
+  const out = new Set<string>(['websocket.connect'])
+  if (perms.includes('console.send')) out.add('control.console')
+  if (perms.includes('power.start')) out.add('control.start')
+  if (perms.includes('power.restart')) out.add('control.restart')
+  if (perms.includes('power.stop') || perms.includes('power.kill')) out.add('control.stop')
+  return [...out]
+}
+
+servers.get('/servers/:id/ws-token', async (c) => {
+  const a = await access(c, 'console.read')
+  const m = await mint(a, 'websocket', { permissions: wsPermissions(a.permissions) })
+  const url = `${m.base.replace(/^http/i, 'ws')}/api/servers/${a.server.uuid}/ws?token=${encodeURIComponent(m.token)}`
+  return c.json({ url, token: m.token, expiresAt: m.expiresAt })
+})
+
+servers.post('/servers/:id/power', async (c) => {
+  const a = await access(c)
+  const b = await body<Record<string, unknown>>(c)
+  const signal = b.signal as Signal
+  if (!signals.includes(signal)) throw bad('signal must be start, stop, restart or kill.', 'signal')
+  allow(c, a, `power.${signal}`)
+  if (a.server.status === 'installing' || a.server.status === 'restoring' || a.server.status === 'transferring') throw conflict('Wait until the server has finished its current task.')
+  const d = await daemonOf(a)
+  const res = await d.call<{ state?: string }>('POST', `/api/servers/${a.server.uuid}/power`, { action: signal })
+  await log(a, `server.power.${signal}`)
+  return c.json({ power: toPower(res?.state) })
+})
+
+servers.post('/servers/:id/command', async (c) => {
+  const a = await access(c, 'console.send')
+  const b = await body<Record<string, unknown>>(c)
+  const command = str(b.command, 'command', { max: 2000 })
+  if (command.includes('\0') || /[\r\n]/.test(command)) throw bad('Send one command at a time.', 'command')
+  const d = await daemonOf(a)
+  await d.call('POST', `/api/servers/${a.server.uuid}/commands`, { commands: [command] })
+  await log(a, 'server.console.command', command)
+  return c.json({ ok: true })
+})
+
+servers.get('/servers/:id/logs', async (c) => {
+  const a = await access(c, 'console.read')
+  const q = c.req.query('lines')
+  const lines = q === undefined ? 100 : int(q, 'lines', { min: 1, max: 500 })
+  const d = await daemonOf(a)
+  const res = await d.call<{ data?: string[] }>('GET', `/api/servers/${a.server.uuid}/logs`, undefined, { size: String(lines) })
+  return c.json({ lines: res?.data ?? [] })
+})
+
+servers.get('/servers/:id/stats', async (c) => {
+  const a = await access(c, 'console.read')
+  const d = await daemonOf(a)
+  const res = await d.call<{ state?: string; stats?: Record<string, unknown> }>('GET', `/api/servers/${a.server.uuid}`)
+  return c.json(toStats(res, res?.state === 'running' ? await playersOnline(a, d) : null))
+})
+
+const steamQuery = ['rust', 'gmod', 'cs2', 'srcds', 'tf2', 'ark', 'valheim', '7dtd', 'dayz', 'palworld', 'arma3', 'unturned']
+const protocolFor = (game: string, software: string) => {
+  if (game === 'minecraft') return software === 'bedrock' || software === 'nukkit' || software === 'pocketmine' ? 'bedrock' : 'minecraft'
+  if (game === 'bedrock') return 'bedrock'
+  if (game === 'fivem' || game === 'redm') return 'cfx'
+  if (steamQuery.includes(game)) return 'source'
+  return 'tcp'
+}
+
+async function playersOnline(a: Access, d: Daemon): Promise<number | null> {
+  try {
+    const [alloc] = await sql`select al.port from servers s join allocations al on al.id = s.allocation_id where s.id = ${a.server.id}`
+    if (!alloc) return null
+    const q = await d.call<{ online?: boolean; players?: unknown } | null>('POST', `/api/servers/${a.server.uuid}/query`, { protocol: protocolFor(a.server.game, a.server.software), port: Number(alloc.port) })
+    return q && q.online !== false && typeof q.players === 'number' && Number.isFinite(q.players) ? q.players : null
+  } catch {
+    return null
+  }
+}
+
+servers.get('/servers/:id/query', async (c) => {
+  const a = await access(c, 'console.read')
+  const [alloc] = await sql`select a.port from servers s join allocations a on a.id = s.allocation_id where s.id = ${a.server.id}`
+  if (!alloc) throw conflict('This server has no port to ask.')
+  const d = await daemonOf(a)
+  const protocol = protocolFor(a.server.game, a.server.software)
+  try {
+    const res = await d.call<Record<string, unknown>>('POST', `/api/servers/${a.server.uuid}/query`, { protocol, port: Number(alloc.port) })
+    return c.json({ protocol, ...(res as object) })
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 502) return c.json({ protocol, online: false, name: null, map: null, version: null, players: null, max: null, list: [], ping: 0 })
+    throw e
+  }
+})
+
+type CrashRow = { id: string; file: string; exception: string; diagnoses: unknown; log: string; reason: string; exit_code: string | number | null; oom_killed: boolean; shared_url: string | null; created_at: Date }
+
+const crashOut = (r: CrashRow) => ({
+  id: r.id,
+  at: new Date(r.created_at).toISOString(),
+  reason: r.reason,
+  exitCode: r.exit_code === null ? null : Number(r.exit_code),
+  oomKilled: r.oom_killed,
+  exception: r.exception,
+  diagnoses: r.diagnoses,
+  console: r.log ? r.log.split('\n') : [],
+  sharedUrl: r.shared_url,
+})
+
+servers.get('/servers/:id/crashes', async (c) => {
+  const a = await access(c, 'console.read')
+  let reports: DaemonCrash[] = []
+  try {
+    const d = await daemonOf(a)
+    const res = await d.call<DaemonCrash[]>('GET', `/api/servers/${a.server.uuid}/crashes`)
+    reports = Array.isArray(res) ? res : []
+  } catch (e) {
+    if (!(e instanceof ApiError) || e.status < 500) throw e
+  }
+  for (const r of reports) {
+    const lines = Array.isArray(r.console) ? r.console.map(String) : []
+    const diag = diagnose(a.server.game, { console: lines, oom_killed: !!r.oom_killed, reason: r.reason ?? '' })
+    await sql`
+      insert into crash_reports (server_id, file, exception, diagnoses, log, reason, exit_code, oom_killed, created_at)
+      values (${a.server.id}, ${String(r.at)}, ${exceptionOf(lines)}, ${diag}, ${lines.join('\n')}, ${r.reason ?? ''}, ${r.exit_code ?? null}, ${!!r.oom_killed}, ${new Date(Number(r.at) * 1000)})
+      on conflict (server_id, file) do update set exception = excluded.exception, diagnoses = excluded.diagnoses, log = excluded.log, reason = excluded.reason, exit_code = excluded.exit_code, oom_killed = excluded.oom_killed`
+  }
+  const rows = (await sql`select id::text, file, exception, diagnoses, log, reason, exit_code, oom_killed, shared_url, created_at from crash_reports where server_id = ${a.server.id} order by created_at desc, id desc limit 50`) as CrashRow[]
+  return c.json(rows.map(crashOut))
+})
+
+servers.post('/servers/:id/crashes/:crash/share', async (c) => {
+  const a = await access(c, 'console.read')
+  const id = c.req.param('crash')
+  if (!/^\d+$/.test(id)) throw notFound('Crash report')
+  const [r] = (await sql`select id::text, file, exception, diagnoses, log, reason, exit_code, oom_killed, shared_url, created_at from crash_reports where id = ${id} and server_id = ${a.server.id}`) as CrashRow[]
+  if (!r) throw notFound('Crash report')
+  if (r.shared_url) return c.json({ url: r.shared_url })
+  const head = [`${a.server.name} crashed at ${new Date(r.created_at).toISOString()}`]
+  if (r.reason) head.push(`Reason: ${r.reason}`)
+  if (r.exit_code !== null) head.push(`Exit code: ${r.exit_code}`)
+  const text = `${head.join('\n')}\n\n${r.log}`
+  let url: string | undefined
+  try {
+    const res = await share.fetch('https://api.mclo.gs/1/log', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ content: text }).toString(), signal: AbortSignal.timeout(15_000) })
+    const data = (await res.json().catch(() => null)) as { success?: boolean; url?: string; error?: string } | null
+    if (res.ok && data?.success && data.url) url = data.url
+  } catch {}
+  if (!url) throw new ApiError(502, 'share_failed', 'mclo.gs did not take the log right now. Try again in a minute.')
+  await sql`update crash_reports set shared_url = ${url} where id = ${r.id}`
+  await log(a, 'server.crash.share', r.id, { url })
+  return c.json({ url })
+})
+
+servers.get('/servers/:id/prompts', async (c) => {
+  const a = await access(c, 'console.prompts')
+  const dismissed = new Set((await sql`select prompt from prompt_dismissals where user_id = ${a.user.id} and server_id = ${a.server.id} and (until is null or until > now())`).map((r: { prompt: string }) => r.prompt))
+  return c.json(promptsFor(a.server.game).filter((r) => !dismissed.has(r.id)))
+})
+
+servers.post('/servers/:id/prompts/:prompt/dismiss', async (c) => {
+  const a = await access(c, 'console.prompts')
+  const prompt = findPrompt(c.req.param('prompt'))
+  if (!prompt) throw notFound('Prompt')
+  const b = await body<Record<string, unknown>>(c)
+  const hours = b.hours === undefined || b.hours === null ? null : int(b.hours, 'hours', { min: 1, max: 8760 })
+  const until = hours === null ? null : new Date(Date.now() + hours * 3_600_000)
+  await sql`
+    insert into prompt_dismissals (user_id, server_id, prompt, until) values (${a.user.id}, ${a.server.id}, ${prompt.id}, ${until})
+    on conflict (user_id, server_id, prompt) do update set until = excluded.until`
+  return c.json({ prompt: prompt.id, until: until?.toISOString() ?? null })
+})
+
