@@ -150,7 +150,14 @@ export function readZip(bytes: Uint8Array, limits: Limits = LIMITS): Map<string,
   return out
 }
 
-export function writeZip(files: { name: string; data: Uint8Array }[]): Uint8Array {
+export type ZipEntry = { name: string; data: Uint8Array; mtime?: Date; mode?: number }
+
+function dosTime(d: Date | undefined) {
+  if (!d || d.getFullYear() < 1980) return { time: 0, date: 0x21 }
+  return { time: (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1), date: ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate() }
+}
+
+export function writeZip(files: ZipEntry[]): Uint8Array {
   const enc = new TextEncoder()
   const parts: Uint8Array[] = []
   const centrals: Uint8Array[] = []
@@ -164,13 +171,16 @@ export function writeZip(files: { name: string; data: Uint8Array }[]): Uint8Arra
     const stored = deflated.length >= f.data.length
     const body = stored ? f.data : deflated
     const method = stored ? 0 : 8
+    const when = dosTime(f.mtime)
+    const perm = (f.mode ?? 0o644) & 0o777
     const lh = new Uint8Array(30 + name.length)
     const lv = new DataView(lh.buffer)
     lv.setUint32(0, LOC, true)
     lv.setUint16(4, 20, true)
     lv.setUint16(6, 0x0800, true)
     lv.setUint16(8, method, true)
-    lv.setUint16(12, 0x21, true)
+    lv.setUint16(10, when.time, true)
+    lv.setUint16(12, when.date, true)
     lv.setUint32(14, crc, true)
     lv.setUint32(18, body.length, true)
     lv.setUint32(22, f.data.length, true)
@@ -183,12 +193,13 @@ export function writeZip(files: { name: string; data: Uint8Array }[]): Uint8Arra
     cv.setUint16(6, 20, true)
     cv.setUint16(8, 0x0800, true)
     cv.setUint16(10, method, true)
-    cv.setUint16(14, 0x21, true)
+    cv.setUint16(12, when.time, true)
+    cv.setUint16(14, when.date, true)
     cv.setUint32(16, crc, true)
     cv.setUint32(20, body.length, true)
     cv.setUint32(24, f.data.length, true)
     cv.setUint16(28, name.length, true)
-    cv.setUint32(38, ((S_IFREG | 0o644) << 16) >>> 0, true)
+    cv.setUint32(38, ((S_IFREG | perm) << 16) >>> 0, true)
     cv.setUint32(42, offset, true)
     ch.set(name, 46)
     parts.push(lh, body)
