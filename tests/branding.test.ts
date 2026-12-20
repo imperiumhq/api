@@ -12,15 +12,15 @@ describe('branding', () => {
   test('is public and defaults to Imperium with the label shown', async () => {
     const r = await api('GET', '/branding')
     expect(r.status).toBe(200)
-    expect(r.data).toEqual({ name: 'Imperium', logoUrl: null, accent: null, hideAttribution: false })
+    expect(r.data).toEqual({ name: 'Imperium', logoUrl: null, accent: null, hideAttribution: false, login: { style: 'centered', tagline: '', background: null, showServers: false } })
   })
 
   test('name, logo and accent are free for every panel', async () => {
     const a = await boss()
     const r = await api('PUT', '/admin/branding', { cookie: a.cookie, body: { name: 'Acme Servers', logoUrl: 'https://cdn.acme.test/logo.svg', accent: '#FF5500' } })
     expect(r.status).toBe(200)
-    expect(r.data).toEqual({ name: 'Acme Servers', logoUrl: 'https://cdn.acme.test/logo.svg', accent: '#ff5500', hideAttribution: false, hideAttributionLicensed: false })
-    expect((await api('GET', '/branding')).data).toEqual({ name: 'Acme Servers', logoUrl: 'https://cdn.acme.test/logo.svg', accent: '#ff5500', hideAttribution: false })
+    expect(r.data).toEqual({ name: 'Acme Servers', logoUrl: 'https://cdn.acme.test/logo.svg', accent: '#ff5500', hideAttribution: false, hideAttributionLicensed: false, login: { style: 'centered', tagline: '', background: null, showServers: false } })
+    expect((await api('GET', '/branding')).data).toEqual({ name: 'Acme Servers', logoUrl: 'https://cdn.acme.test/logo.svg', accent: '#ff5500', hideAttribution: false, login: { style: 'centered', tagline: '', background: null, showServers: false } })
     const s = await api('GET', '/admin/settings', { cookie: a.cookie })
     expect(s.data.general.name).toBe('Acme Servers')
     expect(s.data.branding.logo).toBe('https://cdn.acme.test/logo.svg')
