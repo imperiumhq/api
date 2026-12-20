@@ -2,11 +2,16 @@ import { createApp } from './app'
 import { startJobs } from './jobs'
 import { sql } from './lib/db'
 import { migrate } from './lib/migrate'
+import { startAll, stopAll } from './plugins/supervisor'
 
 const applied = await migrate(sql)
 if (applied.length) console.log(`applied ${applied.join(', ')}`)
 
 const port = Number(process.env.PORT ?? 3080)
 Bun.serve({ port, fetch: createApp().fetch })
-if (process.env.NODE_ENV !== 'test') startJobs(Number(process.env.JOB_INTERVAL_MS ?? 60_000))
+if (process.env.NODE_ENV !== 'test') {
+  startJobs(Number(process.env.JOB_INTERVAL_MS ?? 60_000))
+  void startAll()
+  for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => void stopAll().finally(() => process.exit(0)))
+}
 console.log(`Imperium API on http://localhost:${port}/api`)
