@@ -172,7 +172,7 @@ describe('the plugin process', () => {
     const r = await api('GET', '/plugins/acme.notes/env', { cookie: a.cookie })
     expect(r.status).toBe(200)
     const dump = JSON.stringify(r.data)
-    for (const k of ['APP_KEY', 'DATABASE_URL', 'RESEND_API_KEY', 'LICENSE_PUBLIC_KEY', 'PLUGIN_SIGNING_KEYS']) expect(r.data.keys).not.toContain(k)
+    for (const k of ['APP_KEY', 'DATABASE_URL', 'RESEND_API_KEY', 'LICENSE_PUBLIC_KEY', 'PLUGINS_VERIFIED_ONLY']) expect(r.data.keys).not.toContain(k)
     expect(dump).not.toContain(process.env.APP_KEY!)
     expect(dump).not.toContain('postgres://')
     expect(r.data.env.IMPERIUM_PLUGIN_ID).toBe('acme.notes')
