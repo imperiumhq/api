@@ -6,6 +6,7 @@ import { imageList } from '../../lib/eggs'
 import { fits } from '../../lib/nodes'
 import { pushSpec } from '../../lib/spec'
 import { daemonFor } from '../../daemon/client'
+import { forgetPublicServers } from './branding'
 import { audit, iso, like, optId, pageOf, paging } from './common'
 
 export const servers = new Hono()
@@ -19,6 +20,7 @@ const serverRow = (r: any) => ({
   software: r.software,
   version: r.version,
   status: r.status,
+  public: !!r.listed_public,
   owner: { id: r.owner_id, username: r.owner_username },
   node: { id: r.node_id, name: r.node_name },
   template: { id: r.template_id, name: r.template_name },
@@ -36,7 +38,7 @@ const serverRow = (r: any) => ({
 const select = (ref: string | null, cursor: string | null, q: string | null, node: string | null, owner: string | null, status: string | null, limit: number) => sql`
   select s.id::text, s.short_id, s.uuid::text, s.name, s.description, s.game, s.software, s.version, s.status, s.owner_id::text, u.username::text as owner_username,
     s.node_id::text, n.name as node_name, s.template_id::text, t.name as template_name, host(a.ip) as ip, a.alias, a.port,
-    s.memory_mib, s.swap_mib, s.disk_mib, s.cpu_pct, s.database_limit, s.backup_limit, s.port_limit, s.io_weight, s.threads, s.oom_killer, s.image, s.startup, s.installed_at, s.created_at
+    s.memory_mib, s.swap_mib, s.disk_mib, s.cpu_pct, s.database_limit, s.backup_limit, s.port_limit, s.io_weight, s.threads, s.oom_killer, s.image, s.startup, s.installed_at, s.created_at, s.listed_public
   from servers s join users u on u.id = s.owner_id join nodes n on n.id = s.node_id join templates t on t.id = s.template_id
   left join allocations a on a.id = s.allocation_id
   where (${ref}::text is null or s.short_id = ${ref} or s.uuid::text = ${ref})
@@ -90,6 +92,7 @@ servers.patch('/admin/servers/:id', async (c) => {
   const threads = b.threads === undefined ? undefined : b.threads === null || b.threads === '' ? null : str(b.threads, 'threads', { max: 64 })
   if (threads && !/^\d+(-\d+)?(,\d+(-\d+)?)*$/.test(threads)) throw bad('threads must look like 0-3 or 0,2,4.', 'threads')
   const oomKiller = b.oomKiller === undefined ? null : bool(b.oomKiller, 'oomKiller')
+  const listed = b.public === undefined ? null : bool(b.public, 'public')
   const templateId = optId(b.templateId ?? b.template, 'templateId')
   let tpl: { id: string; name: string; game: string; software: string; startup: string; images: { label: string; image: string }[] } | null = null
   if (templateId && templateId !== s.template_id) {
@@ -125,6 +128,7 @@ servers.patch('/admin/servers/:id', async (c) => {
       oom_killer = coalesce(${oomKiller}::boolean, oom_killer),
       image = coalesce(${image}, image),
       startup = coalesce(${startup}, startup),
+      listed_public = coalesce(${listed}::boolean, listed_public),
       updated_at = now()
       where id = ${s.id}`
     if (tpl) {
@@ -138,9 +142,10 @@ servers.patch('/admin/servers/:id', async (c) => {
       await tx`update servers set template_id = ${tpl.id}, game = ${tpl.game}, software = ${tpl.software} where id = ${s.id}`
     }
     if (ownerId && ownerId !== s.owner_id) await tx`delete from server_members where server_id = ${s.id} and user_id = ${ownerId}`
-    const [after] = await tx`select name, owner_id::text, memory_mib, swap_mib, disk_mib, cpu_pct, database_limit, backup_limit, port_limit, io_weight, threads, oom_killer, template_id::text, image, startup from servers where id = ${s.id}`
-    await audit(c, 'servers.update', s.short_id, { name: s.name, owner_id: s.owner_id, memory_mib: s.memory_mib, swap_mib: s.swap_mib, disk_mib: s.disk_mib, cpu_pct: s.cpu_pct, database_limit: s.database_limit, backup_limit: s.backup_limit, port_limit: s.port_limit, io_weight: s.io_weight, threads: s.threads, oom_killer: s.oom_killer, template_id: s.template_id, image: s.image, startup: s.startup }, after, tx)
+    const [after] = await tx`select name, owner_id::text, memory_mib, swap_mib, disk_mib, cpu_pct, database_limit, backup_limit, port_limit, io_weight, threads, oom_killer, template_id::text, image, startup, listed_public from servers where id = ${s.id}`
+    await audit(c, 'servers.update', s.short_id, { name: s.name, owner_id: s.owner_id, memory_mib: s.memory_mib, swap_mib: s.swap_mib, disk_mib: s.disk_mib, cpu_pct: s.cpu_pct, database_limit: s.database_limit, backup_limit: s.backup_limit, port_limit: s.port_limit, io_weight: s.io_weight, threads: s.threads, oom_killer: s.oom_killer, template_id: s.template_id, image: s.image, startup: s.startup, listed_public: s.listed_public }, after, tx)
   })
+  if (listed !== null) forgetPublicServers()
   let synced = true
   if (runtime && s.status !== 'transferring') {
     try {
