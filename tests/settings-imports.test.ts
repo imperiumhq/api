@@ -109,7 +109,9 @@ describe('import test and run', () => {
     expect(row.status).toBe('failed')
     expect(row.error).toContain('404')
     expect(calls.some((c) => c.path.endsWith('decompress'))).toBe(false)
-    expect((await api('POST', '/servers/smp00001/imports', { cookie: w.cookie, body: { url: 'https://cdn.example.com/y.jar' } })).status).toBe(202)
+    const next = await api('POST', '/servers/smp00001/imports', { cookie: w.cookie, body: { url: 'https://cdn.example.com/y.jar' } })
+    expect(next.status).toBe(202)
+    await settled(next.data.id)
   })
 
   test('cancel only stops running imports', async () => {
