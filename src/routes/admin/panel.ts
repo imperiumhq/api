@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { admin as requireAdmin } from '../../lib/auth'
 import { sql } from '../../lib/db'
 import { bad, body, str } from '../../lib/http'
+import { mails, rendered } from '../../lib/mail'
 import { ONLINE, usage } from '../../lib/nodes'
 import { publicSettings, sendMail, updateSettings } from '../../lib/settings'
 import { checkAttribution } from './branding'
@@ -82,7 +83,7 @@ panel.post('/admin/settings/mail/test', async (c) => {
   const b = await body(c)
   const to = b.to === undefined ? user.email : str(b.to, 'to', { max: 254 })
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw bad('to must be an email address.', 'to')
-  const r = await sendMail({ to, subject: 'Imperium test mail', text: 'This is a test mail from your Imperium panel. If you can read it, mail works.' })
+  const r = await sendMail(await rendered(mails.test(to)))
   await audit(c, 'settings.mail_test', to, null, { sent: true })
   return c.json({ sent: true, id: r.id })
 })

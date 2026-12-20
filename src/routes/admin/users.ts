@@ -3,7 +3,7 @@ import { admin as requireAdmin } from '../../lib/auth'
 import { hash, token } from '../../lib/crypto'
 import { sql } from '../../lib/db'
 import { bad, body, bool, conflict, forbidden, notFound, str } from '../../lib/http'
-import { panelLink } from '../../lib/mail'
+import { mails, panelLink, rendered } from '../../lib/mail'
 import { mailReady, panelUrl, sendMail } from '../../lib/settings'
 import { audit, idParam, iso, like, optId, pageOf, paging } from './common'
 import { emit } from '../../plugins/events'
@@ -94,7 +94,7 @@ users.post('/admin/users', async (c) => {
     const url = panelLink(`/reset?token=${encodeURIComponent(invite)}`, await panelUrl(new URL(c.req.url).origin))
     if (await mailReady()) {
       try {
-        await sendMail({ to: email, subject: 'You have been invited to Imperium', text: `Hi ${name},\n\nAn admin made you an account. Choose a password here within 7 days:\n\n${url}\n` })
+        await sendMail(await rendered(mails.accountInvite(email, name, url)))
         inviteInfo = { sent: true }
       } catch {
         inviteInfo = { sent: false, url }
