@@ -1,0 +1,11 @@
+:root[data-theme="dark"] .sheet {
+  box-shadow: 0 0 0 1px var(--color-line);
+}
+
+:root[data-theme="dark"] .chrome-bar {
+  background: color-mix(in srgb, var(--page) 80%, transparent);
+}
+
+.kbd {
+  font-family: var(--font-mono);
+}

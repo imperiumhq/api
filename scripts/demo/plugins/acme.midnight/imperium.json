@@ -1,0 +1,44 @@
+{
+  "id": "acme.midnight",
+  "name": "Midnight",
+  "version": "1.0.0",
+  "kind": "theme",
+  "engine": ">=1.0.0",
+  "author": { "name": "Acme", "url": "https://example.net" },
+  "description": "Ink blue at night, crisp paper by day.",
+  "icon": "logo.svg",
+  "tweaks": { "sidebar": "floating", "radius": "round", "icons": "phosphor", "timeline": "line" },
+  "tokens": {
+    "light": {
+      "accent": "#3355ff",
+      "accent-deep": "#2140d9",
+      "accent-tint": "#e8ecff",
+      "bg": "#f6f7fb",
+      "surface": "#ffffff",
+      "inset": "#f3f5fa",
+      "well": "#e9ecf4",
+      "line": "#e3e6ee",
+      "edge": "#cfd4e1",
+      "ink": "#121521",
+      "ink-2": "#4f566b",
+      "ink-3": "#808aa3"
+    },
+    "dark": {
+      "accent": "#6d8cff",
+      "accent-deep": "#a9bbff",
+      "accent-tint": "#1a2246",
+      "bg": "#0a0d16",
+      "surface": "#121624",
+      "inset": "#0e121e",
+      "well": "#1b2133",
+      "line": "#1f2638",
+      "edge": "#2d3651",
+      "ink": "#e8ebf4",
+      "ink-2": "#a3abc2",
+      "ink-3": "#6c7592"
+    }
+  },
+  "fonts": [],
+  "css": "theme.css",
+  "logo": "logo.svg"
+}

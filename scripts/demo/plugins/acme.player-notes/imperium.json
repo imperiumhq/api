@@ -1,0 +1,31 @@
+{
+  "id": "acme.player-notes",
+  "name": "Player notes",
+  "version": "1.2.0",
+  "kind": "plugin",
+  "engine": ">=1.0.0",
+  "author": {
+    "name": "Acme",
+    "url": "https://example.net"
+  },
+  "description": "Staff notes on players, right next to the player list.",
+  "icon": "icon.svg",
+  "permissions": [
+    "servers.read",
+    "players.read",
+    "storage",
+    "routes",
+    "ui.server"
+  ],
+  "client": "dist/client.js",
+  "server": "dist/server.js",
+  "settings": [
+    {
+      "key": "color",
+      "type": "color",
+      "label": "Note colour",
+      "description": "The dot next to each note.",
+      "default": "#2563ff"
+    }
+  ]
+}
