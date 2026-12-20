@@ -2,7 +2,9 @@ import type { PublicKeys } from './sdk/signature'
 
 export type RegistryKey = { name: string; spki: string }
 
-export const REGISTRY_KEYS: Record<string, RegistryKey> = {}
+export const REGISTRY_KEYS: Record<string, RegistryKey> = {
+  'imp-2026-1': { name: 'Imperium registry', spki: 'MCowBQYDK2VwAyEAWKaRGnLKyziN2W3Gx7nmWgyd3jj3mkOOZ7taeX8PZwE=' },
+}
 
 export const TEST_REGISTRY_KEY_ID = 'imp-test-1'
 
