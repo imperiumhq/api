@@ -1,0 +1,49 @@
+import type { Context } from 'hono'
+import type { Permission } from '../../contract/permissions'
+import { allPermissions } from '../../contract/permissions'
+import { me, type User } from './auth'
+import { sql } from './db'
+import { ApiError, forbidden, notFound } from './http'
+
+export type ServerRow = {
+  id: string
+  uuid: string
+  short_id: string
+  owner_id: string
+  node_id: string
+  name: string
+  game: string
+  software: string
+  status: string | null
+}
+
+export type Access = { server: ServerRow; user: User; owner: boolean; permissions: Permission[] }
+
+export async function access(c: Context, perm?: Permission): Promise<Access> {
+  const user = me(c)
+  const ref = c.req.param('id')
+  if (!ref) throw notFound('Server')
+  const rows = await sql`
+    select s.id::text, s.uuid::text, s.short_id, s.owner_id::text, s.node_id::text, s.name, s.game, s.software, s.status, m.permissions
+    from servers s left join server_members m on m.server_id = s.id and m.user_id = ${user.id}
+    where s.short_id = ${ref} or s.uuid::text = ${ref}`
+  const r = rows[0]
+  if (!r) throw notFound('Server')
+  const owner = r.owner_id === user.id
+  const permissions = (owner || user.admin ? allPermissions : (r.permissions ?? [])) as Permission[]
+  if (!owner && !user.admin && !r.permissions) throw notFound('Server')
+  if (r.status === 'suspended' && !user.admin) throw new ApiError(403, 'suspended', 'This server is suspended.')
+  const auth = c.get('auth')
+  if (perm && auth?.via === 'api' && auth.scopes?.length && !auth.scopes.includes(perm) && !auth.scopes.includes('*')) throw forbidden('This API key cannot do that.')
+  if (perm && !permissions.includes(perm)) throw forbidden()
+  const { permissions: _, ...server } = r
+  return { server: server as ServerRow, user, owner, permissions }
+}
+
+export function can(a: Access, perm: Permission) {
+  if (!a.permissions.includes(perm)) throw forbidden()
+}
+
+export async function log(a: Pick<Access, 'server' | 'user'> | { server: { id: string } | null; user: { id: string } | null }, event: string, subject = '', properties: Record<string, unknown> = {}, ip?: string) {
+  await sql`insert into activity (server_id, actor_id, event, subject, properties, ip) values (${a.server?.id ?? null}, ${a.user?.id ?? null}, ${event}, ${subject}, ${properties}, ${ip ?? null})`
+}
