@@ -15,6 +15,10 @@ export function packageDir(id: string, hash: string) {
   return join(pluginRoot(), id, versionKey(hash))
 }
 
+export function packageFile(id: string, hash: string) {
+  return `${packageDir(id, hash)}.imp`
+}
+
 export const sri = (data: Uint8Array) => `sha384-${new Bun.CryptoHasher('sha384').update(data).digest('base64')}`
 
 export const sha256 = (data: Uint8Array) => new Bun.CryptoHasher('sha256').update(data).digest('hex')
@@ -26,7 +30,7 @@ function inside(root: string, rel: string) {
   return full
 }
 
-export async function writePackage(id: string, hash: string, files: Map<string, Uint8Array>) {
+export async function writePackage(id: string, hash: string, files: Map<string, Uint8Array>, original: Uint8Array) {
   const root = join(pluginRoot(), id)
   await mkdir(root, { recursive: true, mode: 0o755 })
   const tmp = join(pluginRoot(), `.tmp-${token(12)}`)
@@ -40,6 +44,7 @@ export async function writePackage(id: string, hash: string, files: Map<string, 
     const dest = packageDir(id, hash)
     await rm(dest, { recursive: true, force: true })
     await rename(tmp, dest)
+    await writeFile(packageFile(id, hash), original, { mode: 0o644 })
     return dest
   } catch (e) {
     await rm(tmp, { recursive: true, force: true })
@@ -50,7 +55,7 @@ export async function writePackage(id: string, hash: string, files: Map<string, 
 export async function pruneVersions(id: string, keep: string) {
   const root = join(pluginRoot(), id)
   const entries = await readdir(root).catch(() => [] as string[])
-  for (const e of entries) if (e !== versionKey(keep)) await rm(join(root, e), { recursive: true, force: true })
+  for (const e of entries) if (e !== versionKey(keep) && e !== `${versionKey(keep)}.imp`) await rm(join(root, e), { recursive: true, force: true })
 }
 
 export async function removePackage(id: string) {

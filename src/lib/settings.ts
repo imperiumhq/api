@@ -47,6 +47,7 @@ export const schema = {
     saml: { enabled: flag, name: text(64), entryPoint: url(), idpIssuer: text(255), idpCert: text(16384), spEntityId: text(255), ...ssoRules },
   },
   audit: { retentionDays: { kind: 'int', min: 0, max: 36500 } as Field },
+  plugins: { verifiedOnly: flag },
 } satisfies Record<string, Spec>
 
 export type SettingKey = keyof typeof schema
@@ -68,9 +69,12 @@ export const defaults: Record<SettingKey, unknown> = {
     saml: { enabled: false, name: '', entryPoint: '', idpIssuer: '', idpCert: '', spEntityId: '', allowedDomains: [], requireFor: [], defaultRole: '' },
   },
   audit: { retentionDays: 0 },
+  plugins: { verifiedOnly: false },
 }
 
 export const enterpriseKeys: readonly SettingKey[] = ['sso', 'audit']
+
+export const ownRouteKeys: readonly SettingKey[] = ['plugins']
 
 export const settingKeys = Object.keys(schema) as SettingKey[]
 
@@ -114,7 +118,7 @@ async function reveal(spec: Spec, v: unknown): Promise<unknown> {
 }
 
 export async function publicSettings(db: Sql = sql) {
-  const keys = settingKeys.filter((k) => !enterpriseKeys.includes(k))
+  const keys = settingKeys.filter((k) => !enterpriseKeys.includes(k) && !ownRouteKeys.includes(k))
   const found = await rows(keys, db)
   const out: Record<string, unknown> = {}
   for (const k of keys) out[k] = view(schema[k], merge(schema[k], defaults[k], found.get(k)))
@@ -205,7 +209,7 @@ export function httpUrl(s: string) {
 }
 
 export async function updateSettings(input: Record<string, unknown>, userId: string, db: Sql = sql, internal = false) {
-  for (const k of Object.keys(input)) if (!(k in schema) || (!internal && enterpriseKeys.includes(k as SettingKey))) throw bad(`${k} is not a setting.`, k)
+  for (const k of Object.keys(input)) if (!(k in schema) || (!internal && (enterpriseKeys.includes(k as SettingKey) || ownRouteKeys.includes(k as SettingKey)))) throw bad(`${k} is not a setting.`, k)
   const keys = Object.keys(input) as SettingKey[]
   const found = await rows(keys, db)
   const before: Record<string, unknown> = {}
