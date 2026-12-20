@@ -27,6 +27,15 @@ const apiBase = () => (process.env.API_URL ?? panelUrl()).replace(/\/+$/, '')
 const callbacks = () => ({ oidc: `${apiBase()}/api/auth/sso/oidc/callback`, saml: `${apiBase()}/api/auth/sso/saml/callback`, metadata: `${apiBase()}/api/auth/sso/saml/metadata` })
 const label = (p: Provider, name: string) => name || (p === 'oidc' ? 'single sign-on' : 'SAML single sign-on')
 
+const secure = (u: string) => {
+  try {
+    const x = new URL(u)
+    return x.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(x.hostname)
+  } catch {
+    return false
+  }
+}
+
 const config = (db: Sql = sql) => setting<Config>('sso', db)
 
 async function live(p: Provider): Promise<OidcConfig | SamlConfig | null> {
@@ -85,9 +94,11 @@ sso.put('/admin/sso', async (c) => {
         if (!o.clientId) throw bad('Add the client ID before turning OIDC on.', 'oidc.clientId')
         if (!o.secret) throw bad('Add the client secret before turning OIDC on.', 'oidc.secret')
         if (o.scopes && !o.scopes.split(/\s+/).includes('openid')) throw bad('scopes must include openid.', 'oidc.scopes')
+        if (!secure(o.issuer)) throw bad('The issuer must use https.', 'oidc.issuer')
       } else {
         const s = cfg as SamlConfig
         if (!s.entryPoint) throw bad('Add the identity provider sign-in URL before turning SAML on.', 'saml.entryPoint')
+        if (!secure(s.entryPoint)) throw bad('The identity provider sign-in URL must use https.', 'saml.entryPoint')
         if (!certOk(s.idpCert)) throw bad('Paste the identity provider signing certificate (PEM or base64) before turning SAML on.', 'saml.idpCert')
       }
     }
@@ -170,7 +181,7 @@ sso.post('/auth/sso/:provider/callback', async (c) => {
   if (!cfg) return toLogin(c, 'sso_unavailable')
   const form = await c.req.parseBody().catch(() => ({}) as Record<string, unknown>)
   const response = typeof form.SAMLResponse === 'string' ? form.SAMLResponse : ''
-  if (!response) return toLogin(c, 'sso_failed')
+  if (!response || response.length > 1_000_000 || weakSaml(response)) return toLogin(c, 'sso_failed')
   let profile: Profile
   try {
     const r = await saml(cfg, apiBase()).validatePostResponseAsync({ SAMLResponse: response })
@@ -182,6 +193,13 @@ sso.post('/auth/sso/:provider/callback', async (c) => {
   }
   return finish(c, 'saml', cfg, profile)
 })
+
+const WEAK = ['xmldsig#rsa-sha1', 'xmldsig#dsa-sha1', 'xmldsig#hmac-sha1', 'xmldsig#sha1']
+
+function weakSaml(b64: string) {
+  const xml = Buffer.from(b64, 'base64').toString('utf8')
+  return WEAK.some((w) => xml.includes(w))
+}
 
 const record = (c: Context, userId: string, event: string, subject: string, properties: Record<string, unknown>) =>
   log({ server: null, user: { id: userId } }, event, subject, properties, clientIp(c) ?? undefined)
@@ -201,9 +219,10 @@ async function finish(c: Context, p: Provider, cfg: OidcConfig | SamlConfig, pro
     if (link.suspended_at) return toLogin(c, 'suspended')
     userId = link.user_id
   } else {
-    const [found] = await sql`select id::text, suspended_at from users where email = ${email}::citext`
+    const [found] = await sql`select id::text, suspended_at, admin from users where email = ${email}::citext`
     if (found) {
       if (found.suspended_at) return toLogin(c, 'suspended')
+      if (found.admin || !cfg.allowedDomains.includes(domain) || profile.emailVerified !== true) return toLogin(c, 'sso_email_taken')
       userId = found.id
       await sql`insert into sso_links (user_id, provider, subject) values (${userId}, ${p}, ${subject}) on conflict do nothing`
       await record(c, userId, 'account.connection_added', p, { via: 'sso' })
