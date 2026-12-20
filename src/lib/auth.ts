@@ -47,7 +47,14 @@ async function fromApiKey(key: string): Promise<Auth | undefined> {
   return { user: { id: r.id, uuid: r.uuid, username: r.username, email: r.email, name: r.name, admin: r.admin, suspended: r.suspended, adminRoleId: r.admin_role_id ?? null }, via: 'api', scopes: r.scopes }
 }
 
+export const INTERNAL = Symbol('imperium.internal-auth')
+
 export const authenticate: MiddlewareHandler = async (c, next) => {
+  const internal = (c.env as Record<symbol, Auth | undefined> | undefined)?.[INTERNAL]
+  if (internal) {
+    c.set('auth', internal)
+    return next()
+  }
   const header = c.req.header('authorization')
   const cookie = getCookie(c, COOKIE)
   c.set('auth', header?.startsWith('Bearer ') ? await fromApiKey(header.slice(7)) : cookie ? await fromSession(cookie) : undefined)
