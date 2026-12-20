@@ -1,0 +1,30 @@
+Imperium Enterprise License
+
+DRAFT: this text is a placeholder and has not been reviewed by a lawyer.
+It must be replaced with reviewed terms before any release that includes
+this directory.
+
+Copyright (c) 2026 Imperium
+
+The files in this directory ("the Enterprise code") are source-available,
+not open source. They are not covered by the license in the root of this
+repository.
+
+1. You may read, copy and change the Enterprise code, and run it for
+   development and testing.
+
+2. You may use the Enterprise code in production only while you hold a
+   valid Imperium Enterprise license key for the panel it runs on, and only
+   for the features and number of nodes that key covers.
+
+3. You may not remove, disable or work around the license key checks, or
+   offer the Enterprise features to others as a service, without a written
+   agreement with Imperium.
+
+4. Everything outside this directory stays under the root license. Using
+   Imperium without a license key, with the Enterprise features off, needs
+   no agreement.
+
+THE ENTERPRISE CODE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. TO
+THE EXTENT ALLOWED BY LAW, IMPERIUM IS NOT LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY ARISING FROM THE ENTERPRISE CODE OR ITS USE.
