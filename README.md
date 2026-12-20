@@ -4,6 +4,12 @@ The backend for Imperium Panel: accounts, permissions, nodes, servers and every 
 
 Bun, Hono and Postgres 17, with plain SQL migrations.
 
+> **Status: alpha.** Imperium is under active development and not ready for production. Expect breaking changes, including to the database schema.
+
+Imperium is an open-source game server panel for every game: Minecraft, Rust, FiveM, Garry's Mod, ARK, Palworld, Valheim and more. The web panel is [imperiumhq/panel](https://github.com/imperiumhq/panel) and the node daemon is [imperiumhq/daemon](https://github.com/imperiumhq/daemon).
+
+[Docs](https://imperiumpanel.com/docs) · [Discord](https://discord.gg/T5n38kwYDq) · [Contributing](CONTRIBUTING.md) · [Roadmap](https://github.com/imperiumhq/panel/blob/main/ROADMAP.md) · [Security](https://github.com/imperiumhq/.github/blob/main/SECURITY.md)
+
 ## What is here
 
 - `src/`: the API. `src/app.ts` mounts every router under `/api`, `src/index.ts` runs migrations, starts the server and the background jobs in `src/jobs.ts`.
@@ -87,3 +93,9 @@ Admin roles give staff some admin areas without making them full admins. The are
 Nodes run `imperiumd`. A node enrols with `POST /api/daemon/enrol` and a one-time token from the admin area, and gets back a bearer token of the form `<node uuid>.<secret>`. Every other `/api/daemon/*` route needs that token. The daemon uses them to fetch server specs, report installs, backups, transfers, crashes, usage and activity, and to check SFTP logins.
 
 The panel calls the daemon's game API through `daemonFor(nodeId)` in `src/daemon/client.ts`. In local development without a node, server create and power calls fail with 502 or 503. The tests use a fake daemon instead. See `docs/daemon-map.md` for the full map.
+
+## License
+
+Everything outside `ee/` is licensed under the [GNU Affero General Public License v3.0](LICENSE). You can run it, read it, change it and share it. If you run a changed version for other people over a network, you have to offer them the source of your changes under the AGPL too.
+
+The `ee/` folder is source-available under [`ee/LICENSE`](ee/LICENSE). See [Free and Enterprise](#free-and-enterprise).
