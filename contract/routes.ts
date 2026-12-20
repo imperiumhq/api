@@ -284,6 +284,24 @@ export const enterprise = [
   r('DELETE', '/scim/v2/Groups/:group', 'scim'),
 ]
 
+export const plugins = [
+  r('GET', '/plugins', 'self'),
+  r('GET', '/plugins/:id/asset/*', 'public'),
+  r('POST', '/plugins/:id/rpc', 'self'),
+  r('GET', '/plugins/:id/*', 'self'),
+  r('POST', '/plugins/:id/*', 'self'),
+  r('PUT', '/plugins/:id/*', 'self'),
+  r('PATCH', '/plugins/:id/*', 'self'),
+  r('DELETE', '/plugins/:id/*', 'self'),
+  r('POST', '/admin/plugins', 'admin'),
+  r('POST', '/admin/plugins/:id/enable', 'admin'),
+  r('POST', '/admin/plugins/:id/disable', 'admin'),
+  r('PUT', '/admin/plugins/:id/trust', 'admin'),
+  r('PUT', '/admin/plugins/:id/settings', 'admin'),
+  r('PUT', '/admin/plugins/:id/default', 'admin'),
+  r('DELETE', '/admin/plugins/:id', 'admin'),
+]
+
 export const daemonLink = [
   r('POST', '/daemon/enrol', 'public'),
   r('GET', '/daemon/servers', 'public', 'panel'),
@@ -303,4 +321,4 @@ export const bodyChecks: Record<string, Permission[]> = {
   'GET /servers/:id/databases': ['databases.view-password'],
 }
 
-export const routes: Route[] = [...auth, ...account, ...catalog, ...servers, ...files, ...content, ...players, ...backups, ...automation, ...settings, ...admin, ...enterprise, ...daemonLink]
+export const routes: Route[] = [...auth, ...account, ...catalog, ...servers, ...files, ...content, ...players, ...backups, ...automation, ...settings, ...admin, ...enterprise, ...plugins, ...daemonLink]
