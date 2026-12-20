@@ -37,7 +37,7 @@ function webp(width: number, height: number) {
 }
 
 async function upload(cookie: string, bytes: Uint8Array, type: string) {
-  const res = await app.request('/api/admin/branding/background', { method: 'PUT', headers: { cookie, 'content-type': type }, body: bytes })
+  const res = await app.request('/api/admin/branding/background', { method: 'PUT', headers: { cookie, 'content-type': type }, body: new Blob([bytes as Uint8Array<ArrayBuffer>]) })
   const text = await res.text()
   let data: any = text
   try {
