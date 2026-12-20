@@ -4,7 +4,7 @@ import type { LicensePayload, LicenseStatus } from '../../contract/types'
 import { sql, type Sql } from './db'
 import { ApiError } from './http'
 
-export const LICENSE_PUBLIC_KEY = ''
+export const LICENSE_PUBLIC_KEY = 'MCowBQYDK2VwAyEAD3wI4+kl4ehdFkEknGMD3ZArf0Eh1Grq7WPT9ZTwp0w='
 export const LICENSE_PREFIX = 'IMPERIUM-LICENSE-v1.'
 export const GRACE_DAYS = 14
 const DAY = 86_400_000

@@ -34,9 +34,9 @@ describe('verifying keys offline', () => {
     await expect(verifyLicense(await sign({ ...payload(), seats: -1 }))).rejects.toThrow('shape')
   })
 
-  test('with no public key no license is valid', async () => {
+  test('without an override only the built-in Imperium key is trusted', async () => {
     delete process.env.LICENSE_PUBLIC_KEY
-    await expect(verifyLicense(await license())).rejects.toThrow('no license public key')
+    await expect(verifyLicense(await license())).rejects.toThrow('does not match')
   })
 })
 
