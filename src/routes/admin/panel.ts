@@ -1,0 +1,109 @@
+import { Hono } from 'hono'
+import { admin as requireAdmin } from '../../lib/auth'
+import { sql } from '../../lib/db'
+import { bad, body, str } from '../../lib/http'
+import { ONLINE, usage } from '../../lib/nodes'
+import { publicSettings, sendMail, updateSettings } from '../../lib/settings'
+import { checkAttribution } from './branding'
+import { audit, iso, like, pageOf, paging } from './common'
+
+export const panel = new Hono()
+
+const auditRow = (r: any) => ({
+  id: r.id,
+  actor: r.actor_id ? { id: r.actor_id, username: r.username ?? null } : null,
+  action: r.action,
+  target: r.target,
+  before: r.before,
+  after: r.after,
+  ip: r.ip,
+  at: iso(r.created_at),
+})
+
+panel.get('/admin/overview', async (c) => {
+  const [users] = await sql`select count(*)::int as total, count(*) filter (where suspended_at is not null)::int as suspended, count(*) filter (where admin)::int as admins from users`
+  const statuses = await sql`select coalesce(status, 'active') as status, count(*)::int as n from servers group by 1`
+  const byStatus: Record<string, number> = { active: 0, installing: 0, install_failed: 0, reinstall_failed: 0, suspended: 0, restoring: 0, transferring: 0 }
+  let total = 0
+  for (const s of statuses) {
+    byStatus[s.status] = s.n
+    total += s.n
+  }
+  const nodes = await sql`
+    select n.id::text, n.name, n.fqdn, n.maintenance, n.daemon_version, n.memory_mib, n.memory_over, n.disk_mib, n.disk_over, n.last_seen_at,
+      n.last_seen_at > now() - ${ONLINE}::interval as online, l.name as location
+    from nodes n left join locations l on l.id = n.location_id order by n.name`
+  const used = await usage()
+  const recent = await sql`select a.id::text, a.actor_id::text, u.username, a.action, a.target, a.before, a.after, host(a.ip) as ip, a.created_at from audit_log a left join users u on u.id = a.actor_id order by a.id desc limit 10`
+  return c.json({
+    users,
+    servers: { total, byStatus },
+    nodes: {
+      total: nodes.length,
+      online: nodes.filter((n: { online: boolean }) => n.online).length,
+      list: nodes.map((n: any) => {
+        const u = used.get(n.id) ?? { memory: 0, disk: 0, servers: 0 }
+        return {
+          id: n.id,
+          name: n.name,
+          fqdn: n.fqdn,
+          location: n.location,
+          online: !!n.online,
+          maintenance: n.maintenance,
+          version: n.daemon_version,
+          lastSeenAt: iso(n.last_seen_at),
+          servers: u.servers,
+          memory: { usedMiB: u.memory, totalMiB: Number(n.memory_mib), over: n.memory_over },
+          disk: { usedMiB: u.disk, totalMiB: Number(n.disk_mib), over: n.disk_over },
+        }
+      }),
+    },
+    audit: recent.map(auditRow),
+  })
+})
+
+panel.get('/admin/settings', async (c) => c.json(await publicSettings()))
+
+panel.put('/admin/settings', async (c) => {
+  const user = requireAdmin(c)
+  const b = await body(c)
+  if (!Object.keys(b).length) throw bad('Send at least one setting to change.')
+  const br = b.branding
+  if (br && typeof br === 'object' && 'hideAttribution' in br) await checkAttribution((br as Record<string, unknown>).hideAttribution)
+  await sql.begin(async (tx) => {
+    const r = await updateSettings(b, user.id, tx)
+    await audit(c, 'settings.update', Object.keys(b).join(', '), r.before, r.after, tx)
+  })
+  return c.json(await publicSettings())
+})
+
+panel.post('/admin/settings/mail/test', async (c) => {
+  const user = requireAdmin(c)
+  const b = await body(c)
+  const to = b.to === undefined ? user.email : str(b.to, 'to', { max: 254 })
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw bad('to must be an email address.', 'to')
+  const r = await sendMail({ to, subject: 'Imperium test mail', text: 'This is a test mail from your Imperium panel. If you can read it, mail works.' })
+  await audit(c, 'settings.mail_test', to, null, { sent: true })
+  return c.json({ sent: true, id: r.id })
+})
+
+panel.get('/admin/audit', async (c) => {
+  const { limit, cursor } = paging(c)
+  const action = c.req.query('action')?.trim() || null
+  const actor = c.req.query('actor')?.trim() || null
+  if (actor && !/^\d{1,18}$/.test(actor)) throw bad('actor must be a user id.', 'actor')
+  const target = like(c.req.query('target'))
+  const since = c.req.query('since') || null
+  if (since && Number.isNaN(Date.parse(since))) throw bad('since must be a date.', 'since')
+  const rows = await sql`
+    select a.id::text, a.actor_id::text, u.username, a.action, a.target, a.before, a.after, host(a.ip) as ip, a.created_at
+    from audit_log a left join users u on u.id = a.actor_id
+    where (${cursor}::bigint is null or a.id < ${cursor}::bigint)
+      and (${action}::text is null or a.action = ${action} or a.action like ${action ? `${action.replace(/[\\%_]/g, (m) => `\\${m}`)}.%` : null})
+      and (${actor}::bigint is null or a.actor_id = ${actor}::bigint)
+      and (${target}::text is null or a.target ilike ${target})
+      and (${since}::timestamptz is null or a.created_at >= ${since}::timestamptz)
+    order by a.id desc limit ${limit + 1}`
+  return c.json(pageOf(rows.map(auditRow), limit))
+})
+
