@@ -5,6 +5,7 @@ import { bad } from '../lib/http'
 import { checkSetting, type Manifest, type PluginManifest, type SettingDef } from './sdk/manifest'
 import type { FileInfo } from './store'
 import { versionKey } from './store'
+import { verificationView } from './verify'
 
 export type PluginRow = {
   id: string
@@ -18,8 +19,12 @@ export type PluginRow = {
   settings: Record<string, unknown>
   secrets_enc: Record<string, string>
   package_hash: string
-  signature: 'verified' | 'unverified'
+  signature: 'verified' | 'unverified' | 'invalid'
   signed_by: string | null
+  signed_at: Date | null
+  verified_at: Date | null
+  signature_json: string | null
+  revoked_reason: string | null
   default_theme: boolean
   disabled_reason: string | null
   installed_by: string | null
@@ -30,12 +35,12 @@ export type PluginRow = {
 }
 
 export async function getPlugin(id: string, db: Sql = sql): Promise<PluginRow | null> {
-  const [r] = await db`select id, version, kind, manifest, files, enabled, trusted, granted, settings, secrets_enc, package_hash, signature, signed_by, default_theme, disabled_reason, installed_by::text, enabled_by::text, installed_at, updated_at, enabled_at from plugins where id = ${id}`
+  const [r] = await db`select id, version, kind, manifest, files, enabled, trusted, granted, settings, secrets_enc, package_hash, signature, signed_by, signed_at, verified_at, signature_json, revoked_reason, default_theme, disabled_reason, installed_by::text, enabled_by::text, installed_at, updated_at, enabled_at from plugins where id = ${id}`
   return (r as PluginRow) ?? null
 }
 
 export async function allPlugins(db: Sql = sql): Promise<PluginRow[]> {
-  return (await db`select id, version, kind, manifest, files, enabled, trusted, granted, settings, secrets_enc, package_hash, signature, signed_by, default_theme, disabled_reason, installed_by::text, enabled_by::text, installed_at, updated_at, enabled_at from plugins order by kind, id`) as PluginRow[]
+  return (await db`select id, version, kind, manifest, files, enabled, trusted, granted, settings, secrets_enc, package_hash, signature, signed_by, signed_at, verified_at, signature_json, revoked_reason, default_theme, disabled_reason, installed_by::text, enabled_by::text, installed_at, updated_at, enabled_at from plugins order by kind, id`) as PluginRow[]
 }
 
 export const settingDefs = (m: Manifest): SettingDef[] => (m.kind === 'plugin' ? m.settings : [])
@@ -96,7 +101,7 @@ const asset = (row: PluginRow, path: string | undefined) => (path && row.files[p
 
 export function clientView(row: PluginRow) {
   const m = row.manifest
-  const base = { id: row.id, name: m.name, version: row.version, kind: row.kind, description: m.description ?? '', author: m.author ?? null, icon: asset(row, m.icon), signature: row.signature }
+  const base = { id: row.id, name: m.name, version: row.version, kind: row.kind, description: m.description ?? '', author: m.author ?? null, icon: asset(row, m.icon), signature: row.signature, verification: verificationView(row) }
   if (m.kind === 'theme') {
     return {
       ...base,

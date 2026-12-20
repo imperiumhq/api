@@ -11,6 +11,7 @@ import { getPlugin, identityOf, revealSettings, type PluginRow } from './registr
 import { domainAllowed, type PluginManifest } from './sdk/manifest'
 import { decode, encode, lines, parseEvery, PROTOCOL, type ChildCall, type ChildMessage, type Hello, type HostCall, type HostMessage, type PluginUser, type RouteRequest, type RouteResponse, type RpcError } from './sdk/server/protocol'
 import { packageDir } from './store'
+import { guard } from './verify'
 
 type Ctx = { kind: 'user'; auth: Auth } | { kind: 'plugin' }
 
@@ -351,6 +352,7 @@ export async function start(id: string): Promise<void> {
   }
   const row = await getPlugin(id)
   if (!row || !row.enabled || row.kind !== 'plugin' || !(row.manifest as PluginManifest).server) return
+  await guard(row)
   const isolation = isolationFor(row.trusted)
   if (!isolation) throw new ApiError(503, 'sandbox_unavailable', 'This server has no working bubblewrap (bwrap), so sandboxed plugin code cannot run safely. Install bubblewrap, mark the plugin trusted, or set PLUGIN_SANDBOX=off.')
   let db: SQL | null = null
@@ -476,8 +478,11 @@ export async function stopAll() {
 }
 
 export async function startAll() {
-  const rows = await sql`select id from plugins where enabled and kind = 'plugin'`
-  for (const r of rows) await start(r.id).catch((e) => note(r.id, `could not start: ${e instanceof Error ? e.message : e}`))
+  const rows = await sql`select id, kind, manifest->>'server' as server from plugins where enabled`
+  for (const r of rows) {
+    const run = r.kind === 'plugin' && r.server ? start(r.id) : getPlugin(r.id).then((row) => row && guard(row))
+    await run.catch((e) => note(r.id, `could not start: ${e instanceof Error ? e.message : e}`))
+  }
 }
 
 async function running(id: string) {
