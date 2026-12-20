@@ -25,6 +25,8 @@ import { access, log, type Access } from '../lib/servers'
 import type { Daemon } from '../daemon/client'
 import { createOnDaemon } from '../lib/spec'
 import { saveSubdomain, subdomainChoice } from './settings/network'
+import { audit } from './admin/common'
+import { adminGrant } from '../lib/roles'
 import { emit } from '../plugins/events'
 
 export const servers = new Hono()
@@ -121,11 +123,29 @@ async function setting(key: string): Promise<unknown> {
   return v
 }
 
+const staffOnly = ['startup', 'allocation', 'allocations', 'threads', 'ioWeight', 'oomKiller', 'start'] as const
+
+const given = (v: unknown) => v !== undefined && v !== null && v !== ''
+
+function allocationIds(v: unknown) {
+  if (!Array.isArray(v)) throw bad('allocations must be a list.', 'allocations')
+  if (v.length > 50) throw bad('Pick at most 50 extra ports.', 'allocations')
+  const ids = v.map((x) => {
+    const id = typeof x === 'number' ? String(x) : str(x, 'allocations')
+    if (!/^\d{1,18}$/.test(id)) throw bad('allocations must be port ids.', 'allocations')
+    return id
+  })
+  if (new Set(ids).size !== ids.length) throw bad('The same port is listed twice.', 'allocations')
+  return ids
+}
+
 servers.post('/servers', async (c) => {
   const u = me(c)
+  const staff = u.admin || (!!u.adminRoleId && (await adminGrant(u.adminRoleId, 'admin.servers')))
   const creation = await setting('creation')
-  if (!u.admin && creation !== 'anyone') throw forbidden('Only admins can create servers on this panel.')
+  if (!staff && creation !== 'anyone') throw forbidden('Only admins can create servers on this panel.')
   const b = await body<Record<string, unknown>>(c)
+  if (!staff) for (const k of staffOnly) if (b[k] !== undefined) throw forbidden(`Only admins can set ${k} when creating a server.`)
   const name = str(b.name, 'name', { max: 64 })
   const description = str(b.description, 'description', { max: 500, optional: true })
   const memory = int(b.memory, 'memory', { min: 0, max: 4_194_304 })
@@ -138,48 +158,65 @@ servers.post('/servers', async (c) => {
     from templates where id::text = ${templateRef} or uuid::text = ${templateRef}`) as TemplateRow[]
   if (!t) throw bad('That template was not found.', 'template')
   const image = pickImage(t, b.image)
+  const startup = given(b.startup) ? str(b.startup, 'startup', { max: 8000 }) : t.startup
+  const ioWeight = b.ioWeight === undefined ? 500 : int(b.ioWeight, 'ioWeight', { min: 10, max: 1000 })
+  const threads = given(b.threads) ? str(b.threads, 'threads', { max: 64 }) : null
+  if (threads && !/^\d+(-\d+)?(,\d+(-\d+)?)*$/.test(threads)) throw bad('threads must look like 0-3 or 0,2,4.', 'threads')
+  const oomKiller = b.oomKiller === undefined ? false : bool(b.oomKiller, 'oomKiller')
+  const start = b.start === undefined ? false : bool(b.start, 'start')
 
   let ownerId = u.id
-  if (b.owner !== undefined && b.owner !== null && b.owner !== '') {
-    if (!u.admin) throw forbidden('Only admins can create servers for someone else.')
+  if (given(b.owner)) {
+    if (!staff) throw forbidden('Only admins can create servers for someone else.')
     const ref = String(b.owner)
-    const [o] = await sql`select id::text from users where id::text = ${ref} or username = ${ref}`
+    const [o] = await sql`select id::text from users where id::text = ${ref} or username = ${ref} or email = ${ref.toLowerCase()}`
     if (!o) throw bad('That owner was not found.', 'owner')
     ownerId = o.id
   }
 
-  const given = b.variables && typeof b.variables === 'object' && !Array.isArray(b.variables) ? (b.variables as Record<string, unknown>) : {}
+  const input = b.variables && typeof b.variables === 'object' && !Array.isArray(b.variables) ? (b.variables as Record<string, unknown>) : {}
   const vars = await sql`select id::text, env, name, default_value, rules, user_editable from template_variables where template_id = ${t.id} order by sort, id`
   const values: { id: string; env: string; value: string }[] = []
   for (const v of vars) {
-    const editable = v.user_editable || u.admin
-    const input = editable && v.env in given ? given[v.env] : v.default_value
-    values.push({ id: v.id, env: v.env, value: checkRules(input, v.rules, v.name, `variables.${v.env}`) })
+    const editable = v.user_editable || staff
+    const value = editable && v.env in input ? input[v.env] : v.default_value
+    values.push({ id: v.id, env: v.env, value: checkRules(value, v.rules, v.name, `variables.${v.env}`) })
   }
 
   const limits = {
-    databases: u.admin && b.databases !== undefined ? int(b.databases, 'databases', { min: 0, max: 1000 }) : 0,
-    backups: u.admin && b.backups !== undefined ? int(b.backups, 'backups', { min: 0, max: 1000 }) : 0,
-    ports: u.admin && b.ports !== undefined ? int(b.ports, 'ports', { min: 0, max: 1000 }) : 0,
+    databases: staff && b.databases !== undefined ? int(b.databases, 'databases', { min: 0, max: 1000 }) : 0,
+    backups: staff && b.backups !== undefined ? int(b.backups, 'backups', { min: 0, max: 1000 }) : 0,
+    ports: staff && b.ports !== undefined ? int(b.ports, 'ports', { min: 0, max: 1000 }) : 0,
   }
 
-  const port = b.port === undefined || b.port === null || b.port === '' ? null : int(b.port, 'port', { min: 1, max: 65535 })
-  const sub = b.subdomain === undefined || b.subdomain === null || b.subdomain === '' ? null : typeof b.subdomain === 'object' && !Array.isArray(b.subdomain) ? await subdomainChoice((b.subdomain as Record<string, unknown>).name, (b.subdomain as Record<string, unknown>).zone, 'subdomain') : await subdomainChoice(b.subdomain, undefined, 'subdomain')
+  const port = given(b.port) ? int(b.port, 'port', { min: 1, max: 65535 }) : null
+  const allocation = given(b.allocation) ? (typeof b.allocation === 'number' ? String(b.allocation) : str(b.allocation, 'allocation')) : null
+  if (allocation !== null && !/^\d{1,18}$/.test(allocation)) throw bad('allocation must be a port id.', 'allocation')
+  if (allocation !== null && port !== null) throw bad('Send a port or an allocation, not both.', 'allocation')
+  const extras = b.allocations === undefined || b.allocations === null ? [] : allocationIds(b.allocations)
+  if (allocation !== null && extras.includes(allocation)) throw bad('The main port cannot also be an extra port.', 'allocations')
+  const sub = !given(b.subdomain) ? null : typeof b.subdomain === 'object' && !Array.isArray(b.subdomain) ? await subdomainChoice((b.subdomain as Record<string, unknown>).name, (b.subdomain as Record<string, unknown>).zone, 'subdomain') : await subdomainChoice(b.subdomain, undefined, 'subdomain')
 
-  const node = await pickNode({ node: b.node, location: b.location }, memory, disk, u.admin)
+  const node = await pickNode({ node: b.node, location: b.location }, memory, disk, staff)
 
   const created = await sql.begin(async (tx) => {
-    const [alloc] = port === null
-      ? await tx`select id::text, host(ip) as ip, port from allocations where node_id = ${node.id} and server_id is null order by ip, port limit 1 for update skip locked`
-      : await tx`select id::text, host(ip) as ip, port from allocations where node_id = ${node.id} and server_id is null and port = ${port} order by ip limit 1 for update skip locked`
-    if (!alloc) throw port === null ? conflict('That node has no free ports left.') : bad(`Port ${port} is not free on ${node.name}. Pick another one.`, 'port')
+    const [alloc] = allocation !== null
+      ? await tx`select id::text, host(ip) as ip, port from allocations where id = ${allocation} and node_id = ${node.id} and server_id is null for update skip locked`
+      : port === null
+        ? await tx`select id::text, host(ip) as ip, port from allocations where node_id = ${node.id} and server_id is null and id::text <> all(${sql.array(extras, 'TEXT')}) order by ip, port limit 1 for update skip locked`
+        : await tx`select id::text, host(ip) as ip, port from allocations where node_id = ${node.id} and server_id is null and port = ${port} and id::text <> all(${sql.array(extras, 'TEXT')}) order by ip limit 1 for update skip locked`
+    if (!alloc) throw allocation !== null ? bad(`That port is not free on ${node.name}. Pick another one.`, 'allocation') : port === null ? conflict('That node has no free ports left.') : bad(`Port ${port} is not free on ${node.name}. Pick another one.`, 'port')
+    const more = extras.length ? await tx`select id::text from allocations where id::text = any(${sql.array(extras, 'TEXT')}) and node_id = ${node.id} and server_id is null for update skip locked` : []
+    if (more.length !== extras.length) throw bad(`One of the extra ports is not free on ${node.name}.`, 'allocations')
     const [s] = await tx`
-      insert into servers (owner_id, node_id, template_id, allocation_id, name, description, game, software, status, memory_mib, swap_mib, disk_mib, cpu_pct, database_limit, backup_limit, port_limit, startup, image)
-      values (${ownerId}, ${node.id}, ${t.id}, ${alloc.id}, ${name}, ${description}, ${t.game}, ${t.software}, 'installing', ${memory}, ${swap}, ${disk}, ${cpu}, ${limits.databases}, ${limits.backups}, ${limits.ports}, ${t.startup}, ${image})
+      insert into servers (owner_id, node_id, template_id, allocation_id, name, description, game, software, status, memory_mib, swap_mib, disk_mib, cpu_pct, io_weight, threads, oom_killer, database_limit, backup_limit, port_limit, startup, image, start_on_install)
+      values (${ownerId}, ${node.id}, ${t.id}, ${alloc.id}, ${name}, ${description}, ${t.game}, ${t.software}, 'installing', ${memory}, ${swap}, ${disk}, ${cpu}, ${ioWeight}, ${threads}, ${oomKiller}, ${limits.databases}, ${limits.backups}, ${limits.ports}, ${startup}, ${image}, ${start})
       returning id::text, uuid::text, short_id`
     await tx`update allocations set server_id = ${s.id} where id = ${alloc.id}`
+    if (extras.length) await tx`update allocations set server_id = ${s.id} where id::text = any(${sql.array(extras, 'TEXT')})`
     for (const v of values) await tx`insert into server_variables (server_id, variable_id, value) values (${s.id}, ${v.id}, ${v.value})`
     if (sub) await saveSubdomain(tx, s.id, sub.name, sub.zone)
+    if (staff) await audit(c, 'servers.create', s.short_id, null, { name, owner_id: ownerId, node: node.name, template: t.name, memory_mib: memory, swap_mib: swap, disk_mib: disk, cpu_pct: cpu, io_weight: ioWeight, threads, oom_killer: oomKiller, database_limit: limits.databases, backup_limit: limits.backups, port_limit: limits.ports, image, startup, address: `${alloc.ip}:${alloc.port}`, extra_ports: extras.length, start }, tx)
     await createOnDaemon(s.id, tx)
     return s as { id: string; uuid: string; short_id: string }
   })

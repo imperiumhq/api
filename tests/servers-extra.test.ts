@@ -122,3 +122,96 @@ describe('settings', () => {
     expect((await api('GET', '/servers/smp00001/sftp', { cookie: await signIn(stranger.id) })).status).toBe(404)
   })
 })
+
+describe('admin create form', () => {
+  async function staff(perms: string[]) {
+    const u = await user()
+    const [role] = await sql`insert into admin_roles (name, permissions) values (${`role-${u.id}`}, ${perms}) returning id::text`
+    await sql`update users set admin_role_id = ${role.id} where id = ${u.id}`
+    return { ...u, cookie: await signIn(u.id) }
+  }
+
+  async function free(node: string, list: number[]) {
+    const out: string[] = []
+    for (const p of list) out.push((await sql`insert into allocations (node_id, ip, port) values (${node}, '10.0.0.1', ${p}) returning id::text`)[0].id)
+    return out
+  }
+
+  test('admins set the owner, ports, startup and limits in one go', async () => {
+    const w = await world()
+    const ad = await admin()
+    const [main, one, two] = await free(w.node, [25570, 25571, 25572])
+    const r = await api('POST', '/servers', {
+      cookie: ad.cookie,
+      body: { ...base(w), owner: 'owner@example.com', allocation: main, allocations: [one, two], startup: 'java -Xmx{{SERVER_MEMORY}}M -jar custom.jar', threads: '0-3', ioWeight: 700, oomKiller: true, swap: -1, cpu: 150, databases: 2, backups: 3, ports: 4, start: true },
+    })
+    expect(r.status).toBe(201)
+    expect(r.data.address).toBe('10.0.0.1:25570')
+    const [s] = await sql`select id::text, short_id, owner_id::text, startup, threads, io_weight, oom_killer, swap_mib, cpu_pct, database_limit, backup_limit, port_limit, start_on_install from servers where name = 'New One'`
+    expect(s).toMatchObject({ owner_id: w.owner.id, startup: 'java -Xmx{{SERVER_MEMORY}}M -jar custom.jar', threads: '0-3', io_weight: 700, oom_killer: true, swap_mib: -1, cpu_pct: 150, database_limit: 2, backup_limit: 3, port_limit: 4, start_on_install: true })
+    const ports = (await sql`select port from allocations where server_id = ${s.id} order by port`).map((x: { port: number }) => x.port)
+    expect(ports).toEqual([25570, 25571, 25572])
+    const spec = calls.find((c) => c.path === '/api/servers')!.body as { ports: { port: number }[]; startup: string }
+    expect(spec.ports.map((p) => p.port)).toEqual([25570, 25571, 25572])
+    expect(spec.startup).toBe('java -Xmx1024M -jar custom.jar')
+    const [log] = await sql`select action, target, after from audit_log where action = 'servers.create'`
+    expect(log).toMatchObject({ action: 'servers.create', target: s.short_id })
+    expect(log.after).toMatchObject({ owner_id: w.owner.id, extra_ports: 2, start: true })
+  })
+
+  test('the owner can be picked by id or username, an unknown one is refused', async () => {
+    const w = await world()
+    const ad = await admin()
+    await free(w.node, [25570, 25571])
+    expect((await api('POST', '/servers', { cookie: ad.cookie, body: { ...base(w), owner: w.owner.id } })).status).toBe(201)
+    expect((await api('POST', '/servers', { cookie: ad.cookie, body: { ...base(w), name: 'Two', owner: 'owner' } })).status).toBe(201)
+    expect((await sql`select count(*)::int as n from servers where owner_id = ${w.owner.id}`)[0].n).toBe(3)
+    const r = await api('POST', '/servers', { cookie: ad.cookie, body: { ...base(w), name: 'Three', owner: 'nobody@example.com' } })
+    expect(r.status).toBe(422)
+    expect(r.data.error.field).toBe('owner')
+  })
+
+  test('taken, foreign or doubled ports are refused and nothing is kept', async () => {
+    const w = await world()
+    const ad = await admin()
+    const [main, one] = await free(w.node, [25570, 25571])
+    const other = await sql`insert into nodes (name, fqdn, memory_mib, disk_mib, api_url) values ('Other', 'o.example.com', 65536, 65536, 'http://fake2') returning id::text`
+    const [far] = await free(other[0].id, [30000])
+    const taken = await api('POST', '/servers', { cookie: ad.cookie, body: { ...base(w), allocation: w.allocation } })
+    expect(taken.status).toBe(422)
+    expect(taken.data.error.field).toBe('allocation')
+    const foreign = await api('POST', '/servers', { cookie: ad.cookie, body: { ...base(w), allocation: main, allocations: [far] } })
+    expect(foreign.status).toBe(422)
+    expect(foreign.data.error.field).toBe('allocations')
+    const twice = await api('POST', '/servers', { cookie: ad.cookie, body: { ...base(w), allocation: main, allocations: [main] } })
+    expect(twice.data.error.field).toBe('allocations')
+    const both = await api('POST', '/servers', { cookie: ad.cookie, body: { ...base(w), allocation: main, port: 25571 } })
+    expect(both.data.error.field).toBe('allocation')
+    const threads = await api('POST', '/servers', { cookie: ad.cookie, body: { ...base(w), threads: 'all of them' } })
+    expect(threads.data.error.field).toBe('threads')
+    const io = await api('POST', '/servers', { cookie: ad.cookie, body: { ...base(w), ioWeight: 5 } })
+    expect(io.data.error.field).toBe('ioWeight')
+    expect((await sql`select count(*)::int as n from servers`)[0].n).toBe(1)
+    expect((await sql`select count(*)::int as n from allocations where id::text = any(${[main, one]}) and server_id is not null`)[0].n).toBe(0)
+  })
+
+  test('the servers admin area can create for others, other staff and users cannot', async () => {
+    const w = await world()
+    await free(w.node, [25570, 25571])
+    const ops = await staff(['admin.servers'])
+    const r = await api('POST', '/servers', { cookie: ops.cookie, body: { ...base(w), owner: w.owner.id, startup: 'java -jar x.jar' } })
+    expect(r.status).toBe(201)
+    expect((await sql`select count(*)::int as n from audit_log where action = 'servers.create' and actor_id = ${ops.id}`)[0].n).toBe(1)
+    const support = await staff(['admin.users'])
+    expect((await api('POST', '/servers', { cookie: support.cookie, body: { ...base(w), name: 'Nope', owner: w.owner.id } })).status).toBe(403)
+    await sql`insert into panel_settings (key, value) values ('creation', '"anyone"'::jsonb)`
+    for (const extra of [{ owner: w.owner.id }, { startup: 'x' }, { allocations: [] }, { threads: '0' }, { ioWeight: 100 }, { oomKiller: true }, { start: true }]) {
+      const res = await api('POST', '/servers', { cookie: support.cookie, body: { ...base(w), name: 'Nope', ...extra } })
+      expect(res.status).toBe(403)
+    }
+    expect((await sql`select count(*)::int as n from servers where name = 'Nope'`)[0].n).toBe(0)
+    const plain = await api('POST', '/servers', { cookie: support.cookie, body: { ...base(w), name: 'Mine' } })
+    expect(plain.status).toBe(201)
+    expect((await sql`select count(*)::int as n from audit_log where action = 'servers.create' and actor_id = ${support.id}`)[0].n).toBe(0)
+  })
+})
