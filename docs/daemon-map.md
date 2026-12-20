@@ -1,0 +1,93 @@
+# Panel ↔ daemon map
+
+What the panel needs from `imperiumd` for every page, what the daemon already does, and what is still missing.
+
+## How the two talk today
+
+There are two separate channels:
+
+1. **The link.** The daemon dials the panel over TLS 1.3 on 443, using a certificate issued at enrolment. Messages are `Envelope`s: Hello, Heartbeat, Telemetry, Inventory, Event, Command, JobUpdate, Stream, Control, Logs. It carries machine work (services, deploys, firewall, backups). It has **no game server jobs**.
+2. **The game API** (`daemon-games`, started by `imperiumd games serve`). A Wings-style HTTP API on its own port with a bearer token: servers, power, commands, logs, query, crashes, files, schedules, SFTP users, backups, activity, transfers, signed upload and download links, and egg parsing.
+
+### Decision needed
+
+The panel can reach the game API in one of two ways:
+
+- **A. Direct HTTP, like Wings.** The panel calls `https://node:port/api/servers/...` with the node token. Simple, matches Pterodactyl, and works today. It needs an inbound port on every node, which the README promises not to need.
+- **B. Over the link.** Each game API request travels as a `Command` envelope, and replies, console and stats come back as `Stream`. No inbound port, and one connection to secure. It needs a small bridge in `imperiumd` that hands link requests to the game API's router in memory.
+
+**Recommendation: B, with A kept for local development.** The "no inbound port" promise is one of Imperium's selling points over Wings, and the router already exists, so the bridge is small. File downloads and uploads still use signed links, served through the panel as a proxy or straight from the node when it has a public address.
+
+## Coverage
+
+✅ the daemon has it · 🟡 partly · ⬜ missing
+
+| Panel feature | Panel route | Daemon | Status |
+|---|---|---|---|
+| Power, console, commands | `/servers/:id/power`, `/command`, WS | `power`, `commands`, `ws` | ✅ |
+| Live stats | WS | `ws` stats | ✅ |
+| Players online (Minecraft, Source, Rust) | `/players` | `query` | ✅ |
+| Crash reports and diagnoses | `/crashes` | `crashes` | ✅ The panel stores diagnoses |
+| Files, editor, archive, trash, search | `/files/*` | `files/*` | ✅ |
+| Uploads and downloads | signed URLs | `tokens`, `upload/file`, `download/*` | ✅ |
+| Backups | `/backups/*` | `backup`, `backups/*` | ✅ local, S3 and restic |
+| Schedules | `/schedules/*` | `schedules/*` | ✅ The panel is the source of truth and pushes to the daemon |
+| SFTP | `/sftp` | `sftp/users` | ✅ |
+| Activity | `/activity` | `activity` | 🟡 The panel merges daemon events with its own |
+| Reinstall, change version | `/reinstall`, `/versions` | `reinstall` | ✅ |
+| Switch game | `/game` | `PUT /servers/{uuid}` + `reinstall` | 🟡 Needs "wipe files first" as an option |
+| Templates (eggs) | `/admin/templates/import` | `eggs/parse` | ✅ |
+| Transfers between nodes | `/admin/servers/:id/transfer` | `transfer`, `transfers/token` | ✅ |
+| Resource limits, startup, image | `/startup/*`, admin edit | `PUT /servers/{uuid}` | ✅ |
+| Extra ports | `/network/ports` | `PUT /servers/{uuid}` | 🟡 The daemon must take more than one allocation and map each to an env variable |
+| Plugins, mods, datapacks | `/content` | `files/pull` | 🟡 Pull has no hash check. Add `sha512` to pull |
+| Modpacks | `/content/modpack` | - | ⬜ A job: download the mrpack, check hashes, place files, skip client-only mods, report progress |
+| Workshop (Garry's Mod) | `/content/workshop/*`, `/workshop/collection` | `files/write`, `PUT /servers/{uuid}` | 🟡 Writes `workshop.lua`. Collections resolve through Steam's public API and are saved as `host_workshop_collection` (a startup variable when the template has one). Downloads happen in game |
+| Usage history | `/usage` | - | ⬜ Per-server samples every minute, sent over the link as Telemetry. The panel keeps 30 days in `usage_samples` |
+| Game admin for Rust, FiveM and Garry's Mod | `/players/:player/actions`, `/bans` | `commands` | 🟡 Kick, ban and say work through console commands. Ping, identifiers and position need RCON (Rust WebRCON) or the companion resource |
+| Live map | `/map` | - | ⬜ Rust: PanelMap.cs plugin posts positions. Minecraft: read player positions from query or a small plugin |
+| Server split | `/split` | `POST /servers` | 🟡 The panel creates the child. The daemon needs to lower the parent's limits in the same step |
+| Import from another host | `/imports/*` | `files/pull`, `files/decompress` | 🟡 Link imports run in the panel's background and can be cancelled between steps. SFTP, FTP and FTPS still need a daemon job that lists and copies with progress and cancel. Block private addresses |
+| GitHub deploys | `/github/*`, webhook | - | ⬜ A job: shallow clone into a scratch folder, copy or mirror into the target, honour "keep", then restart or run a command |
+| Custom domains | `/network/domains` | - | ⬜ Panel only for game addresses (DNS check). Website domains need the daemon's edge (it already has `SiteOptions` and TLS) |
+| Rust plugins from uMod | `/content`, `/content/search` | `files/pull`, `files/list-directory` | ✅ The panel finds Oxide or Carbon and pulls the `.cs` into its plugins folder |
+| Minecraft ops and whitelist | `/players/lists`, `/players/:player/actions` | `files/contents`, `commands` | ✅ Reads `ops.json` and `whitelist.json`, changes go through console commands |
+| Console pop-ups | `/prompts` | `ws` console lines | ✅ The panel matches log lines against prompt rules |
+| Geyser, Floodgate, Bedrock packs | `/content`, `/game-state/geyser` | `files/pull`, `files/write` | 🟡 Install is pulls plus config writes. It needs a UDP allocation |
+| Steam updates, validate, branches | `/game-state/steam` | `reinstall` | 🟡 Validate and branch go into the install script as variables |
+| FiveM server.cfg check | `/game-state/cfx` | `files/contents` | ✅ The panel parses the file |
+
+## Daemon work, in order
+
+1. **Link bridge** (decision B): carry game API requests and streams over the link.
+2. **Per-server telemetry**: one sample a minute for each server over the link.
+3. **Hash-checked pulls**: `sha512` on `files/pull`, needed before any content install ships.
+4. **Several ports per server**: allocations mapped to env variables.
+5. **Jobs**: modpack install, remote import, git deploy. Each reports progress as a `JobUpdate`.
+6. **Split**: create the child and lower the parent's limits in one step.
+7. **Schedules**: take the `timezone` field the panel already sends (today they run in UTC, and the panel shifts whole-hour offsets, which drift by an hour when daylight saving changes), and add a `delete_files` task.
+8. **Long backups and restores**: answer at once, then report back through `/daemon/servers/:uuid/backups/:backup`. Today the panel waits on the 30 second timeout.
+9. **Game admin**: Rust WebRCON client. FiveM and Garry's Mod use console commands until the companion resources exist.
+
+## Panel work, in order
+
+Done:
+
+1. ✅ Auth, sessions, two-factor and passkeys (`0001_accounts.sql`, `0006_accounts_extra.sql`). The first account on an empty panel becomes the admin.
+2. ✅ Nodes, enrolment and allocations (`0002_infrastructure.sql`, `0005_node_link.sql`), then server create and the server list.
+3. ✅ A proxy layer that checks permissions (`contract/routes.ts`), then forwards to the daemon.
+4. ✅ One server spec builder, `src/lib/spec.ts`. Create, every settings change, admin edits, suspends, version changes and finished transfers all send the same shape the daemon's `ServerSpec` reads.
+5. ✅ Template images are an ordered list (`0011_template_images.sql`). The first image is the default for new servers.
+6. ✅ Server invites: signing up with an invite adds the member, and signed-in people accept with `POST /invites/accept`. The inviter is told.
+7. ✅ Transfers finish: the target node reports `POST /daemon/servers/:uuid/transfer`, and the panel moves the server, frees the old ports and pushes the spec to the new node.
+8. ✅ Mail uses the admin mail settings, with `RESEND_API_KEY` and `MAIL_FROM` as the fallback.
+9. ✅ Background jobs (`src/jobs.ts`): lift expired game bans, delete expired sessions, tokens, challenges and invites, keep 30 days of usage, and move schedules' next run forward.
+10. ✅ SFTP logins are rate limited per node and username.
+11. ✅ Wiring fixes for the real panel: hash-route links, `ws-token` URLs carry `?token=`, server cards carry limits and the owner's name, `POST /auth/resend-verification`, session cookies follow the request's scheme, `remember` on login and `signOutOthers` on reset.
+
+Still to do:
+
+1. Swap the mock in the Vue panel for API calls page by page. The mock stays as the demo fallback.
+2. The daemon has to call `POST /daemon/servers/:uuid/transfer` from the target node when a transfer ends. Today it does not report back, so transfers stay `transferring` until it does.
+3. SMTP sending. The setting exists, but only Resend sends today.
+4. Rate limits live in memory, so they reset on restart and are not shared between API processes.
