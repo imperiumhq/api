@@ -67,6 +67,8 @@ Without mail set up, verify, reset and invite links are printed to the console s
 | `PLUGIN_REVOCATION_URL` | Where to fetch the registry's signed `revoked.json` once a day. `off` turns the check off for air-gapped panels. Defaults to the latest `imperiumhq/registry` release. |
 | `PLUGIN_REGISTRY_URL` | Base URL for `{"registry":"<id>","version":"<v>"}` installs. Defaults to `https://github.com/imperiumhq/registry/releases/download`. |
 | `IMPERIUM_VERSION` | The panel version plugin `engine` ranges are checked against. Defaults to 1.0.0. |
+| `DEMO_MODE` | `1` runs the public demo: seeded data that resets every hour, a simulated node, no outbound requests, and only the routes in `src/demo/allowlist.ts`. Everything else answers 403 `demo_read_only`. Never set it on a real panel. |
+| `DEMO_DAEMON_URL` | Address the demo hands out for console websockets. Defaults to `PANEL_URL/demo-daemon`. |
 
 ## Scripts
 
@@ -79,6 +81,7 @@ Without mail set up, verify, reset and invite links are printed to the console s
 | `scripts/check-db.sh` | Applies the migrations to a throwaway Postgres with psql. |
 | `bun scripts/seed.ts` | Migrations and seed against `DATABASE_URL`. |
 | `bun src/lib/migrate.ts` | Migrations only. |
+| `bun scripts/demo-seed.ts` | Wipes `DATABASE_URL` and loads the demo data. Only for a demo database. |
 
 ## First admin
 
