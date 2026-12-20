@@ -1,0 +1,142 @@
+import { Hono, type Context } from 'hono'
+import { me } from '../lib/auth'
+import { ApiError, body, notFound } from '../lib/http'
+import { limit } from '../lib/ratelimit'
+import { isPanelMethod, panelCall, permissionFor } from '../plugins/panel'
+import { adminView, allPlugins, clientView, getPlugin, publicSettings, type PluginRow } from '../plugins/registry'
+import type { PluginManifest } from '../plugins/sdk/manifest'
+import { assetPath } from '../plugins/store'
+import { forward, kvDelete, kvGet, kvList, kvSet, runtimeState } from '../plugins/supervisor'
+
+export const plugins = new Hono()
+
+plugins.get('/plugins', async (c) => {
+  const u = me(c)
+  const rows = await allPlugins()
+  const theme = rows.find((r) => r.kind === 'theme' && r.enabled && r.default_theme)
+  const items = u.admin ? rows.map((r) => adminView(r, runtimeState(r.id))) : rows.filter((r) => r.enabled).map(clientView)
+  return c.json({ items, theme: theme ? clientView(theme) : null })
+})
+
+const TYPES: Record<string, string> = {
+  js: 'text/javascript; charset=utf-8',
+  mjs: 'text/javascript; charset=utf-8',
+  css: 'text/css; charset=utf-8',
+  json: 'application/json; charset=utf-8',
+  svg: 'image/svg+xml',
+  png: 'image/png',
+  webp: 'image/webp',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  avif: 'image/avif',
+  woff2: 'font/woff2',
+  woff: 'font/woff',
+  ttf: 'font/ttf',
+  otf: 'font/otf',
+  txt: 'text/plain; charset=utf-8',
+  md: 'text/plain; charset=utf-8',
+}
+
+const ASSET_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
+
+async function enabledPlugin(id: string) {
+  const row = /^[a-z0-9.-]{1,48}$/.test(id) ? await getPlugin(id) : null
+  if (!row || !row.enabled) throw notFound('Plugin')
+  return row
+}
+
+plugins.get('/plugins/:id/asset/*', async (c) => {
+  const row = await enabledPlugin(c.req.param('id'))
+  const prefix = `/api/plugins/${row.id}/asset/`
+  const rawPath = c.req.path.startsWith(prefix) ? c.req.path.slice(prefix.length) : ''
+  let rel: string
+  try {
+    rel = rawPath.split('/').map(decodeURIComponent).join('/')
+  } catch {
+    throw notFound('File')
+  }
+  const info = row.files[rel]
+  const server = row.kind === 'plugin' ? (row.manifest as PluginManifest).server : undefined
+  if (!info || (server && rel === server)) throw notFound('File')
+  const ext = rel.slice(rel.lastIndexOf('.') + 1).toLowerCase()
+  const type = TYPES[ext]
+  const etag = `"${info.sri}"`
+  const headers: Record<string, string> = {
+    'content-type': type ?? 'application/octet-stream',
+    'cache-control': c.req.query('v') ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
+    etag,
+    'x-content-type-options': 'nosniff',
+    'content-security-policy': ASSET_CSP,
+    'cross-origin-resource-policy': 'cross-origin',
+    'access-control-allow-origin': '*',
+    'x-integrity': info.sri,
+    ...(type ? {} : { 'content-disposition': 'attachment' }),
+  }
+  if (c.req.header('if-none-match') === etag) return c.body(null, 304, headers)
+  const data = await Bun.file(assetPath(row.id, row.package_hash, rel)).bytes()
+  return c.body(data, 200, headers)
+})
+
+const CLIENT_STORAGE = ['storage.get', 'storage.set', 'storage.delete', 'storage.list'] as const
+
+async function clientRpc(c: Context, row: PluginRow, method: unknown, params: Record<string, unknown>) {
+  const u = me(c)
+  const auth = c.get('auth')!
+  const deny = (perm: string) => new ApiError(403, 'plugin_permission', `This plugin does not have the ${perm} permission.`)
+  if (method === 'settings.get') return publicSettings(row)
+  if (CLIENT_STORAGE.includes(method as never)) {
+    if (!row.granted.includes('storage')) throw deny('storage')
+    if (method === 'storage.get') return kvGet(row.id, u.id, params.key)
+    if (method === 'storage.set') return kvSet(row.id, u.id, params.key, params.value)
+    if (method === 'storage.delete') return kvDelete(row.id, u.id, params.key)
+    return kvList(row.id, u.id, params.prefix)
+  }
+  if (!isPanelMethod(method)) throw new ApiError(422, 'invalid', `${String(method)} is not a plugin method.`, 'method')
+  const perm = permissionFor(method)
+  if (!row.granted.includes(perm)) throw deny(perm)
+  return panelCall(method, params, auth)
+}
+
+plugins.post('/plugins/:id/rpc', async (c) => {
+  const u = me(c)
+  const row = await enabledPlugin(c.req.param('id'))
+  if (row.kind !== 'plugin') throw notFound('Plugin')
+  limit(`plugin-rpc:${row.id}:${u.id}`, 600, 60_000)
+  const b = await body(c)
+  const params = b.params === undefined ? {} : b.params
+  if (!params || typeof params !== 'object' || Array.isArray(params)) throw new ApiError(422, 'invalid', 'params must be an object.', 'params')
+  const result = await clientRpc(c, row, b.method, params as Record<string, unknown>)
+  return c.json({ result: result ?? null })
+})
+
+const PASS_HEADERS = /^(accept|accept-language|content-type|user-agent|if-none-match|if-modified-since|x-(?!forwarded|real-ip)[a-z0-9-]+)$/i
+const DROP_RESPONSE = /^(set-cookie|content-security-policy|x-content-type-options|x-frame-options|content-length|transfer-encoding|connection|access-control-.*|strict-transport-security)$/i
+const ROUTE_CSP = "default-src 'none'; frame-ancestors 'none'; sandbox"
+
+plugins.on(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], '/plugins/:id/*', async (c) => {
+  me(c)
+  const auth = c.get('auth')!
+  const row = await enabledPlugin(c.req.param('id'))
+  if (row.kind !== 'plugin' || !row.granted.includes('routes')) throw notFound('Plugin route')
+  const prefix = `/api/plugins/${row.id}`
+  const path = c.req.path.startsWith(prefix) ? c.req.path.slice(prefix.length) || '/' : '/'
+  limit(`plugin-route:${row.id}:${auth.user.id}`, 1200, 60_000)
+  const len = Number(c.req.header('content-length') ?? 0)
+  if (len > 1024 * 1024) throw new ApiError(422, 'too_large', 'Requests to plugins must be under 1 MB.')
+  const buf = c.req.method === 'GET' ? new Uint8Array() : new Uint8Array(await c.req.arrayBuffer())
+  if (buf.length > 1024 * 1024) throw new ApiError(422, 'too_large', 'Requests to plugins must be under 1 MB.')
+  const headers: Record<string, string> = {}
+  c.req.raw.headers.forEach((v, k) => {
+    if (PASS_HEADERS.test(k)) headers[k] = v
+  })
+  const res = await forward(row.id, auth, { method: c.req.method, path, query: c.req.query(), headers, body: buf.length ? Buffer.from(buf).toString('base64') : null })
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(res.headers ?? {})) if (!DROP_RESPONSE.test(k) && typeof v === 'string') out[k] = v
+  out['content-security-policy'] = ROUTE_CSP
+  out['x-content-type-options'] = 'nosniff'
+  out['cache-control'] ??= 'no-store'
+  const status = Number.isInteger(res.status) && res.status >= 200 && res.status <= 599 ? res.status : 502
+  if (status === 204 || status === 304 || !res.body) return c.body(null, status as 200, out)
+  return c.body(new Uint8Array(Buffer.from(res.body, 'base64')), status as 200, out)
+})
