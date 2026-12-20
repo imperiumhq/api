@@ -6,6 +6,7 @@ import { bad, body, bool, conflict, forbidden, notFound, str } from '../../lib/h
 import { panelLink } from '../../lib/mail'
 import { mailReady, panelUrl, sendMail } from '../../lib/settings'
 import { audit, idParam, iso, like, optId, pageOf, paging } from './common'
+import { emit } from '../../plugins/events'
 
 export const users = new Hono()
 
@@ -87,6 +88,7 @@ users.post('/admin/users', async (c) => {
     await audit(c, 'users.create', username, null, { username, email, name, admin: isAdmin, invited: !password }, tx)
     return u.id as string
   })
+  emit('user.created', { user: id, username })
   let inviteInfo: { sent: boolean; url?: string } | null = null
   if (invite) {
     const url = panelLink(`/reset?token=${encodeURIComponent(invite)}`, await panelUrl(new URL(c.req.url).origin))

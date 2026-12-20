@@ -7,6 +7,7 @@ import { ApiError, bad, body, forbidden, notFound, str } from '../lib/http'
 import { limit } from '../lib/ratelimit'
 import { pushSpec, specs } from '../lib/spec'
 import { clientIp, httpUrl, panelUrl } from '../lib/settings'
+import { emit } from '../plugins/events'
 
 type LinkedNode = { id: string; uuid: string; name: string }
 type Env = { Variables: { node: LinkedNode } }
@@ -149,6 +150,7 @@ link.post('/daemon/servers/:uuid/backups/:backup', async (c) => {
     return bk
   })
   if (!done) throw notFound('Backup')
+  emit('backup.finished', { server: s.short_id, uuid: s.uuid, name: s.name, backup: done.id, backupName: done.name, ok: b.ok, bytes, error })
   return c.json({ ok: true })
 })
 

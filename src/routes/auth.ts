@@ -13,6 +13,7 @@ import { clientIp, limit } from '../lib/ratelimit'
 import { log } from '../lib/servers'
 import { normalizeRecovery, verifyTotp } from '../lib/totp'
 import { email, meView, password, username } from './account'
+import { emit } from '../plugins/events'
 
 export const auth = new Hono()
 
@@ -295,6 +296,7 @@ auth.get('/auth/oauth/:provider/callback', async (c) => {
       return u.id as string
     })
     await audit(c, userId, 'account.registered', uname, { method: name })
+    emit('user.created', { user: userId, username: uname })
   }
   let twoFactor: boolean
   try {
@@ -362,6 +364,7 @@ auth.post('/auth/register', async (c) => {
     return { id: u.id as string, first, joined }
   })
   if (!made.joined) await send(linkMail(mail, 'Confirm your email address', `Welcome to Imperium, ${uname}. Confirm your email address to finish setting up your account.`, 'Confirm email address', panelLink(`/verify-email?token=${t}`)))
+  emit('user.created', { user: made.id, username: uname })
   await audit(c, made.id, 'account.registered', uname, { method: 'password', ...(made.first ? { admin: true } : {}), ...(made.joined ? { server: made.joined.shortId } : {}) })
   await startSession(c, made.id)
   return c.json({ twoFactor: false, user: await meView(made.id), ...(made.joined ? { server: { id: made.joined.shortId, name: made.joined.name } } : {}) }, 201)

@@ -25,6 +25,7 @@ import { access, log, type Access } from '../lib/servers'
 import type { Daemon } from '../daemon/client'
 import { createOnDaemon } from '../lib/spec'
 import { saveSubdomain, subdomainChoice } from './settings/network'
+import { emit } from '../plugins/events'
 
 export const servers = new Hono()
 
@@ -263,6 +264,8 @@ servers.post('/servers/:id/power', async (c) => {
   const d = await daemonOf(a)
   const res = await d.call<{ state?: string }>('POST', `/api/servers/${a.server.uuid}/power`, { action: signal })
   await log(a, `server.power.${signal}`)
+  if (signal === 'start') emit('server.started', { server: a.server.short_id, uuid: a.server.uuid, name: a.server.name })
+  else if (signal === 'stop' || signal === 'kill') emit('server.stopped', { server: a.server.short_id, uuid: a.server.uuid, name: a.server.name, signal })
   return c.json({ power: toPower(res?.state) })
 })
 
