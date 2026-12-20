@@ -170,8 +170,8 @@ export async function kvSet(plugin: string, user: string | null, key: unknown, v
   const k = kvKey(key)
   if (value === undefined) throw new ApiError(422, 'invalid', 'kv values cannot be undefined.')
   if (JSON.stringify(value).length > KV_MAX) throw new ApiError(422, 'invalid', 'kv values must be under 64 KB.')
-  const [{ n }] = await sql`select count(*)::int as n from plugin_kv where plugin_id = ${plugin} and coalesce(user_id, 0) = ${user ?? 0}`
-  if (n >= 10_000) throw new ApiError(422, 'invalid', 'This plugin has stored 10,000 keys already.')
+  const [{ n, has }] = await sql`select count(*)::int as n, bool_or(key = ${k}) as has from plugin_kv where plugin_id = ${plugin} and coalesce(user_id, 0) = ${user ?? 0}`
+  if (n >= 10_000 && !has) throw new ApiError(422, 'invalid', 'This plugin has stored 10,000 keys already.')
   await sql`insert into plugin_kv (plugin_id, user_id, key, value) values (${plugin}, ${user}, ${k}, ${JSON.stringify(value)}::text::jsonb)
     on conflict (plugin_id, coalesce(user_id, 0), key) do update set value = excluded.value, updated_at = now()`
 }

@@ -331,6 +331,16 @@ describe('permissions', () => {
     expect((await api('POST', '/plugins/acme.notes/rpc', { cookie: w.cookie, body: { method: 'storage.get', params: { key: 'k' } } })).data.result).toBe('mine')
     expect((await api('POST', '/plugins/acme.notes/rpc', { cookie: a.cookie, body: { method: 'storage.get', params: { key: 'k' } } })).data.result).toBeNull()
   })
+
+  test('a full store can still overwrite its keys', async () => {
+    const w = await world()
+    const a = await boss()
+    await installed(a.cookie)
+    const set = (key: string) => api('POST', '/plugins/acme.notes/rpc', { cookie: w.cookie, body: { method: 'storage.set', params: { key, value: 1 } } })
+    await sql`insert into plugin_kv (plugin_id, user_id, key, value) select 'acme.notes', ${w.owner.id}, 'k' || g, '1'::jsonb from generate_series(1, 10000) g`
+    expect((await set('k5')).status).toBe(200)
+    expect((await set('new')).status).toBe(422)
+  })
 })
 
 describe('jobs and events', () => {
