@@ -4,6 +4,7 @@ export type OidcConfig = { enabled: boolean; name: string; issuer: string; clien
 type Discovery = { issuer: string; authorization_endpoint: string; token_endpoint: string; jwks_uri: string; token_endpoint_auth_methods_supported?: string[] }
 
 const TTL = 10 * 60_000
+const ALGS = ['RS256', 'RS384', 'RS512', 'PS256', 'PS384', 'PS512', 'ES256', 'ES384', 'ES512', 'EdDSA']
 const discovered = new Map<string, { at: number; doc: Discovery }>()
 const keySets = new Map<string, ReturnType<typeof createRemoteJWKSet>>()
 
@@ -79,11 +80,13 @@ export async function redeem(cfg: OidcConfig, redirectUri: string, code: string,
   if (!keys) keySets.set(doc.jwks_uri, (keys = createRemoteJWKSet(new URL(doc.jwks_uri))))
   let claims: JWTPayload
   try {
-    claims = (await jwtVerify(t.id_token, keys, { issuer: doc.issuer, audience: cfg.clientId, clockTolerance: 60 })).payload
+    claims = (await jwtVerify(t.id_token, keys, { issuer: doc.issuer, audience: cfg.clientId, clockTolerance: 60, algorithms: ALGS, requiredClaims: ['exp', 'iat', 'sub'] })).payload
   } catch {
     throw new OidcError('id_token rejected')
   }
   if (claims.nonce !== nonce) throw new OidcError('nonce mismatch')
+  const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud]
+  if ((aud.length > 1 || claims.azp !== undefined) && claims.azp !== cfg.clientId) throw new OidcError('azp mismatch')
   if (!claims.sub) throw new OidcError('no subject')
   const email = typeof claims.email === 'string' ? claims.email : null
   const verified = claims.email_verified === true || claims.email_verified === 'true' ? true : claims.email_verified === false || claims.email_verified === 'false' ? false : null
