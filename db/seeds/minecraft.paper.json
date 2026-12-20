@@ -1,0 +1,66 @@
+{
+  "meta": {
+    "version": "PTDL_v2",
+    "update_url": null
+  },
+  "exported_at": "2026-12-01T00:00:00+00:00",
+  "name": "Paper",
+  "author": "imperium@imperiumpanel.com",
+  "description": "High performance Minecraft server that aims to fix gameplay and mechanics inconsistencies.",
+  "features": [
+    "eula",
+    "java_version",
+    "pid_limit"
+  ],
+  "docker_images": {
+    "Java 21": "ghcr.io/pterodactyl/yolks:java_21",
+    "Java 17": "ghcr.io/pterodactyl/yolks:java_17"
+  },
+  "file_denylist": [],
+  "startup": "java -Xms128M -XX:MaxRAMPercentage=95.0 -Dterminal.jline=false -Dterminal.ansi=true -jar {{SERVER_JARFILE}}",
+  "config": {
+    "files": "{\n    \"server.properties\": {\n        \"parser\": \"properties\",\n        \"find\": {\n            \"server-ip\": \"0.0.0.0\",\n            \"server-port\": \"{{server.build.default.port}}\",\n            \"query.port\": \"{{server.build.default.port}}\"\n        }\n    }\n}",
+    "startup": "{\n    \"done\": \")! For help, type \"\n}",
+    "logs": "{}",
+    "stop": "stop"
+  },
+  "scripts": {
+    "installation": {
+      "script": "#!/bin/ash\nset -e\nPROJECT=paper\ncd /mnt/server\nif [ \"${MINECRAFT_VERSION}\" = \"latest\" ]; then\n  MINECRAFT_VERSION=$(curl -fsSL https://api.papermc.io/v2/projects/${PROJECT} | jq -r '.versions[-1]')\nfi\nif [ \"${BUILD_NUMBER}\" = \"latest\" ]; then\n  BUILD_NUMBER=$(curl -fsSL https://api.papermc.io/v2/projects/${PROJECT}/versions/${MINECRAFT_VERSION} | jq -r '.builds[-1]')\nfi\nJAR=${PROJECT}-${MINECRAFT_VERSION}-${BUILD_NUMBER}.jar\ncurl -fsSL -o ${SERVER_JARFILE} https://api.papermc.io/v2/projects/${PROJECT}/versions/${MINECRAFT_VERSION}/builds/${BUILD_NUMBER}/downloads/${JAR}\n[ -f server.properties ] || printf 'server-ip=0.0.0.0\\nserver-port=25565\\n' > server.properties\necho done\n",
+      "container": "ghcr.io/pterodactyl/installers:alpine",
+      "entrypoint": "ash"
+    }
+  },
+  "variables": [
+    {
+      "name": "Minecraft version",
+      "description": "Which version to install. latest picks the newest release.",
+      "env_variable": "MINECRAFT_VERSION",
+      "default_value": "latest",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|max:20",
+      "field_type": "text"
+    },
+    {
+      "name": "Server jar",
+      "description": "The jar the server starts from.",
+      "env_variable": "SERVER_JARFILE",
+      "default_value": "server.jar",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|regex:/^([\\w\\d._-]+)(\\.jar)$/",
+      "field_type": "text"
+    },
+    {
+      "name": "Build number",
+      "description": "Which Paper build to use. latest picks the newest.",
+      "env_variable": "BUILD_NUMBER",
+      "default_value": "latest",
+      "user_viewable": true,
+      "user_editable": false,
+      "rules": "required|string|max:20",
+      "field_type": "text"
+    }
+  ]
+}

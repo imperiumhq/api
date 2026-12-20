@@ -1,0 +1,143 @@
+{
+  "meta": {
+    "version": "PTDL_v2",
+    "update_url": null
+  },
+  "exported_at": "2026-12-01T00:00:00+00:00",
+  "name": "Rust",
+  "author": "imperium@imperiumpanel.com",
+  "description": "The only aim in Rust is to survive. Runs the Facepunch dedicated server with optional Oxide or Carbon.",
+  "features": [
+    "steam_disk_space"
+  ],
+  "docker_images": {
+    "Rust": "ghcr.io/pterodactyl/games:rust"
+  },
+  "file_denylist": [],
+  "startup": "./RustDedicated -batchmode +server.port {{SERVER_PORT}} +server.queryport {{QUERY_PORT}} +server.identity \"rust\" +rcon.port {{RCON_PORT}} +rcon.web true +server.hostname \\\"{{HOSTNAME}}\\\" +server.level \\\"{{LEVEL}}\\\" +server.description \\\"{{DESCRIPTION}}\\\" +server.worldsize \\\"{{WORLD_SIZE}}\\\" +server.seed \\\"{{WORLD_SEED}}\\\" +server.maxplayers {{MAX_PLAYERS}} +rcon.password \\\"{{RCON_PASS}}\\\" +server.saveinterval {{SAVEINTERVAL}} {{ADDITIONAL_ARGS}}",
+  "config": {
+    "files": "{}",
+    "startup": "{\n    \"done\": \"Server startup complete\"\n}",
+    "logs": "{}",
+    "stop": "quit"
+  },
+  "scripts": {
+    "installation": {
+      "script": "#!/bin/bash\nset -e\ncd /tmp\ncurl -sSL -o steamcmd.tar.gz https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz\nmkdir -p /mnt/server/steamcmd\ntar -xzf steamcmd.tar.gz -C /mnt/server/steamcmd\ncd /mnt/server/steamcmd\nchown -R root:root /mnt\nexport HOME=/mnt/server\n./steamcmd.sh +force_install_dir /mnt/server +login anonymous +app_update 258550 validate +quit\nmkdir -p /mnt/server/.steam/sdk64\ncp -v linux64/steamclient.so /mnt/server/.steam/sdk64/steamclient.so\n",
+      "container": "ghcr.io/pterodactyl/installers:debian",
+      "entrypoint": "bash"
+    }
+  },
+  "variables": [
+    {
+      "name": "Server name",
+      "description": "Shown in the server browser.",
+      "env_variable": "HOSTNAME",
+      "default_value": "A Rust server",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|string|max:60",
+      "field_type": "text"
+    },
+    {
+      "name": "Description",
+      "description": "Shown when players look at the server.",
+      "env_variable": "DESCRIPTION",
+      "default_value": "Powered by Imperium",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|string",
+      "field_type": "text"
+    },
+    {
+      "name": "Map",
+      "description": "Procedural Map, Barren or a custom map.",
+      "env_variable": "LEVEL",
+      "default_value": "Procedural Map",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|string|max:40",
+      "field_type": "text"
+    },
+    {
+      "name": "World size",
+      "description": "Between 1000 and 6000.",
+      "env_variable": "WORLD_SIZE",
+      "default_value": "3000",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|integer|between:1000,6000",
+      "field_type": "text"
+    },
+    {
+      "name": "Seed",
+      "description": "Leave empty for a random seed.",
+      "env_variable": "WORLD_SEED",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|integer",
+      "field_type": "text"
+    },
+    {
+      "name": "Max players",
+      "description": "How many can join at once.",
+      "env_variable": "MAX_PLAYERS",
+      "default_value": "50",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|integer|min:1|max:500",
+      "field_type": "text"
+    },
+    {
+      "name": "Query port",
+      "description": "The port the server browser asks for info.",
+      "env_variable": "QUERY_PORT",
+      "default_value": "27017",
+      "user_viewable": true,
+      "user_editable": false,
+      "rules": "required|integer",
+      "field_type": "text"
+    },
+    {
+      "name": "RCON port",
+      "description": "The port for remote admin tools.",
+      "env_variable": "RCON_PORT",
+      "default_value": "28016",
+      "user_viewable": true,
+      "user_editable": false,
+      "rules": "required|integer",
+      "field_type": "text"
+    },
+    {
+      "name": "RCON password",
+      "description": "For remote admin tools.",
+      "env_variable": "RCON_PASS",
+      "default_value": "CHANGEME",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|regex:/^[\\w.-]*$/|max:64",
+      "field_type": "text"
+    },
+    {
+      "name": "Save interval",
+      "description": "Seconds between world saves.",
+      "env_variable": "SAVEINTERVAL",
+      "default_value": "60",
+      "user_viewable": true,
+      "user_editable": false,
+      "rules": "required|integer",
+      "field_type": "text"
+    },
+    {
+      "name": "Additional arguments",
+      "description": "Extra launch flags, like +server.pve true.",
+      "env_variable": "ADDITIONAL_ARGS",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string",
+      "field_type": "text"
+    }
+  ]
+}
