@@ -6,6 +6,7 @@ import { sql } from '../lib/db'
 import { ApiError, bad, body, forbidden, notFound, str } from '../lib/http'
 import { limit } from '../lib/ratelimit'
 import { pushSpec, specs } from '../lib/spec'
+import { daemonFor } from '../daemon/client'
 import { clientIp, httpUrl, panelUrl } from '../lib/settings'
 import { emit } from '../plugins/events'
 
@@ -115,20 +116,29 @@ async function mine(nodeId: string, uuid: string) {
   return s
 }
 
+async function startAfterInstall(nodeId: string, serverId: string, uuid: string) {
+  await (await daemonFor(nodeId)).call('POST', `/api/servers/${uuid}/power`, { action: 'start' })
+  await sql`insert into activity (server_id, actor_kind, event, properties) values (${serverId}, 'system', 'server.power.start', ${{ after: 'install' }})`
+}
+
 link.post('/daemon/servers/:uuid/install', async (c) => {
   const s = await mine(c.get('node').id, c.req.param('uuid'))
   const b = await body(c)
   if (typeof b.ok !== 'boolean') throw bad('ok must be true or false.', 'ok')
   const error = typeof b.error === 'string' ? b.error.slice(0, 2000) : null
   const reinstall = !!s.installed_at
-  await sql.begin(async (tx) => {
+  const boot = await sql.begin(async (tx) => {
+    const [flag] = await tx`update servers set start_on_install = false where id = ${s.id} and start_on_install returning id`
+    const starting = !!flag && b.ok && !reinstall && s.status !== 'suspended'
     if (b.ok) await tx`update servers set status = case when status in ('installing', 'install_failed', 'reinstall_failed') then null else status end, installed_at = now(), updated_at = now() where id = ${s.id}`
     else await tx`update servers set status = case when status in ('installing', 'install_failed', 'reinstall_failed') or status is null then ${reinstall ? 'reinstall_failed' : 'install_failed'} else status end, updated_at = now() where id = ${s.id}`
     await tx`insert into activity (server_id, actor_kind, event, properties) values (${s.id}, 'daemon', ${b.ok ? 'server.installed' : 'server.install_failed'}, ${error ? { error } : {}})`
     await tx`insert into notifications (user_id, server_id, kind, title, body) values (${s.owner_id}, ${s.id}, 'update',
       ${b.ok ? `${s.name} is ready` : `${s.name} could not ${reinstall ? 'reinstall' : 'install'}`},
-      ${b.ok ? (reinstall ? 'The reinstall finished. You can start it now.' : 'The install finished. You can start it now.') : `The install script failed${error ? `: ${error}` : '.'} Check the console for details.`})`
+      ${b.ok ? (reinstall ? 'The reinstall finished. You can start it now.' : starting ? 'The install finished. It is starting now.' : 'The install finished. You can start it now.') : `The install script failed${error ? `: ${error}` : '.'} Check the console for details.`})`
+    return starting
   })
+  if (boot) startAfterInstall(c.get('node').id, s.id, s.uuid).catch(() => {})
   return c.json({ ok: true })
 })
 

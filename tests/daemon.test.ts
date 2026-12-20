@@ -3,7 +3,7 @@ import { allPermissions } from '../contract/permissions'
 import { hash, seal, token } from '../src/lib/crypto'
 import { resetLimits } from '../src/lib/ratelimit'
 import { sql } from '../src/lib/db'
-import { api, signIn, user, world } from './helpers'
+import { api, calls, signIn, user, world } from './helpers'
 
 async function linked(nodeId: string) {
   const secret = token()
@@ -271,4 +271,33 @@ test('sftp auth is rate limited per node and username', async () => {
   expect((await api('POST', '/daemon/sftp/auth', { headers: h, body: { username: 'someone.smp00001', password: 'x' } })).status).toBe(403)
   resetLimits()
   expect((await api('POST', '/daemon/sftp/auth', { headers: h, body: { username: 'owner.smp00001', password: 'owner-pass' } })).status).toBe(200)
+})
+
+test('a server marked to start after install is started once', async () => {
+  const w = await world()
+  const h = await linked(w.node)
+  calls.length = 0
+  await sql`update servers set status = 'installing', start_on_install = true where id = ${w.server.id}`
+  expect((await api('POST', `/daemon/servers/${w.server.uuid}/install`, { headers: h, body: { ok: true } })).status).toBe(200)
+  await new Promise((r) => setTimeout(r, 20))
+  const starts = () => calls.filter((c) => c.method === 'POST' && c.path === `/api/servers/${w.server.uuid}/power`)
+  expect(starts().map((c) => c.body)).toEqual([{ action: 'start' }])
+  const [s] = await sql`select start_on_install from servers where id = ${w.server.id}`
+  expect(s.start_on_install).toBe(false)
+  const [note] = await sql`select body from notifications where user_id = ${w.owner.id} order by id desc limit 1`
+  expect(note.body).toBe('The install finished. It is starting now.')
+  await api('POST', `/daemon/servers/${w.server.uuid}/install`, { headers: h, body: { ok: true } })
+  await new Promise((r) => setTimeout(r, 20))
+  expect(starts()).toHaveLength(1)
+})
+
+test('a failed install does not start the server', async () => {
+  const w = await world()
+  const h = await linked(w.node)
+  calls.length = 0
+  await sql`update servers set status = 'installing', start_on_install = true where id = ${w.server.id}`
+  await api('POST', `/daemon/servers/${w.server.uuid}/install`, { headers: h, body: { ok: false } })
+  await new Promise((r) => setTimeout(r, 20))
+  expect(calls.filter((c) => c.path.endsWith('/power'))).toHaveLength(0)
+  expect((await sql`select start_on_install from servers where id = ${w.server.id}`)[0].start_on_install).toBe(false)
 })
