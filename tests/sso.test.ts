@@ -35,7 +35,7 @@ const idp: ReturnType<typeof Bun.serve> = Bun.serve({
       const idToken = await new SignJWT({ nonce: c.nonce, ...c.claims })
         .setProtectedHeader({ alg: 'RS256', kid: 'k1' })
         .setIssuer(String(c.claims.iss ?? base))
-        .setAudience(String(c.claims.aud ?? 'panel-client'))
+        .setAudience((c.claims.aud as string | string[]) ?? 'panel-client')
         .setSubject(String(c.claims.sub ?? 'sub-1'))
         .setIssuedAt()
         .setExpirationTime('5m')
@@ -171,6 +171,34 @@ describe('OIDC sign-in', () => {
     expect((await sql`select count(*)::int as n from users`)[0].n).toBe(2)
   })
 
+  test('never takes over admins or accounts outside the allowed domains', async () => {
+    const a = await setupOidc()
+    await sql`update users set email = 'boss@acme.test' where username = 'boss'`
+    expect((await oidcLogin({ sub: 'evil-1', email: 'boss@acme.test', email_verified: true })).location).toContain('error=sso_email_taken')
+    expect((await sql`select count(*)::int as n from sso_links`)[0].n).toBe(0)
+    await api('PUT', '/admin/sso', { cookie: a.cookie, body: { oidc: { allowedDomains: [] } } })
+    const u = await user({ username: 'pat' })
+    await sql`update users set email = 'pat@acme.test' where id = ${u.id}`
+    expect((await oidcLogin({ sub: 'evil-2', email: 'pat@acme.test', email_verified: true })).location).toContain('error=sso_email_taken')
+    expect((await sql`select count(*)::int as n from sso_links`)[0].n).toBe(0)
+  })
+
+  test('checks azp when the token has more than one audience', async () => {
+    await setupOidc()
+    expect((await oidcLogin({ email: 'az@acme.test', email_verified: true, aud: ['panel-client', 'other'], azp: 'other' })).location).toContain('error=sso_failed')
+    expect((await oidcLogin({ email: 'az@acme.test', email_verified: true, azp: 'other' })).location).toContain('error=sso_failed')
+    expect((await oidcLogin({ email: 'az@acme.test', email_verified: true, azp: 'panel-client' })).location).toBe('http://localhost:5191/#/')
+  })
+
+  test('the issuer and SAML sign-in URL must use https', async () => {
+    await install()
+    const a = await boss()
+    const o = await api('PUT', '/admin/sso', { cookie: a.cookie, body: { oidc: { enabled: true, issuer: 'http://idp.example.net', clientId: 'c', secret: 's' } } })
+    expect(o.data.error.field).toBe('oidc.issuer')
+    const sm = await api('PUT', '/admin/sso', { cookie: a.cookie, body: { saml: { enabled: true, entryPoint: 'http://idp.example.net/sso', idpCert: samlCert } } })
+    expect(sm.data.error.field).toBe('saml.entryPoint')
+  })
+
   test('the state must match the cookie and can be used once', async () => {
     await setupOidc()
     const start = await raw('GET', '/auth/sso/oidc')
@@ -245,14 +273,14 @@ async function samlStart() {
   return /ID="([^"]+)"/.exec(xml)![1]!
 }
 
-function samlResponse(requestId: string, email: string, opts: { audience?: string; tamper?: string } = {}) {
+function samlResponse(requestId: string, email: string, opts: { audience?: string; tamper?: string; sha1?: boolean } = {}) {
   const now = new Date()
   const later = new Date(now.getTime() + 5 * 60_000).toISOString()
   const at = now.toISOString()
   const assertion = `<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_a${Math.random().toString(36).slice(2)}" Version="2.0" IssueInstant="${at}"><saml:Issuer>https://idp.test</saml:Issuer><saml:Subject><saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress">${email}</saml:NameID><saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData InResponseTo="${requestId}" NotOnOrAfter="${later}" Recipient="${ACS}"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="${new Date(now.getTime() - 60_000).toISOString()}" NotOnOrAfter="${later}"><saml:AudienceRestriction><saml:Audience>${opts.audience ?? SAML_ENTITY}</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement AuthnInstant="${at}" SessionIndex="_s1"><saml:AuthnContext><saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef></saml:AuthnContext></saml:AuthnStatement><saml:AttributeStatement><saml:Attribute Name="displayName"><saml:AttributeValue>Ada Admin</saml:AttributeValue></saml:Attribute></saml:AttributeStatement></saml:Assertion>`
   const doc = `<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="_r${Math.random().toString(36).slice(2)}" Version="2.0" IssueInstant="${at}" Destination="${ACS}" InResponseTo="${requestId}"><saml:Issuer xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion">https://idp.test</saml:Issuer><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>${assertion}</samlp:Response>`
-  const sig = new SignedXml({ privateKey: samlKey, publicCert: samlCert, signatureAlgorithm: 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256', canonicalizationAlgorithm: 'http://www.w3.org/2001/10/xml-exc-c14n#' })
-  sig.addReference({ xpath: "//*[local-name(.)='Assertion']", digestAlgorithm: 'http://www.w3.org/2001/04/xmlenc#sha256', transforms: ['http://www.w3.org/2000/09/xmldsig#enveloped-signature', 'http://www.w3.org/2001/10/xml-exc-c14n#'] })
+  const sig = new SignedXml({ privateKey: samlKey, publicCert: samlCert, signatureAlgorithm: opts.sha1 ? 'http://www.w3.org/2000/09/xmldsig#rsa-sha1' : 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256', canonicalizationAlgorithm: 'http://www.w3.org/2001/10/xml-exc-c14n#' })
+  sig.addReference({ xpath: "//*[local-name(.)='Assertion']", digestAlgorithm: opts.sha1 ? 'http://www.w3.org/2000/09/xmldsig#sha1' : 'http://www.w3.org/2001/04/xmlenc#sha256', transforms: ['http://www.w3.org/2000/09/xmldsig#enveloped-signature', 'http://www.w3.org/2001/10/xml-exc-c14n#'] })
   sig.computeSignature(doc, { location: { reference: "//*[local-name(.)='Assertion']/*[local-name(.)='Issuer']", action: 'after' } })
   let signed = sig.getSignedXml()
   if (opts.tamper) signed = signed.replaceAll(email, opts.tamper)
@@ -292,6 +320,13 @@ describe('SAML sign-in', () => {
     expect(aud.headers.get('location')).toContain('error=sso_failed')
     const other = await raw('POST', '/auth/sso/saml/callback', { form: { SAMLResponse: samlResponse(await samlStart(), 'ada@evil.test') } })
     expect(other.headers.get('location')).toContain('error=sso_domain')
+    expect((await sql`select count(*)::int as n from users`)[0].n).toBe(1)
+  })
+
+  test('refuses SHA-1 signatures', async () => {
+    await setupSaml()
+    const r = await raw('POST', '/auth/sso/saml/callback', { form: { SAMLResponse: samlResponse(await samlStart(), 'ada@acme.test', { sha1: true }) } })
+    expect(r.headers.get('location')).toContain('error=sso_failed')
     expect((await sql`select count(*)::int as n from users`)[0].n).toBe(1)
   })
 

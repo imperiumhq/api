@@ -95,7 +95,7 @@ describe('SCIM users', () => {
     const { token } = await ready()
     for (const n of ['a', 'b', 'c']) await scim('POST', '/Users', token, { userName: `${n}@acme.test` })
     const p = await scim('GET', '/Users?startIndex=2&count=2', token)
-    expect(p.data).toMatchObject({ totalResults: 4, startIndex: 2, itemsPerPage: 2 })
+    expect(p.data).toMatchObject({ totalResults: 3, startIndex: 2, itemsPerPage: 2 })
     expect((await scim('GET', '/Users?filter=name co "x"', token)).status).toBe(400)
     expect((await scim('GET', '/Users/abc', token)).status).toBe(404)
     expect((await scim('POST', '/Users', token, { userName: 'no-email' })).status).toBe(400)
@@ -134,5 +134,27 @@ describe('SCIM groups', () => {
     expect((await scim('DELETE', `/Groups/${g.data.id}`, token)).status).toBe(204)
     expect((await api('GET', '/admin/roles', { cookie: a.cookie })).data).toEqual([])
     expect((await scim('GET', `/Groups/${g.data.id}`, token)).status).toBe(404)
+  })
+})
+
+describe('SCIM limits', () => {
+  test('cannot see, change or suspend panel admins', async () => {
+    const { a, token } = await ready()
+    const list = await scim('GET', '/Users', token)
+    expect(list.data.Resources.map((u: any) => u.id)).not.toContain(a.id)
+    expect((await scim('GET', `/Users/${a.id}`, token)).status).toBe(404)
+    expect((await scim('PUT', `/Users/${a.id}`, token, { userName: 'evil@example.net', active: true })).status).toBe(404)
+    expect((await scim('PATCH', `/Users/${a.id}`, token, { schemas: ['urn:ietf:params:scim:api:messages:2.0:PatchOp'], Operations: [{ op: 'replace', path: 'active', value: false }] })).status).toBe(404)
+    expect((await scim('DELETE', `/Users/${a.id}`, token)).status).toBe(404)
+    const [row] = await sql`select email::text, suspended_at from users where id = ${a.id}`
+    expect(row.suspended_at).toBeNull()
+    expect(row.email).not.toBe('evil@example.net')
+  })
+
+  test('slows down repeated bad tokens', async () => {
+    await ready()
+    let last = 0
+    for (let i = 0; i < 22; i++) last = (await scim('GET', '/Users', `scim_bad${i}`)).status
+    expect(last).toBe(429)
   })
 })
