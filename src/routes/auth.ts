@@ -7,7 +7,7 @@ import { sql } from '../lib/db'
 import { ApiError, bad, body, bool, conflict, forbidden, notFound, str } from '../lib/http'
 import { claimInvite } from '../lib/invites'
 import { enterprise } from '../lib/license'
-import { linkMail, panelLink, panelUrl, send } from '../lib/mail'
+import { mails, panelLink, panelUrl, send } from '../lib/mail'
 import { authenticationOptions, verifyAuthentication } from '../lib/passkeys'
 import { DEMO_USERNAME, isDemo } from '../demo/mode'
 import { clientIp, limit } from '../lib/ratelimit'
@@ -364,7 +364,7 @@ auth.post('/auth/register', async (c) => {
     if (first) await tx`insert into audit_log (actor_id, action, target, before, after, ip) values (${u.id}, 'users.first_admin', ${uname}, null, ${{ username: uname, email: mail, registration: mode }}, ${ip})`
     return { id: u.id as string, first, joined }
   })
-  if (!made.joined) await send(linkMail(mail, 'Confirm your email address', `Welcome to Imperium, ${uname}. Confirm your email address to finish setting up your account.`, 'Confirm email address', panelLink(`/verify-email?token=${t}`)))
+  if (!made.joined) await send(mails.verify(mail, uname, panelLink(`/verify-email?token=${t}`), true))
   emit('user.created', { user: made.id, username: uname })
   await audit(c, made.id, 'account.registered', uname, { method: 'password', ...(made.first ? { admin: true } : {}), ...(made.joined ? { server: made.joined.shortId } : {}) })
   await startSession(c, made.id)
@@ -383,7 +383,7 @@ auth.post('/auth/forgot', async (c) => {
       await tx`delete from email_tokens where user_id = ${u.id} and purpose = 'reset'`
       await tx`insert into email_tokens (token_hash, user_id, purpose, expires_at) values (${hash(t)}, ${u.id}, 'reset', now() + interval '1 hour')`
     })
-    await send(linkMail(u.email, 'Reset your password', `Someone asked to reset the password for the Imperium account ${u.username}. The link works for one hour.`, 'Choose a new password', panelLink(`/reset?token=${t}`), 'If it was not you, ignore this email. Your password stays the same.'))
+    await send(mails.reset(u.email, u.username, panelLink(`/reset?token=${t}`)))
     await audit(c, u.id, 'auth.reset_requested')
   }
   return c.json({ ok: true, message: 'If that email belongs to an account, a reset link is on its way.' }, 202)
@@ -443,7 +443,7 @@ auth.post('/auth/resend-verification', async (c) => {
     await tx`delete from email_tokens where user_id = ${u.id} and purpose = 'verify'`
     await tx`insert into email_tokens (token_hash, user_id, purpose, expires_at) values (${hash(t)}, ${u.id}, 'verify', now() + interval '48 hours')`
   })
-  await send(linkMail(row.email, 'Confirm your email address', `Confirm the email address for the Imperium account ${u.username}.`, 'Confirm email address', panelLink(`/verify-email?token=${t}`)))
+  await send(mails.verify(row.email, u.username, panelLink(`/verify-email?token=${t}`)))
   await audit(c, u.id, 'account.verification_resent')
   return c.body(null, 204)
 })
