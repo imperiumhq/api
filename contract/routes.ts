@@ -317,10 +317,15 @@ export const daemonLink = [
   r('POST', '/daemon/servers/:uuid/transfer', 'public', 'panel'),
 ]
 
+export const demo = [
+  r('GET', '/demo', 'public'),
+  r('POST', '/demo/enter', 'public'),
+]
+
 export const bodyChecks: Record<string, Permission[]> = {
   'POST /servers/:id/power': ['power.start', 'power.stop', 'power.restart', 'power.kill'],
   'POST /servers/:id/players/:player/actions': ['players.message', 'players.kick', 'players.ban', 'players.in-game', 'map.teleport'],
   'GET /servers/:id/databases': ['databases.view-password'],
 }
 
-export const routes: Route[] = [...auth, ...account, ...catalog, ...servers, ...files, ...content, ...players, ...backups, ...automation, ...settings, ...admin, ...enterprise, ...plugins, ...daemonLink]
+export const routes: Route[] = [...auth, ...account, ...catalog, ...servers, ...files, ...content, ...players, ...backups, ...automation, ...settings, ...admin, ...enterprise, ...plugins, ...daemonLink, ...demo]
