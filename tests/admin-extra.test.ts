@@ -40,7 +40,7 @@ test('admins see server databases without passwords', async () => {
   const [h] = await sql`insert into database_hosts (name, host, port, username, password_enc) values ('db1', 'db.example.com', 3306, 'root', ${await seal('pw')}) returning id::text`
   await sql`insert into server_databases (server_id, host_id, name, username, password_enc) values (${w.server.id}, ${h.id}, 's1_main', 'u1_abc', ${await seal('secret')})`
   const r = await api('GET', '/admin/servers/smp00001/databases', { cookie: a.cookie })
-  expect(r.data).toEqual([{ id: expect.any(String), name: 's1_main', username: 'u1_abc', host: 'db.example.com', port: 3306, hostId: h.id, hostName: 'db1', remote: '%' }])
+  expect(r.data).toEqual([expect.objectContaining({ name: 's1_main', username: 'u1_abc', host: 'db.example.com', port: 3306, hostId: h.id, hostName: 'db1', remote: '%', password: null, state: 'unknown' })])
   expect(JSON.stringify(r.data)).not.toContain('secret')
   expect((await api('GET', '/admin/servers/nope/databases', { cookie: a.cookie })).status).toBe(404)
 })

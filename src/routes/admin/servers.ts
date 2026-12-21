@@ -5,14 +5,17 @@ import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../l
 import { imageList } from '../../lib/eggs'
 import { lastPlayers, liveOf, snapshots } from '../../lib/live'
 import { fits } from '../../lib/nodes'
-import { pushSpec } from '../../lib/spec'
-import { claim, ensureFree } from '../../lib/work'
+import { queueSpec, sendSpec } from '../../lib/spec'
+import { claim, currentWork, ensureFree } from '../../lib/work'
 import { daemonFor } from '../../daemon/client'
 import { adminView, changeVariables, variables } from '../settings/startup'
 import { forgetPublicServers } from './branding'
 import { audit, iso, like, optId, pageOf, paging } from './common'
+import { serverTools } from './server-tools'
 
 export const servers = new Hono()
+
+servers.route('/', serverTools)
 
 const serverRow = (r: any) => ({
   id: r.short_id,
@@ -34,6 +37,10 @@ const serverRow = (r: any) => ({
   oomKiller: r.oom_killer,
   image: r.image,
   startup: r.startup,
+  pids: r.pids_limit,
+  externalId: r.external_id,
+  suspended: r.status === 'suspended' ? { at: iso(r.suspended_at), reason: r.suspend_reason, from: r.suspended_from } : null,
+  sync: { waiting: !!r.spec_dirty_at, since: iso(r.spec_dirty_at), error: r.spec_error },
   installedAt: iso(r.installed_at),
   createdAt: iso(r.created_at),
 })
@@ -41,12 +48,13 @@ const serverRow = (r: any) => ({
 const select = (ref: string | null, cursor: string | null, q: string | null, node: string | null, owner: string | null, status: string | null, limit: number) => sql`
   select s.id::text, s.short_id, s.uuid::text, s.name, s.description, s.game, s.software, s.version, s.status, s.owner_id::text, u.username::text as owner_username,
     s.node_id::text, n.name as node_name, s.template_id::text, t.name as template_name, host(a.ip) as ip, a.alias, a.port,
-    s.memory_mib, s.swap_mib, s.disk_mib, s.cpu_pct, s.database_limit, s.backup_limit, s.port_limit, s.io_weight, s.threads, s.oom_killer, s.image, s.startup, s.installed_at, s.created_at, s.listed_public
+    s.memory_mib, s.swap_mib, s.disk_mib, s.cpu_pct, s.database_limit, s.backup_limit, s.port_limit, s.io_weight, s.threads, s.oom_killer, s.image, s.startup, s.installed_at, s.created_at, s.listed_public,
+    s.pids_limit, s.external_id, s.suspended_at, s.suspend_reason, s.suspended_from, s.spec_dirty_at, s.spec_error
   from servers s join users u on u.id = s.owner_id join nodes n on n.id = s.node_id join templates t on t.id = s.template_id
   left join allocations a on a.id = s.allocation_id
   where (${ref}::text is null or s.short_id = ${ref} or s.uuid::text = ${ref})
     and (${cursor}::bigint is null or s.id < ${cursor}::bigint)
-    and (${q}::text is null or s.name ilike ${q} or u.username::text ilike ${q} or n.name ilike ${q} or s.short_id ilike ${q})
+    and (${q}::text is null or s.name ilike ${q} or u.username::text ilike ${q} or n.name ilike ${q} or s.short_id ilike ${q} or s.external_id ilike ${q})
     and (${node}::bigint is null or s.node_id = ${node}::bigint)
     and (${owner}::bigint is null or s.owner_id = ${owner}::bigint)
     and (${status}::text is null or coalesce(s.status, 'active') = ${status})
@@ -68,7 +76,22 @@ servers.get('/admin/servers', async (c) => {
   const page = pageOf(rows, limit)
   if (c.req.query('live') !== '1') return c.json({ items: page.items.map(serverRow), next: page.next })
   const [snaps, players] = await Promise.all([snapshots(page.items.map((r: any) => r.node_id)), lastPlayers(page.items.map((r: any) => r.id))])
-  return c.json({ items: page.items.map((r: any) => ({ ...serverRow(r), live: { ...liveOf(snaps, r.node_id, r.uuid), players: players.get(r.id) ?? 0 } })), next: page.next })
+  return c.json({ items: page.items.map((r: any) => {
+    const l = liveOf(snaps, r.node_id, r.uuid)
+    return { ...serverRow(r), live: { ...l, players: l.power === 'running' ? (players.get(r.id) ?? null) : l.power === 'unknown' ? null : 0 } }
+  }), next: page.next })
+})
+
+servers.get('/admin/servers/:id', async (c) => {
+  const s = await find(c)
+  const [snaps, players, task, moves] = await Promise.all([
+    snapshots([s.node_id]),
+    lastPlayers([s.id]),
+    currentWork(s.id),
+    sql`select t.id::text, f.name as "from", n.name as "to", t.started_at, t.finished_at, t.ok, t.error from server_transfers t join nodes f on f.id = t.from_node join nodes n on n.id = t.to_node where t.server_id = ${s.id} order by t.id desc limit 10`,
+  ])
+  const l = liveOf(snaps, s.node_id, s.uuid)
+  return c.json({ ...serverRow(s), live: { ...l, players: l.power === 'running' ? (players.get(s.id) ?? null) : l.power === 'unknown' ? null : 0 }, task, transfers: moves.map((m: any) => ({ id: m.id, from: m.from, to: m.to, startedAt: iso(m.started_at), finishedAt: iso(m.finished_at), ok: m.ok, error: m.error })) })
 })
 
 const limitKeys = { memoryMiB: 'memory_mib', swapMiB: 'swap_mib', diskMiB: 'disk_mib', cpuPct: 'cpu_pct', databases: 'database_limit', backups: 'backup_limit', ports: 'port_limit' } as const
@@ -78,6 +101,13 @@ servers.patch('/admin/servers/:id', async (c) => {
   const s = await find(c)
   const b = await body(c)
   const name = b.name === undefined ? null : str(b.name, 'name', { min: 1, max: 64 })
+  const description = b.description === undefined ? null : str(b.description, 'description', { max: 500, optional: true })
+  const externalId = b.externalId === undefined ? undefined : b.externalId === null || b.externalId === '' ? null : str(b.externalId, 'externalId', { max: 191 })
+  if (externalId) {
+    const [taken] = await sql`select name from servers where external_id = ${externalId} and id <> ${s.id}`
+    if (taken) throw bad(`${taken.name} already has that external id.`, 'externalId')
+  }
+  const pids = b.pids === undefined ? undefined : b.pids === null || b.pids === '' ? null : int(b.pids, 'pids', { min: 16, max: 4_194_304 })
   const ownerId = optId(b.ownerId ?? b.owner, 'ownerId')
   if (ownerId) {
     const [u] = await sql`select id from users where id = ${ownerId}`
@@ -117,10 +147,13 @@ servers.patch('/admin/servers/:id', async (c) => {
     if (!f.memory) throw conflict(`${s.node_name} does not have enough memory for that.`)
     if (!f.disk) throw conflict(`${s.node_name} does not have enough disk for that.`)
   }
-  const runtime = lim.memoryMiB !== undefined || lim.swapMiB !== undefined || lim.diskMiB !== undefined || lim.cpuPct !== undefined || ioWeight !== null || threads !== undefined || oomKiller !== null || name !== null || tpl !== null || image !== null || startup !== null
+  const runtime = lim.memoryMiB !== undefined || lim.swapMiB !== undefined || lim.diskMiB !== undefined || lim.cpuPct !== undefined || ioWeight !== null || threads !== undefined || pids !== undefined || oomKiller !== null || name !== null || tpl !== null || image !== null || startup !== null
   await sql.begin(async (tx) => {
     await tx`update servers set
       name = coalesce(${name}, name),
+      description = coalesce(${description}, description),
+      external_id = case when ${externalId === undefined} then external_id else ${externalId ?? null} end,
+      pids_limit = case when ${pids === undefined} then pids_limit else ${pids ?? null}::int end,
       owner_id = coalesce(${ownerId}::bigint, owner_id),
       memory_mib = coalesce(${lim.memoryMiB ?? null}::int, memory_mib),
       swap_mib = coalesce(${lim.swapMiB ?? null}::int, swap_mib),
@@ -148,29 +181,18 @@ servers.patch('/admin/servers/:id', async (c) => {
       await tx`update servers set template_id = ${tpl.id}, game = ${tpl.game}, software = ${tpl.software} where id = ${s.id}`
     }
     if (ownerId && ownerId !== s.owner_id) await tx`delete from server_members where server_id = ${s.id} and user_id = ${ownerId}`
-    const [after] = await tx`select name, owner_id::text, memory_mib, swap_mib, disk_mib, cpu_pct, database_limit, backup_limit, port_limit, io_weight, threads, oom_killer, template_id::text, image, startup, listed_public from servers where id = ${s.id}`
-    await audit(c, 'servers.update', s.short_id, { name: s.name, owner_id: s.owner_id, memory_mib: s.memory_mib, swap_mib: s.swap_mib, disk_mib: s.disk_mib, cpu_pct: s.cpu_pct, database_limit: s.database_limit, backup_limit: s.backup_limit, port_limit: s.port_limit, io_weight: s.io_weight, threads: s.threads, oom_killer: s.oom_killer, template_id: s.template_id, image: s.image, startup: s.startup, listed_public: s.listed_public }, after, tx)
+    const [after] = await tx`select name, owner_id::text, memory_mib, swap_mib, disk_mib, cpu_pct, database_limit, backup_limit, port_limit, io_weight, threads, oom_killer, template_id::text, image, startup, listed_public, description, external_id, pids_limit from servers where id = ${s.id}`
+    await audit(c, 'servers.update', s.short_id, { name: s.name, owner_id: s.owner_id, memory_mib: s.memory_mib, swap_mib: s.swap_mib, disk_mib: s.disk_mib, cpu_pct: s.cpu_pct, database_limit: s.database_limit, backup_limit: s.backup_limit, port_limit: s.port_limit, io_weight: s.io_weight, threads: s.threads, oom_killer: s.oom_killer, template_id: s.template_id, image: s.image, startup: s.startup, listed_public: s.listed_public, description: s.description, external_id: s.external_id, pids_limit: s.pids_limit }, after, tx)
   })
   if (listed !== null) forgetPublicServers()
   let synced = true
-  if (runtime && s.status !== 'transferring') {
-    try {
-      await pushSpec(s.id)
-    } catch (e) {
-      if (!(e instanceof ApiError)) throw e
-      synced = false
-    }
+  if (runtime && s.status !== 'transferring') synced = (await sendSpec(s.id, sql, { anyError: true })).synced
+  else if (runtime) {
+    await queueSpec(s.id)
+    synced = false
   }
   const [r] = await select(s.short_id, null, null, null, null, null, 1)
   return c.json({ ...serverRow(r), synced })
-})
-
-servers.get('/admin/servers/:id/databases', async (c) => {
-  const s = await find(c)
-  const rows = await sql`
-    select d.id::text, d.name, d.username, d.remote, h.host, h.port, h.id::text as host_id, h.name as host_name
-    from server_databases d join database_hosts h on h.id = d.host_id where d.server_id = ${s.id} order by d.id`
-  return c.json(rows.map((r: any) => ({ id: r.id, name: r.name, username: r.username, host: r.host, port: Number(r.port), hostId: r.host_id, hostName: r.host_name, remote: r.remote })))
 })
 
 servers.get('/admin/servers/:id/variables', async (c) => {
@@ -182,9 +204,9 @@ servers.put('/admin/servers/:id/variables', async (c) => {
   requireAdmin(c)
   const s = await find(c)
   const b = await body(c)
-  const changed = await changeVariables(s.id, b.variables, { admin: true })
+  const { changed, synced } = await changeVariables(s.id, b.variables, { admin: true })
   await audit(c, 'servers.variables', s.short_id, null, { variables: changed })
-  return c.json({ variables: (await variables(sql, s.id, true)).map(adminView) })
+  return c.json({ variables: (await variables(sql, s.id, true)).map(adminView), synced })
 })
 
 servers.post('/admin/servers/:id/suspend', async (c) => {
@@ -197,19 +219,20 @@ servers.post('/admin/servers/:id/suspend', async (c) => {
   if (!suspend && s.status !== 'suspended') throw conflict('This server is not suspended.')
   if (suspend && s.status === 'transferring') throw conflict('Wait for the transfer to finish first.')
   await sql.begin(async (tx) => {
-    await tx`update servers set status = ${suspend ? 'suspended' : null}, updated_at = now() where id = ${s.id}`
+    if (suspend)
+      await tx`update servers set suspended_from = case when status in ('installing', 'install_failed', 'reinstall_failed') then status end, status = 'suspended', suspended_at = now(), suspend_reason = ${reason}, updated_at = now() where id = ${s.id}`
+    else await tx`update servers set status = suspended_from, suspended_from = null, suspended_at = null, suspend_reason = '', updated_at = now() where id = ${s.id}`
     await tx`insert into activity (server_id, actor_id, actor_kind, event, subject, properties) values (${s.id}, ${c.get('auth')?.user.id ?? null}, 'user', ${suspend ? 'server.suspended' : 'server.unsuspended'}, '', ${reason ? { reason } : {}})`
-    await audit(c, suspend ? 'servers.suspend' : 'servers.unsuspend', s.short_id, { status: s.status }, { status: suspend ? 'suspended' : null, reason: reason || null }, tx)
+    await audit(c, suspend ? 'servers.suspend' : 'servers.unsuspend', s.short_id, { status: s.status }, { status: suspend ? 'suspended' : s.suspended_from, reason: reason || null }, tx)
   })
-  let synced = true
-  try {
-    const d = await daemonFor(s.node_id)
-    if (suspend) await d.call('POST', `/api/servers/${s.uuid}/power`, { action: 'kill' })
-    await pushSpec(s.id)
-  } catch (e) {
-    if (!(e instanceof ApiError)) throw e
-    synced = false
+  if (suspend) {
+    try {
+      await (await daemonFor(s.node_id)).call('POST', `/api/servers/${s.uuid}/power`, { action: 'kill' })
+    } catch (e) {
+      if (!(e instanceof ApiError)) throw e
+    }
   }
+  const { synced } = await sendSpec(s.id, sql, { anyError: true })
   const [r] = await select(s.short_id, null, null, null, null, null, 1)
   return c.json({ ...serverRow(r), synced })
 })

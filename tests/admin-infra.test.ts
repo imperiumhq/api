@@ -35,7 +35,7 @@ test('changing limits pushes the full spec to the daemon', async () => {
   const put = calls.find((c) => c.method === 'PUT')!
   expect(put.path).toBe(`/api/servers/${w.server.uuid}`)
   expect(put.body).toMatchObject({ uuid: w.server.uuid, name: 'Big SMP', image: 'ghcr.io/imperiumhq/java:21', limits: { memory_mb: 12288, cpu_percent: 400, disk_mb: 51200 }, ports: [{ ip: '10.0.0.1', port: 25565 }] })
-  expect((put.body as Record<string, unknown>).suspended).toBeUndefined()
+  expect((put.body as Record<string, unknown>).suspended).toBe(false)
   const [log] = await sql`select before, after from audit_log where action = 'servers.update'`
   expect(log.before.memory_mib).toBe(8192)
   expect(log.after.memory_mib).toBe(12288)
@@ -73,7 +73,8 @@ test('suspending kills the server and unsuspending brings it back', async () => 
   expect(s.data.status).toBe('suspended')
   expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([`POST /api/servers/${w.server.uuid}/power`, `PUT /api/servers/${w.server.uuid}`])
   expect(calls[0].body).toEqual({ action: 'kill' })
-  expect((calls[1].body as { crash: { restart: boolean } }).crash.restart).toBe(false)
+  expect(calls[1].body).toMatchObject({ suspended: true, crash: { restart: false } })
+  expect(s.data.suspended).toMatchObject({ reason: 'Unpaid', from: null })
   expect((await api('POST', '/admin/servers/smp00001/suspend', { cookie: a.cookie, body: {} })).status).toBe(409)
   const u = await api('POST', '/admin/servers/smp00001/suspend', { cookie: a.cookie, body: { suspended: false } })
   expect(u.data.status).toBeNull()
