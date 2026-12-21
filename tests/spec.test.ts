@@ -49,15 +49,15 @@ describe('server spec', () => {
     expect(calls[0].body).toEqual(await specFor(w.server.id))
   })
 
-  test('every limit goes along, and the user images run as', async () => {
+  test('every limit goes along, and the user only when an admin set one', async () => {
     const w = await world()
     await sql`update servers set swap_mib = -1, io_weight = 300, threads = '0-3', oom_killer = true, pids_limit = 512 where id = ${w.server.id}`
     expect((await specFor(w.server.id))!.limits).toEqual({ memory_mb: 8192, cpu_percent: 0, disk_mb: 51200, swap_mb: -1, io_weight: 300, threads: '0-3', oom_killer: true, pids: 512 })
-    expect((await specFor(w.server.id))!.egg.user).toBe('988:988')
-    await sql`update nodes set facts = ${{ features: ['backup-upload'] }}`
     expect((await specFor(w.server.id))!.egg.user).toBeNull()
     await sql`update templates set run_as = '1000:1000'`
     expect((await specFor(w.server.id))!.egg.user).toBe('1000:1000')
+    await sql`update servers set memory_mib = 0, startup = 'java -Xmx{{SERVER_MEMORY}}M'`
+    expect(await specFor(w.server.id)).toMatchObject({ startup: 'java -Xmx0M', env: { SERVER_MEMORY: '0' } })
   })
 
   test('mounts follow the template, unless people pick them themselves', async () => {

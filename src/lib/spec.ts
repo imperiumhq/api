@@ -1,7 +1,6 @@
 import { daemonFor } from '../daemon/client'
 import { sql, type Sql } from './db'
 import { ApiError } from './http'
-import { featuresOf } from './node-features'
 import { queryPlan, type QueryPlan } from './query'
 
 export function render(template: string, env: Record<string, string>) {
@@ -21,8 +20,6 @@ export function stopMethod(stop: string | null | undefined) {
 }
 
 const done = (v: unknown) => (typeof v === 'string' ? (v ? [v] : []) : Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
-
-export const RUN_AS = '988:988'
 
 export type ServerSpec = {
   uuid: string
@@ -54,8 +51,8 @@ export async function specs(nodeId: string, opts: { uuid?: string; serverId?: st
   const servers = await db`
     select s.id::text, s.uuid::text, s.name, s.game, s.software, s.image, s.startup, s.status, s.memory_mib, s.disk_mib, s.cpu_pct, s.swap_mib, s.io_weight, s.threads, s.oom_killer, s.pids_limit, s.crash_restart,
       s.allocation_id::text, s.template_id::text, s.installed_at, t.name as template_name, t.stop, t.config_files, t.config_startup, t.config_logs,
-      t.install_image, t.install_entry, t.install_script, t.features, t.file_denylist, t.run_as, n.facts
-    from servers s join templates t on t.id = s.template_id join nodes n on n.id = s.node_id
+      t.install_image, t.install_entry, t.install_script, t.features, t.file_denylist, t.run_as
+    from servers s join templates t on t.id = s.template_id
     where s.node_id = ${nodeId} and (${opts.uuid ?? null}::text is null or s.uuid::text = ${opts.uuid ?? null}) and (${opts.serverId ?? null}::bigint is null or s.id = ${opts.serverId ?? null}::bigint)
     order by s.id`
   if (!servers.length) return []
@@ -81,14 +78,13 @@ export async function specs(nodeId: string, opts: { uuid?: string; serverId?: st
     const mine = allocs.filter((a: { server_id: string }) => a.server_id === s.id)
     const primary = mine.find((a: { id: string }) => a.id === s.allocation_id) ?? mine[0]
     const ordered = primary ? [primary, ...mine.filter((a: unknown) => a !== primary)] : mine
-    const full = { ...env }
-    if (Number(s.memory_mib) > 0) full.SERVER_MEMORY = String(s.memory_mib)
+    if (Number(s.memory_mib) === 0) env.SERVER_MEMORY = '0'
+    const full: Record<string, string> = { ...env, SERVER_MEMORY: String(s.memory_mib) }
     if (primary) {
       full.SERVER_IP ??= primary.ip
       full.SERVER_PORT ??= String(primary.port)
     }
     const suspended = s.status === 'suspended'
-    const known = featuresOf(s.facts)
     return {
       uuid: s.uuid,
       name: s.name,
@@ -108,7 +104,7 @@ export async function specs(nodeId: string, opts: { uuid?: string; serverId?: st
       ports: ordered.map((a: { ip: string; port: number }) => ({ ip: a.ip, port: Number(a.port), protocol: 'both' as const })),
       stop: { method: stopMethod(s.stop), timeout_secs: 30 },
       install: s.install_script ? { image: s.install_image || 'ghcr.io/pterodactyl/installers:alpine', entrypoint: s.install_entry || (s.install_image ? 'sh' : 'ash'), script: s.install_script } : null,
-      egg: { name: s.template_name, done: done(s.config_startup?.done), strip_ansi: !!s.config_startup?.strip_ansi, config_files: s.config_files ?? {}, file_denylist: s.file_denylist ?? [], features: s.features ?? [], user: s.run_as ?? (known && !known.includes('limits') ? null : RUN_AS) },
+      egg: { name: s.template_name, done: done(s.config_startup?.done), strip_ansi: !!s.config_startup?.strip_ansi, config_files: s.config_files ?? {}, file_denylist: s.file_denylist ?? [], features: s.features ?? [], user: s.run_as ?? null },
       crash: { restart: !!s.crash_restart && !suspended, clean_exit_is_crash: true },
       mounts: onePerTarget(mounts.filter((m: { server_id: string }) => m.server_id === s.id)).map((m) => ({ source: m.source, target: m.target, read_only: m.read_only })),
       suspended,
