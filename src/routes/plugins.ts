@@ -5,12 +5,13 @@ import { me } from '../lib/auth'
 import { sql } from '../lib/db'
 import { ApiError, body, forbidden, notFound } from '../lib/http'
 import { access } from '../lib/servers'
-import { limit } from '../lib/ratelimit'
+import { clientIp, limit } from '../lib/ratelimit'
 import { isPanelMethod, panelCall, permissionFor } from '../plugins/panel'
 import { adminView, allPlugins, clientView, getPlugin, publicSettings, type PluginRow } from '../plugins/registry'
 import type { PluginManifest } from '../plugins/sdk/manifest'
 import { inScope, scopedServer, serverFacts, type ServerFacts } from '../plugins/scope'
 import { applyServerSettings, serverSettings } from '../plugins/server-data'
+import { fetchImage, imageUrl, needImages, signatureOk, signImage } from '../plugins/images'
 import { assetPath } from '../plugins/store'
 import { revocationStatus, verifiedOnly, verifiedOnlyForced } from '../plugins/verify'
 import { forward, kvDelete, kvGet, kvList, kvSet, runtimeState } from '../plugins/supervisor'
@@ -87,6 +88,27 @@ plugins.get('/plugins/:id/asset/*', async (c) => {
   return c.body(data, 200, headers)
 })
 
+const IMAGE_CSP = "default-src 'none'; sandbox"
+
+plugins.get('/plugins/:id/img', async (c) => {
+  const auth = c.get('auth')
+  const row = needImages(await enabledPlugin(c.req.param('id')))
+  const u = imageUrl(row, c.req.query('url'))
+  const signed = signatureOk(row.id, u.toString(), c.req.query('exp'), c.req.query('sig'))
+  const who = signed ? (auth && !auth.user.suspended ? auth.user.id : `ip:${clientIp(c) ?? 'unknown'}`) : me(c).id
+  limit(`plugin-img:${who}`, 600, 60_000)
+  const img = await fetchImage(row, u)
+  return c.body(new Uint8Array(img.data), 200, {
+    'content-type': img.type,
+    'content-length': String(img.data.length),
+    'cache-control': 'private, max-age=3600',
+    'content-security-policy': IMAGE_CSP,
+    'content-disposition': 'inline',
+    'x-content-type-options': 'nosniff',
+    'cross-origin-resource-policy': 'cross-origin',
+  })
+})
+
 const CLIENT_STORAGE = ['storage.get', 'storage.set', 'storage.delete', 'storage.list'] as const
 
 async function serverAccess(userId: string, admin: boolean, f: ServerFacts) {
@@ -102,6 +124,20 @@ async function clientRpc(c: Context, row: PluginRow, method: unknown, params: Re
   const auth = c.get('auth')!
   const deny = (perm: string) => new ApiError(403, 'plugin_permission', `This plugin does not have the ${perm} permission.`)
   if (method === 'settings.get') return publicSettings(row)
+  if (method === 'images.sign') {
+    const list = Array.isArray(params.urls) ? params.urls : null
+    if (!list || !list.length || list.length > 100) throw new ApiError(422, 'invalid', 'urls must list 1 to 100 image addresses.', 'urls')
+    needImages(row)
+    return {
+      urls: list.map((u) => {
+        try {
+          return signImage(row, u)
+        } catch {
+          return null
+        }
+      }),
+    }
+  }
   if (method === 'server.scope') {
     const f = typeof params.server === 'string' ? await serverFacts(params.server) : null
     if (!f) throw notFound('Server')

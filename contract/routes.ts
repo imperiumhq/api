@@ -298,6 +298,7 @@ export const enterprise = [
 export const plugins = [
   r('GET', '/plugins', 'self'),
   r('GET', '/plugins/:id/asset/*', 'public'),
+  r('GET', '/plugins/:id/img', 'public'),
   r('POST', '/plugins/:id/rpc', 'self'),
   s('GET', '/plugins', 'console.read'),
   r('GET', '/plugins/:id/*', 'self'),
