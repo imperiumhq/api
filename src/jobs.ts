@@ -8,7 +8,9 @@ import { ONLINE } from './lib/nodes'
 import { updateJobs } from './lib/updates'
 import { runDueSchedules } from './plugins/schedules'
 import { runDueJobs } from './plugins/supervisor'
-import { finishInstall, type InstallTarget } from './routes/daemon'
+import { ApiError } from './lib/http'
+import { expireWork, pruneWork, settleWork } from './lib/work'
+import { finishInstall, finishTransfer, type InstallTarget } from './routes/daemon'
 import { checkRevocations } from './plugins/verify'
 
 type BanRow = { id: string; server_id: string; player_id: string | null; identifier: string; name: string; uuid: string; node_id: string; game: string; software: string; online: boolean }
@@ -118,7 +120,8 @@ async function syncNode(db: Sql, id: string) {
   await db`update nodes set last_seen_at = now(), daemon_version = coalesce(${version}, daemon_version), facts = facts || ${{ selfUpdate }} where id = ${id}`
   if (!Array.isArray(list)) return 0
   const states = new Map(list.filter((s) => s.uuid).map((s) => [String(s.uuid).toLowerCase(), s]))
-  const waiting = (await db`select id::text, uuid::text, name, owner_id::text, status, installed_at from servers where node_id = ${id} and status = 'installing'`) as InstallTarget[]
+  const waiting = (await db`select id::text, uuid::text, name, owner_id::text, status, installed_at from servers where node_id = ${id} and status = 'installing'
+    and not exists (select 1 from server_work w where w.server_id = servers.id and w.finished_at is null and w.changed_at > now() - interval '1 minute')`) as InstallTarget[]
   let installed = 0
   for (const s of waiting) {
     const d = states.get(s.uuid)
@@ -149,6 +152,61 @@ export async function syncNodes(db: Sql = sql) {
   return { online, installed }
 }
 
+type Move = { id: string | null; server_id: string; uuid: string; from_node: string | null; to_node: string | null; age: number }
+
+async function onNode(id: string, uuid: string): Promise<boolean | null> {
+  try {
+    const list = await (await daemonFor(id)).call<DaemonServer[]>('GET', '/api/servers')
+    return Array.isArray(list) ? list.some((s) => String(s?.uuid).toLowerCase() === uuid) : null
+  } catch {
+    return null
+  }
+}
+
+async function moveStage(m: Move): Promise<{ stage: string; error?: string } | null> {
+  try {
+    const s = await (await daemonFor(m.from_node!)).call<{ stage?: string; error?: string } | null>('GET', `/api/servers/${m.uuid}/transfer`)
+    return typeof s?.stage === 'string' ? { stage: s.stage, error: s.error } : { stage: 'unknown' }
+  } catch (e) {
+    return e instanceof ApiError && e.status !== 503 ? { stage: 'unknown' } : null
+  }
+}
+
+const MOVE_MAX = 24 * 3600
+
+export async function followTransfers(db: Sql = sql) {
+  const rows = (await db`
+    select t.id::text, s.id::text as server_id, s.uuid::text, t.from_node::text, t.to_node::text, extract(epoch from now() - coalesce(t.started_at, w.started_at, s.updated_at))::int as age
+    from servers s left join server_transfers t on t.server_id = s.id and t.finished_at is null left join server_work w on w.server_id = s.id and w.finished_at is null
+    where s.status = 'transferring' order by s.id limit 100`) as Move[]
+  let settled = 0
+  for (const m of rows) {
+    if (m.age < 60) continue
+    if (!m.id || !m.from_node || !m.to_node) {
+      if (m.age < 300) continue
+      await db.begin(async (tx) => {
+        await tx`update servers set status = null where id = ${m.server_id} and status = 'transferring'`
+        await settleWork(tx as unknown as Sql, m.server_id, 'transferring', false, 'The panel stopped before the move began.')
+      })
+      settled++
+      continue
+    }
+    const at = await moveStage(m)
+    if (at && !['done', 'failed', 'unknown'].includes(at.stage) && m.age < MOVE_MAX) continue
+    if (!at && m.age < MOVE_MAX) continue
+    const arrived = await onNode(m.to_node, m.uuid)
+    if (arrived === null && m.age < MOVE_MAX) continue
+    if (arrived) await finishTransfer(m.to_node, m.uuid, true, null)
+    else await finishTransfer(m.to_node, m.uuid, false, at?.error?.slice(0, 2000) ?? (at?.stage === 'unknown' ? 'The old node restarted before the move was finished.' : 'The nodes did not finish the move within a day.'))
+    settled++
+  }
+  return settled
+}
+
+export async function serverWork(db: Sql = sql) {
+  return { ended: await expireWork(db), moved: await followTransfers(db), pruned: await pruneWork(db) }
+}
+
 export async function pluginJobs() {
   return runDueJobs()
 }
@@ -169,33 +227,59 @@ export async function updates(db: Sql = sql) {
   return updateJobs(db)
 }
 
-export const jobs = { syncNodes, updates, backups, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations }
+export const jobs = { syncNodes, serverWork, updates, backups, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations }
 
-export async function runJobs(db: Sql = sql) {
-  const out: Record<string, unknown> = {}
-  for (const [name, job] of Object.entries(jobs)) {
-    try {
-      out[name] = await job(db)
-    } catch (err) {
-      out[name] = { error: err instanceof Error ? err.message : String(err) }
-      console.error(`job ${name} failed: ${err instanceof Error ? err.message : err}`)
-    }
+type Job = (db: Sql) => Promise<unknown>
+type Name = keyof typeof jobs
+
+const MINUTE = 60_000
+export const jobLimits: Partial<Record<Name, number>> = { syncNodes: 2 * MINUTE, backups: 10 * MINUTE }
+const loops: Name[][] = [(Object.keys(jobs) as Name[]).filter((n) => n !== 'backups'), ['backups']]
+
+const going = new Map<string, Promise<unknown>>()
+
+export async function runJob(name: string, job: Job, db: Sql = sql, limit = MINUTE): Promise<unknown> {
+  if (going.has(name)) return { skipped: 'It is still running from last time.' }
+  const work = (async () => job(db))()
+  going.set(name, work)
+  void work.catch(() => {}).finally(() => going.delete(name))
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([work, new Promise((_, no) => (timer = setTimeout(() => no(new Error(`took longer than ${Math.round(limit / 1000)} seconds, so the next jobs went ahead`)), limit)))])
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err)
+    console.error(`job ${name} failed: ${error}`)
+    return { error }
+  } finally {
+    clearTimeout(timer)
   }
+}
+
+async function runLoop(names: Name[], db: Sql) {
+  const out: Record<string, unknown> = {}
+  for (const name of names) out[name] = await runJob(name, jobs[name] as Job, db, jobLimits[name])
   return out
 }
 
+export async function runJobs(db: Sql = sql): Promise<Record<string, unknown>> {
+  return Object.assign({}, ...(await Promise.all(loops.map((names) => runLoop(names, db)))))
+}
+
 export function startJobs(everyMs = 60_000) {
-  let running = false
-  const tick = async () => {
-    if (running) return
-    running = true
-    try {
-      await runJobs()
-    } finally {
-      running = false
+  const stops = loops.map((names) => {
+    let running = false
+    const tick = async () => {
+      if (running) return
+      running = true
+      try {
+        await runLoop(names, sql)
+      } finally {
+        running = false
+      }
     }
-  }
-  const timer = setInterval(tick, everyMs)
-  setTimeout(tick, 5_000)
-  return () => clearInterval(timer)
+    const timer = setInterval(tick, everyMs)
+    setTimeout(tick, 5_000)
+    return () => clearInterval(timer)
+  })
+  return () => stops.forEach((stop) => stop())
 }
