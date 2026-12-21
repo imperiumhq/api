@@ -40,7 +40,7 @@ The panel can reach the game API in one of two ways:
 | Transfers between nodes | `/admin/servers/:id/transfer` | `transfer`, `transfers/token` | ✅ |
 | Resource limits, startup, image | `/startup/*`, admin edit | `PUT /servers/{uuid}` | ✅ |
 | Extra ports | `/network/ports` | `PUT /servers/{uuid}` | 🟡 The daemon must take more than one allocation and map each to an env variable |
-| Plugins, mods, datapacks | `/content` | `files/pull` | 🟡 Pull has no hash check. Add `sha512` to pull |
+| Plugins, mods, datapacks | `/content` | `files/pull` | ✅ The node checks `sha256` and `sha512` and deletes a file that does not match |
 | Modpacks | `/content/modpack` | - | ⬜ A job: download the mrpack, check hashes, place files, skip client-only mods, report progress |
 | Workshop (Garry's Mod) | `/content/workshop/*`, `/workshop/collection` | `files/write`, `PUT /servers/{uuid}` | 🟡 Writes `workshop.lua`. Collections resolve through Steam's public API and are saved as `host_workshop_collection` (a startup variable when the template has one). Downloads happen in game |
 | Usage history | `/usage` | - | ⬜ Per-server samples every minute, sent over the link as Telemetry. The panel keeps 30 days in `usage_samples` |
@@ -61,7 +61,7 @@ The panel can reach the game API in one of two ways:
 
 1. **Link bridge** (decision B): carry game API requests and streams over the link.
 2. **Per-server telemetry**: one sample a minute for each server over the link.
-3. **Hash-checked pulls**: `sha512` on `files/pull`, needed before any content install ships.
+3. ✅ **Hash-checked pulls**: `sha256` and `sha512` on `files/pull`.
 4. **Several ports per server**: allocations mapped to env variables.
 5. **Jobs**: modpack install, remote import, git deploy. Each reports progress as a `JobUpdate`.
 6. **Split**: create the child and lower the parent's limits in one step.
