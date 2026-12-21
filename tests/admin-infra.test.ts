@@ -369,3 +369,14 @@ test('mounts link to nodes and templates and block dangerous paths', async () =>
   expect(swap.data[0]).toMatchObject({ name: 'Maps', readOnly: false, nodes: [] })
   expect((await api('PUT', '/admin/mounts', { cookie: a.cookie, body: { mounts: [] } })).data).toEqual([])
 })
+
+test('a node that holds the only copy of a backup is not removed by accident', async () => {
+  const w = await world()
+  const a = await boss()
+  const old = await secondNode()
+  await sql`insert into backups (server_id, node_id, name, ok, daemon_id, completed_at) values (${w.server.id}, ${old}, 'Old', true, 'bk', now())`
+  const r = await api('DELETE', `/admin/nodes/${old}`, { cookie: a.cookie })
+  expect(r.status).toBe(409)
+  expect(r.data.error.code).toBe('only_backups')
+  expect((await api('DELETE', `/admin/nodes/${old}?force=1`, { cookie: a.cookie })).status).toBe(204)
+})

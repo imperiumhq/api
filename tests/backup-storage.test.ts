@@ -21,11 +21,11 @@ beforeEach(async () => {
   await settled()
   s3.objects.clear()
   s3.uploads.clear()
-  s3.state.refuse = null
+  Object.assign(s3.state, { refuse: null, versions: false, etag: null })
   s3.seen.length = 0
 })
 
-const config = (more: Record<string, unknown> = {}) => ({ endpoint: s3.endpoint, region: 'us-east-1', bucket: 'backups', prefix: 'panel', keyId: 'AKID', secretKey: SECRET, ...more })
+const config = (more: Record<string, unknown> = {}) => ({ endpoint: s3.endpoint, region: 'us-east-1', bucket: 'backups', prefix: 'panel', keyId: 'AKID', secretKey: SECRET, privateNetwork: true, ...more })
 
 async function storage(more: Record<string, unknown> = {}) {
   const [d] = await sql`insert into backup_destinations (name, kind, config_enc, is_default) values ('Offsite', 's3', ${await seal(JSON.stringify(config(more)))}, true) returning id::text`
@@ -189,6 +189,50 @@ describe('sending', () => {
     expect((await api('POST', `/servers/smp00001/backups/${b.id}/upload`, { cookie: w.cookie })).status).toBe(409)
   })
 
+  test('a provider that works out its own ETags is believed when the size and parts are right', async () => {
+    const w = await setup(40 * MIB)
+    s3.state.etag = () => `${'0'.repeat(32)}-3`
+    await make(w.cookie)
+    expect((await list(w.cookie))[0]).toMatchObject({ offsite: true, upload: { state: 'stored' } })
+  })
+
+  test('an upload with a part missing is not believed', async () => {
+    const w = await setup(40 * MIB)
+    s3.state.etag = () => `${'0'.repeat(32)}-2`
+    await make(w.cookie)
+    expect((await list(w.cookie))[0]).toMatchObject({ offsite: false, upload: { state: 'failed' } })
+    expect(files.size).toBe(1)
+    expect(s3.objects.size).toBe(0)
+  })
+
+  test('storage on a private address needs the switch', async () => {
+    const w = await setup(100, { privateNetwork: false })
+    await make(w.cookie)
+    const [b] = await list(w.cookie)
+    expect(b.upload).toMatchObject({ state: 'failed' })
+    expect(b.upload.error).toContain('on a private network')
+    expect(s3.seen).toEqual([])
+  })
+
+  test('admins hear once that uploads fail, and the storage says so until one works', async () => {
+    const w = await setup()
+    const boss = await user({ admin: true })
+    const cookie = await signIn(boss.id)
+    s3.state.refuse = () => s3.xml('InvalidAccessKeyId', 403)
+    await make(w.cookie)
+    await make(w.cookie, { name: 'Again' })
+    const told = await sql`select title, body from notifications where user_id = ${boss.id}`
+    expect(told).toHaveLength(1)
+    expect(told[0].title).toBe("Backups can't be sent to Offsite")
+    const seen = async () => (await api('GET', '/admin/backup-destinations', { cookie })).data[0].failing
+    expect(await seen()).toMatchObject({ error: expect.stringContaining('key ID') })
+    s3.state.refuse = null
+    const [b] = await list(w.cookie)
+    await api('POST', `/servers/smp00001/backups/${b.id}/upload`, { cookie: w.cookie })
+    await settled()
+    expect(await seen()).toBeNull()
+  })
+
   test('an object of the wrong size is never reported as stored', async () => {
     const w = await setup()
     s3.state.refuse = (method) => (method === 'HEAD' ? new Response('short', { headers: { etag: '"x"' } }) : null)
@@ -302,6 +346,26 @@ describe('after sending', () => {
     expect(s3.objects.size).toBe(0)
   })
 
+  test('a finished file is removed even when only its upload was saved', async () => {
+    const w = await setup()
+    const { data } = await make(w.cookie)
+    await sql`update backups set upload_state = 'waiting', upload_id = 'up1', upload_next_at = now() + interval '1 hour' where id = ${data.id}`
+    expect((await api('DELETE', `/servers/smp00001/backups/${data.id}`, { cookie: w.cookie })).status).toBe(200)
+    expect(s3.objects.size).toBe(0)
+  })
+
+  test('storage waits for its deleted backups before it can go', async () => {
+    const w = await setup()
+    await make(w.cookie)
+    await sql`delete from servers`
+    const cookie = await signIn((await user({ admin: true })).id)
+    const r = await api('PUT', '/admin/backup-destinations', { cookie, body: { destinations: [] } })
+    expect(r.status).toBe(409)
+    expect(r.data.error.message).toContain('still being removed')
+    await clearRemovals()
+    expect((await api('PUT', '/admin/backup-destinations', { cookie, body: { destinations: [] } })).status).toBe(200)
+  })
+
   test('storage that holds backups cannot be removed or pointed elsewhere', async () => {
     const w = await setup()
     await make(w.cookie)
@@ -333,6 +397,54 @@ describe('retention', () => {
     expect(expired(rows, keep(1), 10)).toEqual(['b'])
     expect(expired(rows, keep(0, 0, 0, 1), 10)).toEqual(['b'])
     expect(expired(rows, keep(), 0)).toEqual(['b'])
+  })
+
+  test('unsent ones are kept to the newest three and never push out a good one', () => {
+    const rows = [1, 2, 3, 4, 5].map((d) => at(`f${d}`, `2026-12-2${d}T04:00:00Z`, { offsite: false, failed: true }))
+    const good = at('good', '2026-12-10T04:00:00Z')
+    expect(expired([...rows, good], keep(), 100).sort()).toEqual(['f1', 'f2'])
+    expect(expired([...rows, good], keep(1), 100).sort()).toEqual(['f1', 'f2'])
+    expect(expired([...rows, good], keep(), 1).sort()).toEqual(['f1', 'f2', 'f3', 'f4'])
+    expect(expired([{ ...rows[0]!, locked: true }, ...rows.slice(1), good], keep(), 1)).not.toContain('f1')
+  })
+
+  async function nightly(server: string, node: string, dest: string | null, n: number, state: string | null, from = 0) {
+    for (let i = 0; i < n; i++) {
+      const id = crypto.randomUUID()
+      files.set(id, new Uint8Array(10))
+      await sql`insert into backups (uuid, server_id, node_id, destination_id, daemon_id, name, source, via, bytes, ok, created_at, completed_at, upload_state) values (${id}::uuid, ${server}, ${node}, ${dest}, ${id}, ${`n${from + i}`}, 'schedule', 'panel', 10, true, now() - make_interval(hours => ${from + i}), now(), ${state})`
+    }
+  }
+
+  test('unsent backups go even when the storage refuses everything', async () => {
+    const w = await setup()
+    await sql`update servers set backup_limit = 50`
+    await nightly(w.server.id, w.node, w.dest, 6, 'failed')
+    await sql`update backups set object = ${{ key: 'x', bucket: 'backups', endpoint: s3.endpoint }}, upload_id = 'gone' where name = 'n5'`
+    s3.state.refuse = () => s3.xml('InvalidAccessKeyId', 403)
+    expect(await pruneBackups()).toBe(3)
+    expect(files.size).toBe(3)
+    expect((await sql`select name from backups order by name`).map((r: { name: string }) => r.name)).toEqual(['n0', 'n1', 'n2'])
+    expect(await sql`select 1 from backup_removals`).toHaveLength(1)
+  })
+
+  test('the limit counts for the whole server, not for each storage', async () => {
+    const w = await setup()
+    await sql`update servers set backup_limit = 3`
+    await nightly(w.server.id, w.node, null, 3, null)
+    await nightly(w.server.id, w.node, w.dest, 3, 'failed', 3)
+    await pruneBackups()
+    expect((await sql`select name from backups order by name`).map((r: { name: string }) => r.name)).toEqual(['n0', 'n1', 'n2'])
+  })
+
+  test('a storage that does not answer is asked once per round', async () => {
+    const w = await setup()
+    for (let i = 0; i < 5; i++) await sql`insert into backup_removals (destination_id, object) values (${w.dest}, ${{ key: `k${i}`, bucket: 'backups', endpoint: s3.endpoint }})`
+    s3.state.refuse = () => new Response('busy', { status: 503 })
+    s3.seen.length = 0
+    expect(await clearRemovals()).toBe(0)
+    expect(s3.seen).toHaveLength(1)
+    expect(await sql`select 1 from backup_removals where next_at <= now()`).toHaveLength(0)
   })
 
   test('scheduled backups are picked up, sent and pruned, and manual ones stay', async () => {
