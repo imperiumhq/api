@@ -1,9 +1,8 @@
 import { Hono } from 'hono'
-import type { AdminPermission } from '../../contract/permissions'
-import { routes } from '../../contract/routes'
 import { me } from '../lib/auth'
 import { forbidden } from '../lib/http'
 import { adminGrant } from '../lib/roles'
+import { areaOf, keyAllows } from '../lib/scopes'
 import { activity } from './admin/activity'
 import { announcements } from './admin/announcements'
 import { apiKeys } from './admin/api-keys'
@@ -28,22 +27,14 @@ import { webhooks } from './admin/webhooks'
 
 export const admin = new Hono()
 
-const areas = routes
-  .filter((r) => r.path.startsWith('/admin/'))
-  .map((r) => ({ method: r.method, re: new RegExp(`^${r.path.replace(/:[a-zA-Z]+/g, '[^/]+')}$`), perm: r.perm }))
-
-export function areaOf(method: string, path: string) {
-  const hit = areas.find((a) => a.method === method && a.re.test(path))
-  return hit?.perm?.startsWith('admin.') ? (hit.perm as AdminPermission) : null
-}
-
 admin.use('/admin/*', async (c, next) => {
   const u = me(c)
-  if (!u.admin) {
-    const perm = u.adminRoleId ? areaOf(c.req.method, c.req.path.replace(/^\/api/, '')) : null
-    if (!perm || !(await adminGrant(u.adminRoleId!, perm))) throw forbidden('Only admins can do that.')
-    c.set('adminGrant', perm)
-  }
+  const auth = c.get('auth')!
+  const perm = areaOf(c.req.method, c.req.path.replace(/^\/api/, ''))
+  if (!u.admin && !(perm && u.adminRoleId && (await adminGrant(u.adminRoleId, perm)))) throw forbidden('Only admins can do that.')
+  if (!keyAllows(auth, perm ?? 'admin')) throw forbidden('This API key cannot do that.')
+  c.set('adminGrant', perm ?? 'admin')
+  if (!keyAllows(auth, 'admin')) c.set('auth', { ...auth, user: { ...u, admin: false } })
   await next()
 })
 

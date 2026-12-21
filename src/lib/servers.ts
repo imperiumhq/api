@@ -4,6 +4,7 @@ import { allPermissions } from '../../contract/permissions'
 import { me, type Auth, type User } from './auth'
 import { sql } from './db'
 import { ApiError, forbidden, notFound } from './http'
+import { keyAllows } from './scopes'
 
 export type ServerRow = {
   id: string
@@ -40,10 +41,10 @@ export async function accessFor(auth: Auth, ref: string | undefined, perm?: Perm
   const permissions = (owner || user.admin ? allPermissions : (r.permissions ?? [])) as Permission[]
   if (!owner && !user.admin && !r.permissions) throw notFound('Server')
   if (r.status === 'suspended' && !user.admin) throw new ApiError(403, 'suspended', 'This server is suspended.')
-  if (perm && auth.via === 'api' && auth.scopes?.length && !auth.scopes.includes(perm) && !auth.scopes.includes('*')) throw forbidden('This API key cannot do that.')
+  if (perm && !keyAllows(auth, perm)) throw forbidden('This API key cannot do that.')
   if (perm && !permissions.includes(perm)) throw forbidden()
   const { permissions: _, ...server } = r
-  return { server: server as ServerRow, user, owner, permissions }
+  return { server: server as ServerRow, user, owner, permissions: permissions.filter((p) => keyAllows(auth, p)) }
 }
 
 export function can(a: Access, perm: Permission) {

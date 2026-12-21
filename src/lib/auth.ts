@@ -71,5 +71,6 @@ export function me(c: Context): User {
 export function admin(c: Context): User {
   const u = me(c)
   if (!u.admin && !c.get('adminGrant')) throw forbidden('Only admins can do that.')
+  if (c.get('auth')?.via === 'api' && !c.get('adminGrant')) throw forbidden('This API key cannot do that.')
   return u
 }

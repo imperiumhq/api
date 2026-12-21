@@ -18,6 +18,9 @@ const CORE: Record<string, string[]> = {
   'files.read': ['files.read', 'files.read-content'],
   'files.write': ['files.write', 'files.delete', 'files.archive'],
   'players.read': ['players.read'],
+  'users.read': ['admin.users'],
+  'nodes.read': ['admin.nodes'],
+  'servers.startup.admin': ['admin.servers'],
   'players.manage': ['players.message', 'players.kick', 'players.ban', 'players.in-game', 'players.notes'],
 }
 
