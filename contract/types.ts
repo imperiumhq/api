@@ -156,6 +156,7 @@ export type ScheduleRun = { id: Id; startedAt: Time; finishedAt: Time | null; ok
 export type MailState = 'sent' | 'failed' | 'skipped'
 export type MailLogEntry = { id: Id; kind: string; to: string; subject: string; state: MailState; provider: string; providerId: string | null; error: string | null; at: Time; user: { id: Id; username: string } | null; resentBy: string | null; canResend: boolean }
 export type Member = { id: Id; user: { id: Id; username: string; email: string }; permissions: string[]; createdAt: Time }
+export type MyInvite = { id: Id; server: string; by: string | null; permissions: string[]; expiresAt: Time }
 export type Invite = { email: string; permissions: string[]; expiresAt: Time }
 
 export type Activity = { id: Id; event: string; subject: string; actor: { kind: string; name: string } | null; properties: Record<string, unknown>; ip: string | null; at: Time }

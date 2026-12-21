@@ -69,6 +69,9 @@ export const account = [
   r('GET', '/me/folders', 'self'),
   r('PUT', '/me/folders', 'self'),
   r('POST', '/invites/accept', 'self'),
+  r('GET', '/me/invites', 'self'),
+  r('POST', '/me/invites/:invite/accept', 'self'),
+  r('DELETE', '/me/invites/:invite', 'self'),
 ]
 
 export const catalog = [

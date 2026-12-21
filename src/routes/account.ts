@@ -5,7 +5,7 @@ import { COOKIE, me } from '../lib/auth'
 import { hash, open, seal, token } from '../lib/crypto'
 import { sql, type Sql } from '../lib/db'
 import { ApiError, bad, body, bool, conflict, forbidden, notFound, str } from '../lib/http'
-import { claimInvite } from '../lib/invites'
+import { acceptMine, claimInvite, declineMine, invitesFor, type Joined } from '../lib/invites'
 import { mails, pages, send, siteLink } from '../lib/mail'
 import { noticeKinds, staffKinds } from '../lib/notice-rules'
 import { DISCORD_HOOK, hookOf, noticeSettings, saveHook, toDiscord, toEmail } from '../lib/notices'
@@ -640,6 +640,28 @@ account.put('/me/folders', async (c) => {
   return c.json(rows.map((r: any) => ({ id: r.id, name: r.name, sort: r.sort })))
 })
 
+const joinedView = (j: Joined) => ({ server: { id: j.shortId, name: j.name }, permissions: j.permissions, added: j.added })
+
+account.get('/me/invites', async (c) => c.json(await invitesFor(me(c).id)))
+
+account.post('/me/invites/:invite/accept', async (c) => {
+  const u = browser(c).user
+  const id = c.req.param('invite')
+  if (!/^\d{1,18}$/.test(id)) throw notFound('Invite')
+  const joined = await sql.begin((tx) => acceptMine(tx, id, u))
+  await log({ server: null, user: { id: u.id } }, 'account.invite_accepted', joined.shortId, { server: joined.shortId }, clientIp(c) ?? undefined)
+  return c.json(joinedView(joined))
+})
+
+account.delete('/me/invites/:invite', async (c) => {
+  const u = browser(c).user
+  const id = c.req.param('invite')
+  if (!/^\d{1,18}$/.test(id)) throw notFound('Invite')
+  const gone = await declineMine(sql, id, u.id)
+  await log({ server: null, user: { id: u.id } }, 'account.invite_declined', gone.short_id, { server: gone.short_id }, clientIp(c) ?? undefined)
+  return c.body(null, 204)
+})
+
 account.post('/invites/accept', async (c) => {
   const u = browser(c).user
   limit(`invite:user:${u.id}`, 20, 60 * 60_000)
@@ -647,5 +669,5 @@ account.post('/invites/accept', async (c) => {
   const t = str(b.token, 'token', { max: 256 })
   const joined = await sql.begin((tx) => claimInvite(tx, t, u))
   await log({ server: null, user: { id: u.id } }, 'account.invite_accepted', joined.shortId, { server: joined.shortId }, clientIp(c) ?? undefined)
-  return c.json({ server: { id: joined.shortId, name: joined.name }, permissions: joined.permissions, added: joined.added })
+  return c.json(joinedView(joined))
 })

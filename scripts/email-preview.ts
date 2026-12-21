@@ -11,7 +11,6 @@ const list: Record<string, Mail> = {
   welcome: mails.verify('alex@example.com', 'alex', link('/verify-email?token=preview-token'), true),
   verify: mails.verify('alex@example.com', 'alex', link('/verify-email?token=preview-token')),
   reset: mails.reset('alex@example.com', 'alex', link('/reset?token=preview-token')),
-  'server-access': mails.serverAccess('alex@example.com', 'mara', 'Rust Main', link('/servers/abc123')),
   'server-invite': mails.serverInvite('alex@example.com', 'mara', 'Rust Main', 7, link('/register?invite=preview-token&email=alex%40example.com')),
   'email-change': mails.emailChange('alex@new.example', 'alex', link('/verify-email?token=preview-token')),
   'email-changing': mails.emailChanging('alex@example.com', 'alex@new.example'),

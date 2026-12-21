@@ -75,13 +75,17 @@ describe('invites from an admin', () => {
 })
 
 describe('server invites', () => {
-  test('are not kept when the mail could not be sent', async () => {
+  test('stay when the mail was refused, and the person who sent it hears about it', async () => {
     const w = await world()
     mail.refuse('secret detail')
     const r = await api('POST', '/servers/smp00001/people', { cookie: w.cookie, body: { email: 'friend@example.com', permissions: ['console.read'] } })
-    expect(r.status).toBe(502)
+    expect(r.status).toBe(201)
     expect(JSON.stringify(r.data)).not.toContain('secret detail')
-    expect((await sql`select 1 from server_invites`)).toHaveLength(0)
+    expect((await sql`select 1 from server_invites`)).toHaveLength(1)
+    const [n] = await sql`select title, body from notifications where user_id = ${w.owner.id}`
+    expect(n.title).toBe('An invite email did not go out')
+    expect(n.body).toContain('friend@example.com')
+    expect(n.body).not.toContain('secret detail')
   })
 })
 

@@ -21,6 +21,7 @@ const reads = [
   'GET /me/notification-prefs',
   'GET /me/activity',
   'GET /me/folders',
+  'GET /me/invites',
   'GET /templates',
   'GET /games',
   'GET /locations',

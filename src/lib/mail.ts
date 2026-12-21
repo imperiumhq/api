@@ -194,18 +194,6 @@ export const mails = named({
       }),
       link,
     ),
-  serverAccess: (to: string, actor: string, server: string, link: string) =>
-    compose(
-      to,
-      (b) => ({
-        subject: `You now have access to ${server}`,
-        preheader: `${actor} added you to ${server}.`,
-        heading: 'You have a new server',
-        paragraphs: [`${actor} added you to ${server} on ${b.name}.`],
-        button: { label: 'Open the server', url: link },
-      }),
-      link,
-    ),
   serverInvite: (to: string, actor: string, server: string, days: number, link: string) =>
     compose(
       to,

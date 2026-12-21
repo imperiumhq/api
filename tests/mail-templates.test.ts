@@ -11,7 +11,6 @@ const all = (): Record<string, [Mail, string | null]> => ({
   verify: [mails.verify('a@example.com', evil, url), url],
   welcome: [mails.verify('a@example.com', evil, url, true), url],
   reset: [mails.reset('a@example.com', evil, url), url],
-  serverAccess: [mails.serverAccess('a@example.com', evil, evil, url), url],
   serverInvite: [mails.serverInvite('a@example.com', evil, evil, 7, url), url],
   emailChange: [mails.emailChange('a@example.com', evil, url), url],
   emailChanging: [mails.emailChanging('a@example.com', `x${evil}@example.com`), null],

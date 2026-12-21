@@ -3,10 +3,12 @@ import { allPermissions, type Permission } from '../../../contract/permissions'
 import type { Invite, Member } from '../../../contract/types'
 import { hash, token } from '../../lib/crypto'
 import { sql } from '../../lib/db'
-import { ApiError, bad, body, conflict, forbidden, notFound, str } from '../../lib/http'
-import { mails, pages, send, siteLink } from '../../lib/mail'
+import { bad, body, conflict, forbidden, notFound, str } from '../../lib/http'
+import { later, mails, pages, send, siteLink } from '../../lib/mail'
+import { notify } from '../../lib/notices'
 import { limit } from '../../lib/ratelimit'
 import { access, log, type Access } from '../../lib/servers'
+import { mailReady } from '../../lib/settings'
 import { ip, iso } from './common'
 
 export const people = new Hono()
@@ -57,31 +59,29 @@ people.post('/servers/:id/people', async (c) => {
   const mail = email(b.email)
   limit(`people:invite:${a.user.id}`, 60, 3_600_000)
   const given = perms(b.permissions, a)
-  const [u] = await sql`select id::text, username::text, email::text from users where email = ${mail}::citext`
-  if (u) {
-    if (u.id === a.server.owner_id) throw conflict('That person owns this server.')
-    const added = await sql`insert into server_members (server_id, user_id, permissions) values (${a.server.id}, ${u.id}, ${given}) on conflict (server_id, user_id) do nothing returning id::text`
-    if (!added.length) throw conflict(`${u.username} already has access to this server.`)
-    await sql`insert into notifications (user_id, server_id, kind, title, body, mailed) values (${u.id}, ${a.server.id}, 'invite', ${`You were added to ${a.server.name}`}, ${`${a.user.username} gave you access.`}, true)`
-    const [no] = await sql`select 1 from notification_prefs where user_id = ${u.id} and event = 'invite' and not email`
-    if (!no) await send(mails.serverAccess(u.email, a.user.username, a.server.name, await siteLink(`/servers/${a.server.short_id}`)))
-    await log(a, 'people.add', u.username, { permissions: given }, ip(c))
-    const row = (await memberRows(a.server.id)).find((m) => m.id === added[0].id)!
-    return c.json({ member: member(row) }, 201)
-  }
+  const [here] = await sql`select u.id = ${a.server.owner_id} as owner from users u where u.email = ${mail}::citext and (u.id = ${a.server.owner_id} or exists (select 1 from server_members m where m.server_id = ${a.server.id} and m.user_id = u.id))`
+  if (here) throw conflict(here.owner ? 'That person owns this server.' : 'That person already has access to this server.', 'conflict', 'email')
   const t = token()
-  const [inv] = await sql.begin(async (tx) => {
-    await tx`delete from server_invites where server_id = ${a.server.id} and email = ${mail}::citext and accepted_at is null`
-    return tx`insert into server_invites (token_hash, server_id, email, permissions, invited_by, expires_at) values (${hash(t)}, ${a.server.id}, ${mail}, ${given}, ${a.user.id}, now() + make_interval(days => ${INVITE_DAYS})) returning email::text, permissions, expires_at`
+  const { inv, again } = await sql.begin(async (tx) => {
+    const old = await tx`delete from server_invites where server_id = ${a.server.id} and email = ${mail}::citext and accepted_at is null returning expires_at > now() as open`
+    const [inv] = await tx`insert into server_invites (token_hash, server_id, email, permissions, invited_by, expires_at) values (${hash(t)}, ${a.server.id}, ${mail}, ${given}, ${a.user.id}, now() + make_interval(days => ${INVITE_DAYS})) returning email::text, permissions, expires_at`
+    return { inv, again: old.some((o: { open: boolean }) => o.open) }
   })
-  const sent = await send(mails.serverInvite(mail, a.user.username, a.server.name, INVITE_DAYS, await siteLink(pages.signup(t, mail))))
-  if (!sent.sent) {
-    await sql`delete from server_invites where token_hash = ${hash(t)}`
-    throw new ApiError(502, sent.code, sent.code === 'mail_unconfigured' ? 'This panel can not send email yet, so the invite was not made. Ask an admin to set up mail.' : 'The invite email could not be sent, so the invite was not made. Ask an admin to check the mail settings.')
-  }
+  const mailed = await mailReady()
+  const link = await siteLink(pages.signup(t, mail))
   await log(a, 'people.invite', mail, { permissions: given }, ip(c))
-  return c.json({ invite: { email: inv.email, permissions: inv.permissions, expiresAt: iso(inv.expires_at)! } satisfies Invite }, 201)
+  await later(() => tell(a, mail, link, mailed, again))
+  return c.json({ invite: { email: inv.email, permissions: inv.permissions, expiresAt: iso(inv.expires_at)! } satisfies Invite, mailed }, 201)
 })
+
+async function tell(a: Access, mail: string, link: string, ready: boolean, again: boolean) {
+  const [u] = await sql`select u.id::text, u.email_verified_at is not null as confirmed, exists (select 1 from notification_prefs p where p.user_id = u.id and p.event = 'invite' and not p.email) as quiet from users u where u.email = ${mail}::citext and u.suspended_at is null`
+  if (u?.confirmed && !again) await sql`insert into notifications (user_id, kind, title, body, mailed) values (${u.id}, 'invite', ${`You are invited to ${a.server.name}`}, ${`${a.user.username} wants you to help run it. Accept or decline it on your home page.`}, true)`
+  if (u?.confirmed && u.quiet) return
+  const sent = await send(mails.serverInvite(mail, a.user.username, a.server.name, INVITE_DAYS, link))
+  if (sent.sent || !ready || !a.user.id) return
+  await notify({ user: a.user.id, server: a.server.id, kind: 'invite', title: 'An invite email did not go out', body: `The mail server did not take the invite to ${mail}. Check the address, or ask an admin to look at the mail settings.` })
+}
 
 async function target(a: Access, ref: string) {
   if (!/^\d{1,18}$/.test(ref)) throw notFound('Person')
