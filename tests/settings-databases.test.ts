@@ -236,3 +236,18 @@ describe('changes', () => {
     expect((await api('POST', '/servers/smp00001/databases', { cookie: w.cookie, body: { name: 'a' } })).data).toMatchObject({ host: 'db.example.com', port: 3307 })
   })
 })
+
+test('a linked FiveM database needs the right to see its password, and follows a new one', async () => {
+  const w = await setup()
+  await sql`insert into template_variables (template_id, env, name) values (${w.template}, 'MYSQL_CONNECTION_STRING', 'Database')`
+  const made = (await api('POST', '/servers/smp00001/databases', { cookie: w.cookie, body: { name: 'qbox' } })).data
+  const link = (cookie: string) => api('PUT', '/servers/smp00001/game-state/cfx', { cookie, body: { value: { fivem: { txadmin: false, database: made.name } } } })
+  const stored = async () => (await sql`select value from server_variables`)[0]?.value as string | undefined
+  const helper = await member(w.server.id, ['settings.game'])
+  expect((await link(helper.cookie)).data.applied).toEqual({ txadmin: null, database: null })
+  expect(await stored()).toBeUndefined()
+  expect((await link(w.cookie)).data.applied.database).toBe('MYSQL_CONNECTION_STRING')
+  expect(await stored()).toBe(`mysql://${made.username}:${made.password}@db.fsn1.example.com:3306/${made.name}?charset=utf8mb4`)
+  const fresh = (await api('POST', `/servers/smp00001/databases/${made.id}/rotate`, { cookie: w.cookie })).data
+  expect(await stored()).toContain(fresh.password)
+})

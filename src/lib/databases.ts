@@ -3,6 +3,7 @@ import { open, seal } from './crypto'
 import { sql, type Sql } from './db'
 import { ApiError, bad, conflict, notFound } from './http'
 import { mysql, remoteOk, type Account } from './mysql'
+import { relinkDatabase } from './state-vars'
 
 export type DatabaseState = 'unknown' | 'creating' | 'ready' | 'missing' | 'conflict'
 
@@ -139,6 +140,7 @@ export async function rotateDatabase(r: DatabaseRow): Promise<DatabaseRow> {
     await tx`update server_databases set password_enc = ${await seal(password)} where id = ${r.id}`
     await mysql().password(r.host_id, r.username, password, r.remote)
   })
+  await relinkDatabase(r.server_id, r.name, sql)
   return (await databaseRows({ id: r.id }))[0]!
 }
 

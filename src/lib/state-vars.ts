@@ -59,7 +59,7 @@ async function databaseUrl(db: Sql, serverId: string, name: unknown) {
 
 export type StateSync = { variables: string[]; applied: Record<string, string | null>; synced: boolean }
 
-export async function syncStateVars(db: Sql, serverId: string, key: string, value: unknown): Promise<StateSync> {
+export async function syncStateVars(db: Sql, serverId: string, key: string, value: unknown, opts: { passwords?: boolean } = {}): Promise<StateSync> {
   const out: StateSync = { variables: [], applied: {}, synced: true }
   const map = STATE_VARS[key]
   if (!map) return out
@@ -68,6 +68,7 @@ export async function syncStateVars(db: Sql, serverId: string, key: string, valu
   for (const [field, envs] of Object.entries(map)) {
     if (!Object.hasOwn(given, field)) continue
     out.applied[field] = null
+    if (key === 'cfx' && field === 'database' && !opts.passwords) continue
     const v = envs.map((e) => vars.find((x) => x.env === e)).find(Boolean)
     if (!v) continue
     const t = key === 'cfx' && field === 'database' ? await databaseUrl(db, serverId, given[field]) : text(given[field], v.rules)
@@ -78,4 +79,9 @@ export async function syncStateVars(db: Sql, serverId: string, key: string, valu
   }
   if (out.variables.length) out.synced = (await sendSpec(serverId, db)).synced
   return out
+}
+
+export async function relinkDatabase(serverId: string, name: string, db: Sql) {
+  const [r] = await db`select value from server_game_state where server_id = ${serverId} and key = 'cfx'`
+  if (fieldsOf(r?.value).database === name) await syncStateVars(db, serverId, 'cfx', { database: name }, { passwords: true })
 }

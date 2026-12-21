@@ -11,7 +11,7 @@ import { createOnDaemon, pushSpec, sendSpec } from '../../lib/spec'
 import { syncStateVars } from '../../lib/state-vars'
 import { backupFor, mustBeOff, namesIn, putAway, startInstall, stillOff } from '../../lib/swap'
 import { claim } from '../../lib/work'
-import { daemon, ip, iso } from './common'
+import { daemon, has, ip, iso } from './common'
 
 export const game = new Hono()
 
@@ -38,11 +38,12 @@ game.put('/servers/:id/game-state/:key', async (c) => {
   const value = b.value
   if (value === null || typeof value !== 'object') throw bad('The value must be an object or a list.', 'value')
   if (new TextEncoder().encode(JSON.stringify(value)).length > STATE_MAX) throw bad('That is too much to save. Keep it under 32 KiB.', 'value')
+  const passwords = has(c, a, 'databases.view-password')
   const { r, set } = await sql.begin(async (tx) => {
     const [r] = await tx`
       insert into server_game_state (server_id, key, value) values (${a.server.id}, ${key}, ${value as Record<string, unknown>})
       on conflict (server_id, key) do update set value = excluded.value, updated_at = now() returning value, updated_at`
-    return { r, set: await syncStateVars(tx as unknown as Sql, a.server.id, key, value) }
+    return { r, set: await syncStateVars(tx as unknown as Sql, a.server.id, key, value, { passwords }) }
   })
   await log(a, 'game.state', key, set.variables.length ? { variables: set.variables } : {}, ip(c))
   return c.json({ key, value: r.value, updatedAt: iso(r.updated_at), ...set })
