@@ -268,7 +268,7 @@ test('PTDL_v1 eggs with one image and signal stops import too', async () => {
   expect(r.data.variables[0]).toMatchObject({ env: 'MAX_SLOTS', defaultValue: '8', userViewable: true, userEditable: false })
   expect((await api('POST', '/admin/templates/import', { cookie: a.cookie, body: { name: 'x' } })).status).toBe(422)
   expect((await api('POST', '/admin/templates/import', { cookie: a.cookie, body: { meta: { version: 'PTDL_v2' }, name: 'x', startup: 'x' } })).data.error.message).toContain('no Docker images')
-  expect((await api('POST', '/admin/templates/import', { cookie: a.cookie, body: { ...paperEgg, variables: [{ name: 'bad', env_variable: 'lower' }] } })).status).toBe(422)
+  expect((await api('POST', '/admin/templates/import', { cookie: a.cookie, body: { ...paperEgg, variables: [{ name: 'bad', env_variable: 'not-ok' }] } })).status).toBe(422)
 })
 
 test('eggs can be parsed by a node instead', async () => {
