@@ -64,6 +64,7 @@ export const account = [
   r('DELETE', '/me/notifications/:notification', 'self'),
   r('GET', '/me/notification-prefs', 'self'),
   r('PUT', '/me/notification-prefs', 'self'),
+  r('POST', '/me/notification-prefs/test', 'self'),
   r('GET', '/me/activity', 'self'),
   r('GET', '/me/folders', 'self'),
   r('PUT', '/me/folders', 'self'),

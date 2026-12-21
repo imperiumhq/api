@@ -252,6 +252,18 @@ export const mails = {
       paragraphs: [`An admin of ${b.name} changed the email address of the account ${username}. This address can not be used to sign in any more.`],
       notice: 'If you did not expect this, contact the people who run the panel.',
     })),
+  notices: (to: string, items: { title: string; body: string; link: string }[], settings: string) =>
+    compose(to, (b) => {
+      const one = items.length === 1 ? items[0]! : null
+      return {
+        subject: one ? one.title : `${items.length} things happened on ${b.name}`,
+        preheader: one ? one.body || one.title : items.map((i) => i.title).join(', '),
+        heading: one ? one.title : `${items.length} things happened`,
+        paragraphs: one ? (one.body ? [one.body] : []) : items.map((i) => (i.body ? `${i.title}. ${i.body}` : i.title)),
+        button: one ? { label: 'Open it in the panel', url: one.link } : { label: 'Open your notifications', url: `${b.url}/#/notifications` },
+        notice: `Choose what you get by email here: ${settings}`,
+      }
+    }),
   test: (to: string) =>
     compose(to, (b) => ({
       subject: `${b.name} test mail`,

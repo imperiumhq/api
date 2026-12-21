@@ -102,22 +102,23 @@ describe('notifications', () => {
     expect((await api('DELETE', `/me/notifications/${n.id}`, { cookie })).status).toBe(404)
   })
 
-  test('webhook, quiet hours and weekly summary', async () => {
+  test('Discord webhook and quiet hours', async () => {
     const { cookie } = await person()
     const d = await api('GET', '/me/notification-prefs', { cookie })
-    expect(d.data).toMatchObject({ webhookUrl: null, quietHours: null, weeklySummary: false })
+    expect(d.data).toMatchObject({ discord: { set: false, error: null }, email: { ready: false, reason: 'off' }, quietHours: null })
     const hook = 'https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz_ABCDEF-123'
-    const r = await api('PUT', '/me/notification-prefs', { cookie, body: { webhookUrl: hook, quietHours: { from: '22:00', to: '07:30', tz: 'Europe/Berlin' }, weeklySummary: true } })
+    const r = await api('PUT', '/me/notification-prefs', { cookie, body: { webhookUrl: hook, quietHours: { from: '22:00', to: '07:30', tz: 'Europe/Berlin' } } })
     expect(r.status).toBe(200)
-    expect(r.data).toMatchObject({ webhookUrl: hook, quietHours: { from: '22:00', to: '07:30', tz: 'Europe/Berlin' }, weeklySummary: true })
+    expect(r.data).toMatchObject({ discord: { set: true, error: null }, quietHours: { from: '22:00', to: '07:30', tz: 'Europe/Berlin' } })
+    expect(JSON.stringify(r.data)).not.toContain('abcdefghijklmnopqrstuvwxyz')
+    expect((await sql`select notify_webhook_url from users where notify_webhook_enc is not null`)[0].notify_webhook_url).toBeNull()
     expect(r.data.prefs).toHaveLength(6)
     expect((await api('PUT', '/me/notification-prefs', { cookie, body: { webhookUrl: 'https://evil.example.com/api/webhooks/1/x' } })).data.error.field).toBe('webhookUrl')
     expect((await api('PUT', '/me/notification-prefs', { cookie, body: { webhookUrl: 'http://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz' } })).status).toBe(422)
     expect((await api('PUT', '/me/notification-prefs', { cookie, body: { quietHours: { from: '25:00', to: '07:00', tz: 'UTC' } } })).data.error.field).toBe('quietHours.from')
     expect((await api('PUT', '/me/notification-prefs', { cookie, body: { quietHours: { from: '22:00', to: '07:00', tz: 'Nowhere/Land' } } })).data.error.field).toBe('quietHours.tz')
-    expect((await api('PUT', '/me/notification-prefs', { cookie, body: { weeklySummary: 'yes' } })).status).toBe(422)
     const cleared = await api('PUT', '/me/notification-prefs', { cookie, body: { webhookUrl: null, quietHours: null } })
-    expect(cleared.data).toMatchObject({ webhookUrl: null, quietHours: null, weeklySummary: true })
+    expect(cleared.data).toMatchObject({ discord: { set: false }, quietHours: null })
   })
 })
 

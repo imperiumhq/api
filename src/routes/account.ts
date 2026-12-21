@@ -1,12 +1,14 @@
 import { Hono, type Context } from 'hono'
 import { deleteCookie } from 'hono/cookie'
-import type { AccountActivity, Me, MyLimits, Page } from '../../contract/types'
+import type { AccountActivity, Me, MyLimits, Page, QuietHours } from '../../contract/types'
 import { COOKIE, me } from '../lib/auth'
 import { hash, open, seal, token } from '../lib/crypto'
-import { sql } from '../lib/db'
+import { sql, type Sql } from '../lib/db'
 import { ApiError, bad, body, bool, conflict, forbidden, notFound, str } from '../lib/http'
 import { claimInvite } from '../lib/invites'
 import { mails, pages, send, siteLink } from '../lib/mail'
+import { noticeKinds, staffKinds } from '../lib/notice-rules'
+import { DISCORD_HOOK, hookOf, noticeSettings, saveHook, toDiscord, toEmail } from '../lib/notices'
 import { registrationOptions, verifyRegistration } from '../lib/passkeys'
 import { clientIp, limit } from '../lib/ratelimit'
 import { myAdminRole } from '../lib/roles'
@@ -503,8 +505,9 @@ account.get('/me/notifications', async (c) => {
     select n.id::text, n.kind, n.title, n.body, n.read_at, n.created_at, s.short_id
     from notifications n left join servers s on s.id = n.server_id
     where n.user_id = ${u.id} and (${cursor}::bigint is null or n.id < ${cursor}::bigint)
+      and not exists (select 1 from notification_prefs p where p.user_id = n.user_id and p.event = n.kind and not p.push)
     order by n.id desc limit ${limit + 1}`
-  const [{ unread }] = await sql`select count(*)::int as unread from notifications where user_id = ${u.id} and read_at is null`
+  const [{ unread }] = await sql`select count(*)::int as unread from notifications n where user_id = ${u.id} and read_at is null and not exists (select 1 from notification_prefs p where p.user_id = n.user_id and p.event = n.kind and not p.push)`
   const items = rows.map((r: any) => ({ id: r.id, kind: r.kind, title: r.title, body: r.body, server: r.short_id ?? null, read: r.read_at !== null, createdAt: iso(r.created_at) }))
   return c.json({ ...page(items, limit, (r: any) => r.id), unread })
 })
@@ -530,12 +533,7 @@ account.delete('/me/notifications/:notification', async (c) => {
   return c.body(null, 204)
 })
 
-export const notificationEvents = ['backup', 'crash', 'invite', 'update', 'login', 'node'] as const
-
-const WEBHOOK = /^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/webhooks\/\d{5,25}\/[A-Za-z0-9_-]{20,128}$/
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/
-
-type QuietHours = { from: string; to: string; tz: string }
 
 function quietHours(v: unknown): QuietHours | null {
   if (v === null) return null
@@ -549,28 +547,13 @@ function quietHours(v: unknown): QuietHours | null {
   return { from, to, tz: timeZone(o.tz, 'quietHours.tz') }
 }
 
-async function prefsView(userId: string) {
-  const rows = await sql`select event, email, push, discord from notification_prefs where user_id = ${userId}`
-  const saved = new Map(rows.map((r: any) => [r.event, r]))
-  const [u] = await sql`select notify_webhook_url, quiet_hours, weekly_summary from users where id = ${userId}`
-  return {
-    prefs: notificationEvents.map((event) => {
-      const r: any = saved.get(event)
-      return { event, email: r?.email ?? true, push: r?.push ?? true, discord: r?.discord ?? false }
-    }),
-    webhookUrl: u?.notify_webhook_url ?? null,
-    quietHours: (u?.quiet_hours as QuietHours | null) ?? null,
-    weeklySummary: !!u?.weekly_summary,
-  }
-}
-
-account.get('/me/notification-prefs', async (c) => c.json(await prefsView(me(c).id)))
+account.get('/me/notification-prefs', async (c) => c.json(await noticeSettings(me(c).id)))
 
 account.put('/me/notification-prefs', async (c) => {
-  const u = me(c)
+  const { user: u } = browser(c)
   const b = await body(c)
   if (b.prefs !== undefined && !Array.isArray(b.prefs)) throw bad('prefs must be a list.', 'prefs')
-  const known = new Set<string>(notificationEvents)
+  const known = new Set<string>([...noticeKinds, ...staffKinds])
   const prefs = ((b.prefs ?? []) as unknown[]).map((p) => {
     const v = (p && typeof p === 'object' ? p : {}) as Record<string, unknown>
     if (typeof v.event !== 'string' || !known.has(v.event)) throw bad(`${String(v.event)} is not a notification type.`, 'prefs')
@@ -579,19 +562,36 @@ account.put('/me/notification-prefs', async (c) => {
   let webhook: string | null | undefined
   if (b.webhookUrl !== undefined) {
     webhook = b.webhookUrl === null || b.webhookUrl === '' ? null : str(b.webhookUrl, 'webhookUrl', { max: 300 })
-    if (webhook !== null && !WEBHOOK.test(webhook)) throw bad('Paste a Discord webhook link. It starts with https://discord.com/api/webhooks/.', 'webhookUrl')
+    if (webhook !== null && !DISCORD_HOOK.test(webhook)) throw bad('Paste a Discord webhook link. It starts with https://discord.com/api/webhooks/.', 'webhookUrl')
   }
   const quiet = b.quietHours === undefined ? undefined : quietHours(b.quietHours)
-  const weekly = b.weeklySummary === undefined ? undefined : bool(b.weeklySummary, 'weeklySummary')
   await sql.begin(async (tx) => {
     for (const p of prefs)
       await tx`insert into notification_prefs (user_id, event, email, push, discord) values (${u.id}, ${p.event}, ${p.email}, ${p.push}, ${p.discord})
         on conflict (user_id, event) do update set email = excluded.email, push = excluded.push, discord = excluded.discord`
-    if (webhook !== undefined) await tx`update users set notify_webhook_url = ${webhook} where id = ${u.id}`
+    if (webhook !== undefined) await saveHook(u.id, webhook, tx as unknown as Sql)
     if (quiet !== undefined) await tx`update users set quiet_hours = ${quiet} where id = ${u.id}`
-    if (weekly !== undefined) await tx`update users set weekly_summary = ${weekly} where id = ${u.id}`
   })
-  return c.json(await prefsView(u.id))
+  if (webhook !== undefined) await audit(c, u.id, webhook ? 'account.discord_added' : 'account.discord_removed')
+  return c.json(await noticeSettings(u.id))
+})
+
+account.post('/me/notification-prefs/test', async (c) => {
+  const { user: u } = browser(c)
+  const channel = str((await body(c)).channel, 'channel', { max: 16 })
+  if (channel !== 'email' && channel !== 'discord') throw bad('channel must be email or discord.', 'channel')
+  limit(`notice-test:${u.id}`, 5, 10 * 60_000)
+  const s = await noticeSettings(u.id)
+  if (channel === 'email' && !s.email.ready) throw conflict(s.email.reason === 'off' ? 'This panel can not send email yet. An admin has to set that up.' : 'Confirm your email address first.')
+  if (channel === 'discord' && !s.discord.set) throw conflict('Save a Discord webhook link first.')
+  const items = [{ title: 'This is a test', body: 'Notifications reach you here.', link: await siteLink('/account/notifications') }]
+  const [row] = await sql`select email::text, notify_webhook_url, notify_webhook_enc from users where id = ${u.id}`
+  const url = channel === 'discord' ? await hookOf(row as never) : null
+  const r = channel === 'email' ? await toEmail(row!.email, items) : url ? await toDiscord(url, items) : null
+  if (!r) throw conflict('Save the Discord webhook link again.')
+  if (channel === 'discord') await sql`update users set notify_webhook_error = ${r.ok ? null : r.gone ? r.error : null} where id = ${u.id}`
+  if (!r.ok) throw new ApiError(502, 'not_delivered', channel === 'email' ? 'The email could not be sent. Ask an admin to check the mail settings.' : r.error)
+  return c.json({ sent: true })
 })
 
 account.get('/me/activity', async (c) => {

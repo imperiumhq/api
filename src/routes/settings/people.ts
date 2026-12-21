@@ -62,8 +62,9 @@ people.post('/servers/:id/people', async (c) => {
     if (u.id === a.server.owner_id) throw conflict('That person owns this server.')
     const added = await sql`insert into server_members (server_id, user_id, permissions) values (${a.server.id}, ${u.id}, ${given}) on conflict (server_id, user_id) do nothing returning id::text`
     if (!added.length) throw conflict(`${u.username} already has access to this server.`)
-    await sql`insert into notifications (user_id, server_id, kind, title, body) values (${u.id}, ${a.server.id}, 'invite', ${`You were added to ${a.server.name}`}, ${`${a.user.username} gave you access.`})`
-    await send(mails.serverAccess(u.email, a.user.username, a.server.name, await siteLink(`/servers/${a.server.short_id}`)))
+    await sql`insert into notifications (user_id, server_id, kind, title, body, mailed) values (${u.id}, ${a.server.id}, 'invite', ${`You were added to ${a.server.name}`}, ${`${a.user.username} gave you access.`}, true)`
+    const [no] = await sql`select 1 from notification_prefs where user_id = ${u.id} and event = 'invite' and not email`
+    if (!no) await send(mails.serverAccess(u.email, a.user.username, a.server.name, await siteLink(`/servers/${a.server.short_id}`)))
     await log(a, 'people.add', u.username, { permissions: given }, ip(c))
     const row = (await memberRows(a.server.id)).find((m) => m.id === added[0].id)!
     return c.json({ member: member(row) }, 201)
