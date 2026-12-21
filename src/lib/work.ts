@@ -183,7 +183,7 @@ export async function settleWork(db: Sql, serverId: string, waits: Waits, ok: bo
 
 export async function ensureFree(serverId: string, opts: { writes?: boolean; except?: string | null } = {}, db: Sql = sql) {
   const [r] = await db`
-    select s.status, w.kind, w.waits from servers s left join server_work w on w.server_id = s.id and w.finished_at is null and (w.waits is not null or w.lease_until > now()) and w.id is distinct from ${opts.except ?? null}::uuid
+    select s.status, w.kind, w.waits from servers s left join server_work w on w.server_id = s.id and w.finished_at is null and (w.waits = s.status or (w.waits is null and w.lease_until > now())) and w.id is distinct from ${opts.except ?? null}::uuid
     where s.id = ${serverId}`
   if (r?.kind && !(opts.writes && r.waits === 'installing')) throw conflict(heldText(r.kind))
   if (r?.status === 'restoring' || r?.status === 'transferring') throw conflict(busyText(r.status))
@@ -207,7 +207,8 @@ const view = (r: Row): ServerTask => ({
 })
 
 export async function currentWork(serverId: string): Promise<ServerTask | null> {
-  const [r] = await sql`select ${columns} from server_work where server_id = ${serverId} and finished_at is null and (waits is not null or lease_until > now())`
+  const [r] = await sql`select ${columns} from server_work where server_id = ${serverId} and finished_at is null
+    and (waits = (select status from servers where id = ${serverId}) or (waits is null and lease_until > now()))`
   return r ? view(r as Row) : null
 }
 

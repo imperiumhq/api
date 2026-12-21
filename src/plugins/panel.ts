@@ -379,6 +379,8 @@ export async function panelCall(row: PluginRow, method: PanelMethod, params: P, 
       const { file: _f, ...r } = await request(routes[method]!(p), auth)
       return r
     }
+    case 'servers.reinstall':
+      return { status: (await request(routes[method]!(p), auth)).status }
     case 'servers.backups.create':
       return request(routes[method]!(p), auth, { hold: opts.holdMs ?? 5000 })
     case 'servers.backups.wait':
