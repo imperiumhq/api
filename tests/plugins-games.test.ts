@@ -7,6 +7,9 @@ import { manifest, outbound, pkg, raw, upload } from './plugin-kit'
 import { clearImageCache } from '../src/plugins/images'
 import { resetLimits } from '../src/lib/ratelimit'
 import { validateManifest } from '../src/plugins/sdk/manifest'
+import { createSocket } from 'node:dgram'
+import { packet } from '../src/lib/rcon/source'
+import { beRead, bePacket } from '../src/lib/rcon/battleye'
 
 const SERVER = `
 const attempt = async (fn) => {
@@ -163,7 +166,7 @@ describe('downloads that follow redirects', () => {
 
 describe('plugin images from outside hosts', () => {
   const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 1, 2, 3])
-  const img = (body: Uint8Array | string, type: string) => () => new Response(body, { headers: { 'content-type': type } })
+  const img = (body: Uint8Array | string, type: string) => () => new Response(body as BodyInit, { headers: { 'content-type': type } })
 
   async function imgSetup() {
     clearImageCache()
@@ -222,5 +225,179 @@ describe('plugin images from outside hosts', () => {
     expect(v(['not a host']).ok).toBe(false)
     expect(v([]).ok).toBe(false)
     expect(v(Array.from({ length: 17 }, (_, i) => `h${i}.example.net`)).ok).toBe(false)
+  })
+})
+
+describe('game query and rcon', () => {
+  const RCON = (protocol: string) => ({ games: ['rust'], rcon: { protocol, portVar: ['RCON_PORT'], passwordVar: ['RCON_PASS', 'RCON_PASSWORD'] } })
+
+  async function rconSetup(protocol: string, port: number, extra: string[] = []) {
+    const s = await setup([...BASE, 'game.rcon', ...extra], RCON(protocol), SERVER, [['RCON_PORT', String(port), false], ['RCON_PASS', 'hunter2', false]])
+    await sql`insert into allocations (node_id, ip, port, server_id) values (${s.w.node}, '127.0.0.1', ${port}, ${s.rust.id})`
+    return s
+  }
+
+  const rconCall = async (cookie: string, server: string, command = 'status') => (await call(cookie, 'game.rcon', { server, command })).data
+
+  test('query asks the node on one of the server ports, with an optional protocol', async () => {
+    const { a, rust } = await setup(BASE)
+    reply('POST /api/servers/.*/query', (c: { body: { protocol: string; port: number } }) => ({ online: true, players: 2, max: 50, list: [], asked: c.body }))
+    expect((await call(a.cookie, 'game.query', { server: rust.short_id })).data).toMatchObject({ ok: true, value: { protocol: 'source', port: 28015, online: true, players: 2 } })
+    expect((await call(a.cookie, 'game.query', { server: rust.short_id, protocol: 'tcp', port: 28015 })).data.value.asked).toEqual({ protocol: 'tcp', port: 28015 })
+    expect((await call(a.cookie, 'game.query', { server: rust.short_id, port: 22 })).data).toMatchObject({ ok: false, status: 403 })
+    expect((await call(a.cookie, 'game.query', { server: rust.short_id, protocol: 'http' })).data).toMatchObject({ ok: false, code: 'invalid' })
+  })
+
+  test('source rcon signs in with the server password the plugin never sees', async () => {
+    const got: string[] = []
+    const srv = Bun.listen<{ buf: Buffer }>({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: {
+        open(s) {
+          s.data = { buf: Buffer.alloc(0) }
+        },
+        data(s, chunk) {
+          s.data.buf = Buffer.concat([s.data.buf, Buffer.from(chunk)])
+          while (s.data.buf.length >= 4) {
+            const size = s.data.buf.readInt32LE(0)
+            if (s.data.buf.length < 4 + size) return
+            const id = s.data.buf.readInt32LE(4)
+            const type = s.data.buf.readInt32LE(8)
+            const body = s.data.buf.subarray(12, 4 + size - 2).toString()
+            s.data.buf = s.data.buf.subarray(4 + size)
+            if (type === 3) {
+              s.write(packet(id, 0, ''))
+              s.write(packet(body === 'hunter2' ? id : -1, 2, ''))
+            } else if (type === 2) {
+              got.push(body)
+              s.write(packet(id, 0, 'hostname: Rust main\n'))
+              s.write(packet(id, 0, 'players : 0'))
+            } else s.write(packet(id, 0, ''))
+          }
+        },
+      },
+    })
+    try {
+      const { a, w, rust } = await rconSetup('source', srv.port)
+      const r = await rconCall(a.cookie, rust.short_id)
+      expect(r).toEqual({ ok: true, value: { output: 'hostname: Rust main\nplayers : 0', truncated: false, protocol: 'source' } })
+      expect(JSON.stringify(r)).not.toContain('hunter2')
+      expect(got).toEqual(['status'])
+      const [act] = await sql`select event, subject, properties, actor_id::text from activity where event = 'server.rcon'`
+      expect(act).toMatchObject({ subject: 'status', properties: { protocol: 'source', plugin: 'acme.notes' }, actor_id: a.id })
+      expect(JSON.stringify(act)).not.toContain('hunter2')
+      await sql`update server_variables set value = 'nope' where variable_id in (select id from template_variables where env = 'RCON_PASS')`
+      await sql`insert into server_variables (server_id, variable_id, value) select ${rust.id}, id, 'wrong' from template_variables where env = 'RCON_PASS' on conflict do nothing`
+      expect(await rconCall(a.cookie, rust.short_id)).toMatchObject({ ok: false, code: 'rcon_auth' })
+      expect(await rconCall(a.cookie, rust.short_id, 'say a\nquit')).toMatchObject({ ok: false, code: 'invalid' })
+      const sub = await user({ username: 'mod' })
+      await sql`insert into server_members (server_id, user_id, permissions) values (${rust.id}, ${sub.id}, ${['console.read']})`
+      expect(await rconCall(await signIn(sub.id), rust.short_id)).toMatchObject({ ok: false, status: 403 })
+      expect(await rconCall(w.cookie, w.server.short_id)).toMatchObject({ ok: false, code: 'plugin_scope' })
+    } finally {
+      srv.stop(true)
+    }
+  })
+
+  test('rcon only connects to the server own ports and needs the grant', async () => {
+    const { a, rust } = await setup([...BASE, 'game.rcon'], RCON('source'), SERVER, [['RCON_PORT', '6379', false], ['RCON_PASS', 'hunter2', false]])
+    expect(await rconCall(a.cookie, rust.short_id)).toMatchObject({ ok: false, code: 'rcon_port' })
+    await sql`delete from plugins`
+    await install(a.cookie, BASE, { games: ['rust'] })
+    expect(await rconCall(a.cookie, rust.short_id)).toMatchObject({ ok: false, code: 'plugin_permission' })
+  })
+
+  test('background jobs can use rcon as the plugin', async () => {
+    const srv = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req, s) {
+        return new URL(req.url).pathname === '/hunter2' && s.upgrade(req) ? undefined : new Response('no', { status: 401 })
+      },
+      websocket: {
+        message(ws, msg) {
+          const m = JSON.parse(String(msg))
+          ws.send(JSON.stringify({ Identifier: -1, Message: 'chat noise', Type: 'Chat' }))
+          ws.send(JSON.stringify({ Identifier: m.Identifier, Message: `ran ${m.Message}`, Type: 'Generic' }))
+        },
+      },
+    })
+    try {
+      const { rust } = await rconSetup('webrcon', srv.port!)
+      const [r] = await job([{ method: 'game.rcon', params: { server: rust.short_id, command: 'serverinfo' } }])
+      expect(r).toMatchObject({ ok: true, value: { output: 'ran serverinfo', protocol: 'webrcon' } })
+      const [act] = await sql`select actor_kind, properties from activity where event = 'server.rcon'`
+      expect(act).toMatchObject({ actor_kind: 'plugin', properties: { plugin: 'acme.notes' } })
+      await sql`update template_variables set default_value = 'bad' where env = 'RCON_PASS'`
+      const [no] = await job([{ method: 'game.rcon', params: { server: rust.short_id, command: 'serverinfo' } }])
+      expect(no).toMatchObject({ ok: false, code: 'rcon_auth' })
+    } finally {
+      srv.stop(true)
+    }
+  })
+
+  test('telnet signs in at the password prompt and collects the reply', async () => {
+    const srv = Bun.listen<{ authed: boolean }>({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: {
+        open(s) {
+          s.data = { authed: false }
+          s.write('*** Connected with 7DTD server.\r\nPlease enter password:\r\n')
+        },
+        data(s, chunk) {
+          const line = Buffer.from(chunk).toString().trim()
+          if (!s.data.authed) {
+            if (line === 'hunter2') {
+              s.data.authed = true
+              s.write('Logon successful.\r\n')
+            } else s.write('Password incorrect, please enter password:\r\n')
+            return
+          }
+          if (line === 'exit') return void s.end()
+          s.write(`Total of 0 in the game\r\n`)
+        },
+      },
+    })
+    try {
+      const { a, rust } = await rconSetup('telnet', srv.port)
+      expect(await rconCall(a.cookie, rust.short_id, 'lp')).toMatchObject({ ok: true, value: { output: 'Total of 0 in the game\r\n', protocol: 'telnet' } })
+    } finally {
+      srv.stop(true)
+    }
+  })
+
+  test('battleye logs in over udp and joins multipart replies', async () => {
+    const udp = createSocket('udp4')
+    udp.on('message', (msg, from) => {
+      const p = beRead(msg)
+      if (!p) return
+      const send = (b: Buffer) => udp.send(b, from.port, from.address)
+      if (p.type === 0x00) return send(bePacket(0x00, Buffer.from([p.payload.toString() === 'hunter2' ? 1 : 0])))
+      if (p.type === 0x01) {
+        const seq = p.payload[0]!
+        send(bePacket(0x02, Buffer.concat([Buffer.from([7]), Buffer.from('RCon admin #0 logged in')])))
+        send(bePacket(0x01, Buffer.concat([Buffer.from([seq, 0, 2, 1]), Buffer.from(' 1 player')])))
+        send(bePacket(0x01, Buffer.concat([Buffer.from([seq, 0, 2, 0]), Buffer.from('Players on server:')])))
+      }
+    })
+    await new Promise<void>((r) => udp.bind(0, '127.0.0.1', () => r()))
+    try {
+      const { a, rust } = await rconSetup('battleye', udp.address().port)
+      expect(await rconCall(a.cookie, rust.short_id, 'players')).toMatchObject({ ok: true, value: { output: 'Players on server: 1 player', protocol: 'battleye' } })
+    } finally {
+      udp.close()
+    }
+  })
+
+  test('rcon profiles are validated and need the permission', () => {
+    const v = (o: Record<string, unknown>) => validateManifest(manifest(o))
+    expect(v({ permissions: ['game.rcon'], rcon: { protocol: 'webrcon', portVar: ['RCON_PORT'], passwordVar: ['RCON_PASS'] } })).toMatchObject({ ok: true, manifest: { rcon: [{ protocol: 'webrcon', portVar: ['RCON_PORT'], passwordVar: ['RCON_PASS'] }] } })
+    expect(v({ permissions: ['game.rcon'] }).ok).toBe(false)
+    expect(v({ rcon: { protocol: 'source', passwordVar: ['P'] } }).ok).toBe(false)
+    expect(v({ permissions: ['game.rcon'], rcon: { protocol: 'ssh', passwordVar: ['P'] } }).ok).toBe(false)
+    expect(v({ permissions: ['game.rcon'], rcon: { protocol: 'source', passwordVar: [] } }).ok).toBe(false)
+    expect(v({ permissions: ['game.rcon'], rcon: [{ protocol: 'source', passwordVar: ['P'], games: ['gmod'] }, { protocol: 'webrcon', passwordVar: ['RCON_PASSWORD'], games: ['rust'] }] }).ok).toBe(true)
   })
 })
