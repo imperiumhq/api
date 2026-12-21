@@ -26,7 +26,7 @@ test('allocation alias and note can be changed', async () => {
   const w = await world()
   const a = await boss()
   const r = await api('PATCH', `/admin/nodes/${w.node}/allocations/${w.allocation}`, { cookie: a.cookie, body: { alias: 'play.example.com', note: 'main' } })
-  expect(r.data).toEqual({ id: w.allocation, ip: '10.0.0.1', alias: 'play.example.com', port: 25565, note: 'main' })
+  expect(r.data).toEqual({ id: w.allocation, ip: '10.0.0.1', alias: 'play.example.com', port: 25565, note: 'main', dedicated: false })
   const cleared = await api('PATCH', `/admin/nodes/${w.node}/allocations/${w.allocation}`, { cookie: a.cookie, body: { alias: null } })
   expect(cleared.data).toMatchObject({ alias: null, note: 'main' })
   expect((await api('PATCH', `/admin/nodes/${w.node}/allocations/${w.allocation}`, { cookie: a.cookie, body: { alias: 'bad host!' } })).status).toBe(422)

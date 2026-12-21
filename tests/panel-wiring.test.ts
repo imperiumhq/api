@@ -35,7 +35,7 @@ describe('panel links', () => {
     expect(outbox[0].link).toMatch(/^http:\/\/localhost:5191\/#\/reset\?token=/)
     const w = await world()
     await api('POST', '/servers/smp00001/people', { cookie: w.cookie, body: { email: 'new@example.com', permissions: ['console.read'] } })
-    expect(outbox.at(-1)!.link).toMatch(/^http:\/\/localhost:5191\/#\/register\?invite=/)
+    expect(outbox.at(-1)!.link).toMatch(/^http:\/\/localhost:5191\/#\/signup\?invite=/)
   })
 })
 
@@ -68,7 +68,7 @@ describe('resend verification', () => {
     const cookie = await signIn(u.id)
     expect((await api('POST', '/auth/resend-verification', { cookie })).status).toBe(204)
     expect(outbox).toHaveLength(1)
-    expect(outbox[0].link).toMatch(/#\/verify-email\?token=/)
+    expect(outbox[0].link).toMatch(/#\/verify\?token=/)
     const t = outbox[0].link!.split('token=')[1]!
     expect((await api('POST', '/auth/resend-verification', { cookie })).status).toBe(204)
     expect((await sql`select count(*)::int as n from email_tokens where user_id = ${u.id}`)[0].n).toBe(1)
