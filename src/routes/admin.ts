@@ -5,6 +5,7 @@ import { me } from '../lib/auth'
 import { forbidden } from '../lib/http'
 import { adminGrant } from '../lib/roles'
 import { branding } from './admin/branding'
+import { customize } from './admin/customize'
 import { license } from './admin/license'
 import { nodes } from './admin/nodes'
 import { panel } from './admin/panel'
@@ -36,4 +37,4 @@ admin.use('/admin/*', async (c, next) => {
   await next()
 })
 
-for (const r of [panel, license, branding, roles, users, servers, nodes, templates, resources, plugins]) admin.route('/', r)
+for (const r of [panel, license, branding, customize, roles, users, servers, nodes, templates, resources, plugins]) admin.route('/', r)

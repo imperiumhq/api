@@ -11,6 +11,7 @@ import { clientIp, limit } from '../../lib/ratelimit'
 import { livePower, liveUsage } from '../../lib/server-view'
 import { setting, updateSettings } from '../../lib/settings'
 import { audit } from './common'
+import { effectiveCustomize } from './customize'
 
 export const branding = new Hono()
 
@@ -80,6 +81,7 @@ branding.get('/branding', async (c) => {
     accent: s.branding.accent || null,
     hideAttribution: !!s.branding.hideAttribution && (await hasFeature('white-label')),
     login: await login(),
+    customize: await effectiveCustomize(),
   }
   return c.json(out)
 })
