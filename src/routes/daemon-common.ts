@@ -1,0 +1,50 @@
+import type { Context } from 'hono'
+import { sql } from '../lib/db'
+import { bad } from '../lib/http'
+
+export type LinkedNode = { id: string; uuid: string; name: string }
+export type LinkEnv = { Variables: { node: LinkedNode } }
+export type LinkContext = Context<LinkEnv>
+
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v)
+
+export const pick = (o: Record<string, any>, ...keys: string[]) => {
+  for (const k of keys) if (o[k] !== undefined) return o[k]
+  return undefined
+}
+
+export const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+export const whole = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null)
+
+const INT4 = 2_147_483_647
+export const count = (v: unknown, max = INT4) => {
+  const n = whole(v)
+  return n === null || n < 0 || n > max ? null : n
+}
+
+export const serverOf = (o: Record<string, any>) => String(pick(o, 'server', 'serverUuid', 'server_uuid') ?? '').toLowerCase()
+
+export function batch(b: Record<string, unknown>, key: string, max: number) {
+  const v = Array.isArray(b) ? b : b[key]
+  if (!Array.isArray(v)) throw bad(`${key} must be a list.`, key)
+  if (v.length > max) throw bad(`Send at most ${max} ${key} at a time.`, key)
+  return v.filter(isObj)
+}
+
+const AHEAD_MS = 5 * 60_000
+
+export function when(v: unknown) {
+  const t = typeof v === 'number' ? new Date(v < 1e12 ? v * 1000 : v) : typeof v === 'string' ? new Date(v) : new Date()
+  return Number.isNaN(t.getTime()) || t.getTime() > Date.now() + AHEAD_MS ? new Date() : t
+}
+
+export type Known = { id: string; owner_id: string; name: string; short_id: string; game: string; status: string | null }
+
+export async function serversOn(nodeId: string, uuids: string[]) {
+  const valid = [...new Set(uuids.filter((u) => UUID.test(u)).map((u) => u.toLowerCase()))]
+  if (!valid.length) return new Map<string, Known>()
+  const rows = await sql`select id::text, uuid::text, owner_id::text, name, short_id, game, status from servers where node_id = ${nodeId} and uuid = any(${valid}::uuid[])`
+  return new Map<string, Known>(rows.map((r: any) => [r.uuid, r]))
+}

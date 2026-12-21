@@ -38,3 +38,14 @@ export function clientIp(c: Context): string | null {
   if (ip.startsWith('::ffff:') && isIP(ip.slice(7)) === 4) ip = ip.slice(7)
   return isIP(ip) ? ip : null
 }
+
+export function strikes(key: string, windowMs: number) {
+  const since = Date.now() - windowMs
+  return (hits.get(key) ?? []).filter((t) => t > since).length
+}
+
+export function strike(key: string, windowMs: number) {
+  const now = Date.now()
+  hits.set(key, [...(hits.get(key) ?? []).filter((t) => t > now - windowMs), now])
+  if (hits.size > 50_000) prune(now)
+}
