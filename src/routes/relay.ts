@@ -175,9 +175,9 @@ relay.get('/relay/download', async (c) => {
   }
   if (!r.ok || !r.body) {
     release()
-    throw await failed(r, 'The node could not send that file.')
+    throw await failed(r, t.link ? 'The storage could not send that backup.' : 'The node could not send that file.')
   }
-  const said = r.headers.get('content-disposition') ?? ''
+  const said = t.link ? `attachment; filename="${t.link.name}"` : (r.headers.get('content-disposition') ?? '')
   const size = r.headers.get('content-length')
   return new Response(counted(r.body, release), {
     headers: {
