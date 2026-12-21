@@ -7,7 +7,10 @@ import { ApiError } from '../lib/http'
 import { publicUrl } from '../lib/remote'
 import { connect, ensureRole, migrateSchema } from './db'
 import { isPanelMethod, panelCall, permissionFor } from './panel'
-import { getPlugin, identityOf, revealSettings, type PluginRow } from './registry'
+import { serviceIdentity } from './identity'
+import { getPlugin, revealSettings, type PluginRow } from './registry'
+import { inScope, scopedServer, serverFacts } from './scope'
+import { serverKvDelete, serverKvGet, serverKvList, serverKvSet, serverSettings } from './server-data'
 import { domainAllowed, type PluginManifest } from './sdk/manifest'
 import { decode, encode, lines, parseEvery, PROTOCOL, type ChildCall, type ChildMessage, type Hello, type HostCall, type HostMessage, type PluginUser, type RouteRequest, type RouteResponse, type RpcError } from './sdk/server/protocol'
 import { packageDir } from './store'
@@ -146,12 +149,10 @@ const has = (p: Proc, perm: string) => p.row.granted.includes(perm)
 
 const deny = (message: string) => new ApiError(403, 'plugin_permission', message)
 
-async function asIdentity(p: Proc, ctx: Ctx): Promise<Auth> {
+function asIdentity(p: Proc, ctx: Ctx): Auth {
   if (ctx.kind === 'user') return ctx.auth
   if (!has(p, 'jobs') && !has(p, 'events')) throw deny('This plugin can only act for a signed-in user.')
-  const auth = await identityOf(p.row.enabled_by)
-  if (!auth) throw deny('The admin who turned this plugin on is no longer an admin. Turn it on again.')
-  return auth
+  return serviceIdentity(p.row)
 }
 
 const KV_MAX = 64 * 1024
@@ -264,7 +265,29 @@ async function childCall(p: Proc, m: ChildCall): Promise<unknown> {
       const perm = permissionFor(method)
       if (!has(p, perm)) throw deny(`This plugin does not have the ${perm} permission.`)
       const inner = params.params && typeof params.params === 'object' && !Array.isArray(params.params) ? (params.params as Record<string, unknown>) : {}
-      return panelCall(method, inner, await asIdentity(p, ctx))
+      return panelCall(p.row, method, inner, asIdentity(p, ctx))
+    }
+    case 'server.game': {
+      if (!has(p, 'servers.read')) throw deny('This plugin does not have the servers.read permission.')
+      const f = typeof params.server === 'string' ? await serverFacts(params.server) : null
+      if (!f) throw new ApiError(404, 'not_found', 'Server was not found.')
+      return { server: f.id, game: f.game, inScope: inScope(p.row.manifest, f) }
+    }
+    case 'server.settings.get': {
+      const f = await scopedServer(p.row.manifest, params.server)
+      const row = await getPlugin(p.id)
+      return row ? serverSettings(row, f.pk, 'plugin') : {}
+    }
+    case 'server.kv.get':
+    case 'server.kv.set':
+    case 'server.kv.delete':
+    case 'server.kv.list': {
+      if (!has(p, 'storage')) throw deny('This plugin does not have the storage permission.')
+      const f = await scopedServer(p.row.manifest, params.server)
+      if (m.method === 'server.kv.get') return serverKvGet(p.id, f.pk, params.key)
+      if (m.method === 'server.kv.set') return void (await serverKvSet(p.id, f.pk, params.key, params.value))
+      if (m.method === 'server.kv.delete') return void (await serverKvDelete(p.id, f.pk, params.key))
+      return serverKvList(p.id, f.pk, params.prefix)
     }
     case 'fetch':
       return pluginFetch(p.row, params)
@@ -529,7 +552,7 @@ export async function deliver(id: string, event: string, payload: unknown) {
   return true
 }
 
-export const runningPlugins = () => [...procs.values()].filter((p) => p.state === 'running').map((p) => ({ id: p.id, granted: p.row.granted, events: p.hello?.events ?? [] }))
+export const runningPlugins = () => [...procs.values()].filter((p) => p.state === 'running').map((p) => ({ id: p.id, granted: p.row.granted, events: p.hello?.events ?? [], manifest: p.row.manifest }))
 
 export async function runDueJobs() {
   const due = await sql`select j.plugin_id, j.job, j.every_ms from plugin_jobs j join plugins p on p.id = j.plugin_id
