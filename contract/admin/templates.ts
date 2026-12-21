@@ -29,6 +29,7 @@ export const templates = [
   r('PUT', '/admin/store/token', 'admin.templates'),
   r('GET', '/admin/store/eggs', 'admin.templates'),
   r('GET', '/admin/store/eggs/:egg', 'admin.templates'),
+  r('GET', '/admin/store/eggs/:egg/compare/:template', 'admin.templates'),
   r('POST', '/admin/store/eggs/:egg/install', 'admin.templates'),
   r('GET', '/admin/templates/:template/update', 'admin.templates'),
   r('POST', '/admin/templates/:template/update', 'admin.templates'),

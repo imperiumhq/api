@@ -90,6 +90,7 @@ const reads = [
   'GET /admin/store',
   'GET /admin/store/eggs',
   'GET /admin/store/eggs/:egg',
+  'GET /admin/store/eggs/:egg/compare/:template',
   'GET /admin/database-hosts',
   'GET /admin/backup-destinations',
   'GET /admin/mounts',

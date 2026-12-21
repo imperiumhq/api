@@ -263,6 +263,7 @@ test('the store reads a repository, installs, tells about an update and goes bac
   await api('POST', `/admin/templates/${made.data.id}/versions/${versions[0].id}/restore`, { cookie, body: {} })
   expect((await api('GET', `/admin/templates/${made.data.id}`, { cookie })).data).toMatchObject({ stop: 'stop', origin: { commit: C1 } })
   expect((await api('GET', '/admin/store', { cookie })).data.updates).toHaveLength(1)
+  expect((await api('GET', `/admin/store/eggs/${one.id}/compare/${made.data.id}`, { cookie })).data).toMatchObject({ id: made.data.id, mine: ['description'] })
   await api('POST', `/admin/templates/${made.data.id}/update/skip`, { cookie, body: { sha: up.sha } })
   expect((await api('GET', '/admin/store', { cookie })).data.updates).toEqual([])
 })

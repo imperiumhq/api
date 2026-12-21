@@ -145,6 +145,8 @@ store.get('/admin/store/eggs/:egg', async (c) => {
   return c.json(out)
 })
 
+store.get('/admin/store/eggs/:egg/compare/:template', async (c) => c.json(await matchFor(idParam(c, 'template', 'Template'), (await egg(c)).read.template)))
+
 function sameFile(e: StoredEgg, sha: unknown) {
   if (sha !== e.origin.sha) throw new ApiError(409, 'changed', 'This template changed in the store since you opened it. Look at it again first.')
 }
