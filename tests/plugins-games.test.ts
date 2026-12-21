@@ -305,6 +305,14 @@ describe('game query and rcon', () => {
   test('rcon only connects to the server own ports and needs the grant', async () => {
     const { a, rust } = await setup([...BASE, 'game.rcon'], RCON('source'), SERVER, [['RCON_PORT', '6379', false], ['RCON_PASS', 'hunter2', false]])
     expect(await rconCall(a.cookie, rust.short_id)).toMatchObject({ ok: false, code: 'rcon_port' })
+    const rpc = await api('POST', '/plugins/acme.notes/rpc', { cookie: a.cookie, body: { method: 'game.rcon', params: { server: rust.short_id, command: 'status' } } })
+    expect(rpc.data.error?.code ?? rpc.data.code).toBe('rcon_port')
+    process.env.DEMO_MODE = '1'
+    try {
+      expect(await rconCall(a.cookie, rust.short_id)).toMatchObject({ ok: false, code: 'demo_read_only' })
+    } finally {
+      delete process.env.DEMO_MODE
+    }
     await sql`delete from plugins`
     await install(a.cookie, BASE, { games: ['rust'] })
     expect(await rconCall(a.cookie, rust.short_id)).toMatchObject({ ok: false, code: 'plugin_permission' })
