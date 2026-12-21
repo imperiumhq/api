@@ -353,17 +353,24 @@ async function playersOnline(a: Access, d: Daemon): Promise<number | null> {
   }
 }
 
+const QUERY_PROTOCOLS = ['minecraft', 'bedrock', 'source', 'cfx', 'tcp']
+
 servers.get('/servers/:id/query', async (c) => {
   const a = await access(c, 'console.read')
-  const [alloc] = await sql`select a.port from servers s join allocations a on a.id = s.allocation_id where s.id = ${a.server.id}`
-  if (!alloc) throw conflict('This server has no port to ask.')
+  const allocs = await sql`select a.port, s.allocation_id = a.id as main from servers s join allocations a on a.server_id = s.id or a.id = s.allocation_id where s.id = ${a.server.id} order by (s.allocation_id = a.id) desc, a.port`
+  if (!allocs.length) throw conflict('This server has no port to ask.')
+  const wantProtocol = c.req.query('protocol')
+  if (wantProtocol !== undefined && !QUERY_PROTOCOLS.includes(wantProtocol)) throw bad(`protocol must be one of ${QUERY_PROTOCOLS.join(', ')}.`, 'protocol')
+  const wantPort = c.req.query('port')
+  const port = wantPort === undefined ? Number(allocs[0].port) : Number(wantPort)
+  if (!allocs.some((x: { port: number }) => Number(x.port) === port)) throw forbidden("That port is not one of this server's ports.")
   const d = await daemonOf(a)
-  const protocol = protocolFor(a.server.game, a.server.software)
+  const protocol = wantProtocol ?? protocolFor(a.server.game, a.server.software)
   try {
-    const res = await d.call<Record<string, unknown>>('POST', `/api/servers/${a.server.uuid}/query`, { protocol, port: Number(alloc.port) })
-    return c.json({ protocol, ...(res as object) })
+    const res = await d.call<Record<string, unknown>>('POST', `/api/servers/${a.server.uuid}/query`, { protocol, port })
+    return c.json({ protocol, port, ...(res as object) })
   } catch (e) {
-    if (e instanceof ApiError && e.status === 502) return c.json({ protocol, online: false, name: null, map: null, version: null, players: null, max: null, list: [], ping: 0 })
+    if (e instanceof ApiError && e.status === 502) return c.json({ protocol, port, online: false, name: null, map: null, version: null, players: null, max: null, list: [], ping: 0 })
     throw e
   }
 })
