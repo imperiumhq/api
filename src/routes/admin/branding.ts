@@ -15,7 +15,7 @@ import { effectiveCustomize } from './customize'
 
 export const branding = new Hono()
 
-type Stored = { general: { name: string }; branding: { logo: string; accent: string; hideAttribution: boolean } }
+type Stored = { general: { name: string }; branding: { logo: string; favicon: string; accent: string; hideAttribution: boolean } }
 
 async function stored(): Promise<Stored> {
   return { general: await setting('general'), branding: await setting('branding') }
@@ -78,6 +78,7 @@ branding.get('/branding', async (c) => {
   const out: Branding = {
     name: s.general.name || 'Imperium',
     logoUrl: s.branding.logo || null,
+    faviconUrl: s.branding.favicon || null,
     accent: s.branding.accent || null,
     hideAttribution: !!s.branding.hideAttribution && (await hasFeature('white-label')),
     login: await login(),
