@@ -5,6 +5,7 @@ import { sql } from '../lib/db'
 import { imageList } from '../lib/eggs'
 import { ApiError, bad, body, bool, conflict, forbidden, int, notFound, str } from '../lib/http'
 import { findPrompt, promptsFor } from '../lib/prompts'
+import { coveredPrompts } from '../plugins/quiet'
 import {
   allow,
   cardRows,
@@ -433,7 +434,8 @@ servers.post('/servers/:id/crashes/:crash/share', async (c) => {
 servers.get('/servers/:id/prompts', async (c) => {
   const a = await access(c, 'console.prompts')
   const dismissed = new Set((await sql`select prompt from prompt_dismissals where user_id = ${a.user.id} and server_id = ${a.server.id} and (until is null or until > now())`).map((r: { prompt: string }) => r.prompt))
-  return c.json(promptsFor(a.server.game).filter((r) => !dismissed.has(r.id)))
+  const covered = await coveredPrompts(a.server.short_id)
+  return c.json(promptsFor(a.server.game).filter((r) => !dismissed.has(r.id) && !covered.has(r.id)))
 })
 
 servers.post('/servers/:id/prompts/:prompt/dismiss', async (c) => {
