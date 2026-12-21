@@ -189,8 +189,15 @@ export type EggReading = {
 }
 export type TemplateMatch = { id: Id; name: string; game: string; software: string; servers: number; changes: TemplateChange[]; mine: TemplatePart[] | null }
 export type EggPreview = { name: string; egg: unknown; reading: EggReading | null; match: TemplateMatch | null; error: string | null }
-export type TemplateOrigin = { repo: string; path: string; commit: string; sha: string; license: string }
+export type TemplateOrigin = { repo: string; path: string; commit: string; sha: string; license: string; print: string }
 export type TemplateVersion = { id: Id; reason: 'edit' | 'import' | 'store' | 'restore'; by: string | null; at: Time; origin: TemplateOrigin | null }
+export type StoreRepo = { id: Id; repo: string; branch: string | null; license: string; enabled: boolean; commit: string | null; eggs: number; skipped: number; error: string | null; syncedAt: Time | null; syncing: boolean }
+export type StoreUpdate = { template: Id; name: string; game: string; software: string; servers: number; repo: string }
+export type StoreView = { repos: StoreRepo[]; total: number; updates: StoreUpdate[]; token: boolean; pausedUntil: Time | null }
+export type StoreEgg = { id: Id; name: string; description: string; author: string; game: string; software: string; repo: string; path: string; installed: { id: Id; name: string }[] }
+export type StoreEggs = { items: StoreEgg[]; total: number }
+export type StoreEggDetail = StoreEgg & { commit: string; sha: string; license: string; format: string; exportedAt: Time | null; link: string; licenseLink: string; reading: EggReading; similar: { id: Id; name: string }[] }
+export type TemplateUpdate = { egg: Id; sha: string; commit: string; repo: string; path: string; license: string; link: string; notes: string[]; skipped: boolean; match: TemplateMatch }
 export type LocationChoice = { id: Id; short: string; name: string; country: string; nodes: number; freeMemoryMiB: number | null; freeDiskMiB: number | null; freePorts: number }
 export type SftpDetails = { host: string; port: number; username: string; fingerprint: string | null; ready: boolean; message: string | null }
 

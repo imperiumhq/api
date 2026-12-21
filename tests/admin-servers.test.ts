@@ -54,6 +54,35 @@ describe('one server', () => {
     expect(r.data).toMatchObject({ id: 'smp00001', live: { power: 'unknown', players: null }, sync: { waiting: false }, transfers: [], task: null, pids: null, externalId: null })
   })
 
+  test('shows how far a move is and which servers go with it', async () => {
+    const w = await world()
+    const cookie = await boss()
+    await sql`insert into servers (owner_id, node_id, template_id, name, game, software, memory_mib, disk_mib, startup, image, short_id, parent_id) select owner_id, node_id, template_id, 'Lobby', game, software, 1, 1, 'x', 'y', 'lob00001', id from servers where short_id = 'smp00001'`
+    expect((await api('GET', at(), { cookie })).data).toMatchObject({ move: null, tasks: [], splits: [{ id: 'lob00001', name: 'Lobby' }] })
+    await sql`update servers set status = 'transferring' where short_id = 'smp00001'`
+    reply('GET /api/servers/.*/transfer', () => ({ stage: 'sending', bytes: 2048 }))
+    expect((await api('GET', at(), { cookie })).data.move).toEqual({ stage: 'sending', bytes: 2048 })
+    expect(w.node).toBeTruthy()
+  })
+
+  test('activity is there for staff who do not own the server', async () => {
+    await world()
+    const cookie = await staff(['admin.servers'])
+    await sql`insert into activity (server_id, actor_kind, event) select id, 'daemon', 'server.installed' from servers where short_id = 'smp00001'`
+    expect((await api('GET', at('/activity'), { cookie })).data).toMatchObject({ items: [{ event: 'server.installed', actor: { kind: 'daemon' } }], next: null })
+  })
+
+  test('the lookups give what making a server needs, without showing emails', async () => {
+    const w = await world()
+    const cookie = await staff(['admin.servers'])
+    await sql`insert into allocations (node_id, ip, port, dedicated) values (${w.node}, '10.0.0.1', 25590, false), (${w.node}, '10.0.0.1', 25591, true)`
+    const options = (q: string) => api('GET', `/admin/servers/options?${q}`, { cookie })
+    expect((await options(`template=${w.template}`)).data.template).toMatchObject({ id: w.template, variables: expect.any(Array), images: expect.any(Array) })
+    expect((await options(`node=${w.node}`)).data.ports.map((p: { port: number }) => p.port)).toEqual([25590, 25591])
+    expect(Object.keys((await options('people=')).data.people[0]).sort()).toEqual(['id', 'name', 'username'])
+    expect((await options('template=999999')).status).toBe(404)
+  })
+
   test('description, external id and process limit can be changed', async () => {
     const w = await world()
     const cookie = await boss()

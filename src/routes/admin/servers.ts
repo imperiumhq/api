@@ -2,13 +2,14 @@ import { Hono, type Context } from 'hono'
 import { admin as requireAdmin } from '../../lib/auth'
 import { sql } from '../../lib/db'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
+import { fitsPerson } from '../../lib/limits'
 import { imageList } from '../../lib/eggs'
 import { lastPlayers, liveOf, snapshots } from '../../lib/live'
 import { nodeCan } from '../../lib/node-features'
-import { liveOne } from '../../lib/server-view'
+import { LIVE_TIMEOUT_MS, liveOne } from '../../lib/server-view'
 import { fits } from '../../lib/nodes'
 import { queueSpec, sendSpec } from '../../lib/spec'
-import { claim, currentWork, ensureFree } from '../../lib/work'
+import { claim, ensureFree, recentWork } from '../../lib/work'
 import { daemonFor } from '../../daemon/client'
 import { adminView, changeVariables, variables } from '../settings/startup'
 import { forgetPublicServers } from './branding'
@@ -84,16 +85,26 @@ servers.get('/admin/servers', async (c) => {
   }), next: page.next })
 })
 
+const STAGES = ['stopping', 'packing', 'sending', 'done', 'failed']
+
+async function moveStage(s: { uuid: string; node_id: string; status: string | null }) {
+  if (s.status !== 'transferring') return null
+  const m = await (await daemonFor(s.node_id)).call<{ stage?: unknown; bytes?: unknown } | null>('GET', `/api/servers/${s.uuid}/transfer`, undefined, undefined, LIVE_TIMEOUT_MS).catch(() => null)
+  return m && STAGES.includes(String(m.stage)) ? { stage: String(m.stage), bytes: Number(m.bytes) || 0 } : null
+}
+
 servers.get('/admin/servers/:id', async (c) => {
   const s = await find(c)
-  const [now, players, task, moves] = await Promise.all([
+  const [now, players, tasks, move, splits, moves] = await Promise.all([
     liveOne(s),
     lastPlayers([s.id]),
-    currentWork(s.id),
+    recentWork(s.id, 5),
+    moveStage(s),
+    sql`select short_id as id, name from servers where parent_id = ${s.id} order by id`,
     sql`select t.id::text, f.name as "from", n.name as "to", t.started_at, t.finished_at, t.ok, t.error from server_transfers t join nodes f on f.id = t.from_node join nodes n on n.id = t.to_node where t.server_id = ${s.id} order by t.id desc limit 10`,
   ])
   const l = { ...liveOf(await snapshots([s.node_id]), s.node_id, s.uuid), power: now.power }
-  return c.json({ ...serverRow(s), live: { ...l, players: l.power === 'running' ? (players.get(s.id) ?? null) : l.power === 'unknown' ? null : 0 }, nodeSays: now.says, task, transfers: moves.map((m: any) => ({ id: m.id, from: m.from, to: m.to, startedAt: iso(m.started_at), finishedAt: iso(m.finished_at), ok: m.ok, error: m.error })) })
+  return c.json({ ...serverRow(s), live: { ...l, players: l.power === 'running' ? (players.get(s.id) ?? null) : l.power === 'unknown' ? null : 0 }, nodeSays: now.says, task: tasks.find((t) => t.state === 'running') ?? null, tasks, move, splits, transfers: moves.map((m: any) => ({ id: m.id, from: m.from, to: m.to, startedAt: iso(m.started_at), finishedAt: iso(m.finished_at), ok: m.ok, error: m.error })) })
 })
 
 const limitKeys = { memoryMiB: 'memory_mib', swapMiB: 'swap_mib', diskMiB: 'disk_mib', cpuPct: 'cpu_pct', databases: 'database_limit', backups: 'backup_limit', ports: 'port_limit' } as const
@@ -149,6 +160,7 @@ servers.patch('/admin/servers/:id', async (c) => {
     if (!f.memory) throw conflict(`${s.node_name} does not have enough memory for that.`)
     if (!f.disk) throw conflict(`${s.node_name} does not have enough disk for that.`)
   }
+  if (b.force !== true) await fitsPerson(s.id, { memoryMiB: growMem, diskMiB: growDisk, cpuPct: (lim.cpuPct ?? s.cpu_pct) - s.cpu_pct })
   const runtime = lim.memoryMiB !== undefined || lim.swapMiB !== undefined || lim.diskMiB !== undefined || lim.cpuPct !== undefined || ioWeight !== null || threads !== undefined || pids !== undefined || oomKiller !== null || name !== null || tpl !== null || image !== null || startup !== null
   await sql.begin(async (tx) => {
     await tx`update servers set

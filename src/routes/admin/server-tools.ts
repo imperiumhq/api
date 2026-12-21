@@ -3,6 +3,7 @@ import { admin as requireAdmin } from '../../lib/auth'
 import { daemonFor } from '../../daemon/client'
 import { changeDatabase, databaseRows, databaseView, makeDatabase, removeDatabase, rotateDatabase } from '../../lib/databases'
 import { sql, type Sql } from '../../lib/db'
+import { imageList } from '../../lib/eggs'
 import { bad, body, conflict, int, notFound, str } from '../../lib/http'
 import { noteStates } from '../../lib/live'
 import { ONLINE, unreserved } from '../../lib/nodes'
@@ -11,7 +12,8 @@ import { sendSpec } from '../../lib/spec'
 import { mayStart } from '../../lib/start'
 import { refreshSubdomains } from '../../lib/subdomains'
 import { claim, ensureFree, settleWork } from '../../lib/work'
-import { audit, idParam, list, optId } from './common'
+import type { Activity } from '../../../contract/types'
+import { audit, idParam, iso, like, list, optId } from './common'
 
 export const serverTools = new Hono()
 
@@ -24,11 +26,33 @@ export async function serverOf(c: Context): Promise<Found> {
   return s as Found
 }
 
+const freePorts = (nodeId: string) => sql`select id::text, host(ip) as ip, alias, port, note, dedicated from allocations where node_id = ${nodeId} and server_id is null and ${unreserved} order by dedicated, ip, port limit 1000`
+
+async function templateOption(id: string) {
+  const [t] = await sql`select id::text, name, game, software, description, startup, images, defaults from templates where id = ${id}`
+  if (!t) throw notFound('Template')
+  const variables = await sql`select env, name, description, default_value as "defaultValue", rules, user_viewable as "userViewable", user_editable as "userEditable" from template_variables where template_id = ${id} order by sort, id`
+  return { ...t, images: imageList(t.images), variables }
+}
+
+function peopleOptions(q: string) {
+  const text = q.trim()
+  return sql`select id::text, username::text as username, name from users
+    where ${text === ''} or id::text = ${text} or username::text ilike ${like(text)} or name ilike ${like(text)} or lower(email::text) = ${text.toLowerCase()}
+    order by (lower(username::text) = ${text.toLowerCase()}) desc, username limit 20`
+}
+
 serverTools.get('/admin/servers/options', async (c) => {
+  const template = optId(c.req.query('template'), 'template')
+  if (template) return c.json({ template: await templateOption(template) })
+  const node = optId(c.req.query('node'), 'node')
+  if (node) return c.json({ ports: await freePorts(node) })
+  const people = c.req.query('people')
+  if (people !== undefined) return c.json({ people: await peopleOptions(people.slice(0, 200)) })
   const [nodes, templates] = await Promise.all([
     sql`select n.id::text, n.name, l.name as location, n.maintenance, n.token_enc is not null as linked, coalesce(n.last_seen_at > now() - ${ONLINE}::interval, false) as online, n.memory_mib, n.memory_over, n.disk_mib, n.disk_over,
         (select coalesce(sum(memory_mib), 0) from servers where node_id = n.id) as memory_used, (select coalesce(sum(disk_mib), 0) from servers where node_id = n.id) as disk_used,
-        (select count(*)::int from allocations a where a.node_id = n.id and a.server_id is null) as free_ports
+        (select count(*)::int from allocations where node_id = n.id and server_id is null and not dedicated and ${unreserved}) as free_ports
       from nodes n left join locations l on l.id = n.location_id order by n.name`,
     sql`select id::text, name, game, software from templates order by game, name`,
   ])
@@ -44,6 +68,25 @@ serverTools.delete('/admin/servers/:id', async (c) => {
   const force = c.req.query('force') === '1'
   const { deleted, waiting } = await deleteServers(s.id, { force, write: (tx) => audit(c, 'servers.delete', s.short_id, { name: s.name, node: s.node_name, status: s.status }, force ? { force } : null, tx) })
   return c.json({ deleted, waiting })
+})
+
+serverTools.get('/admin/servers/:id/activity', async (c) => {
+  const s = await serverOf(c)
+  const before = optId(c.req.query('before'), 'before')
+  const rows = await sql`
+    select a.id::text, a.event, a.subject, a.properties, host(a.ip) as ip, a.created_at, a.actor_kind, u.username::text as username
+    from activity a left join users u on u.id = a.actor_id
+    where a.server_id = ${s.id} and (${before}::bigint is null or a.id < ${before}::bigint) order by a.id desc limit 51`
+  const items: Activity[] = rows.slice(0, 50).map((r: any) => ({
+    id: r.id,
+    event: r.event,
+    subject: r.subject,
+    actor: r.username ? { kind: r.actor_kind, name: r.username } : r.actor_kind === 'user' ? null : { kind: r.actor_kind, name: r.actor_kind === 'plugin' && typeof r.properties?.plugin === 'string' ? r.properties.plugin : r.actor_kind },
+    properties: r.properties ?? {},
+    ip: r.ip,
+    at: iso(r.created_at)!,
+  }))
+  return c.json({ items, next: rows.length > 50 ? items.at(-1)!.id : null })
 })
 
 const SIGNALS = ['start', 'stop', 'restart', 'kill']
@@ -101,8 +144,8 @@ const ports = (serverId: string) => sql`
 
 serverTools.get('/admin/servers/:id/ports', async (c) => {
   const s = await serverOf(c)
-  const free = await sql`select id::text, host(ip) as ip, alias, port, dedicated from allocations where node_id = ${s.node_id} and server_id is null and ${unreserved} order by ip, port limit 1000`
-  return c.json({ items: await ports(s.id), free })
+  const [items, free] = await Promise.all([ports(s.id), freePorts(s.node_id)])
+  return c.json({ items, free })
 })
 
 const VARIABLE = /^[A-Z_][A-Z0-9_]*$/

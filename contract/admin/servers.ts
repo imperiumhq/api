@@ -9,6 +9,7 @@ export const servers = [
   r('POST', '/admin/servers/:id/reinstall', 'admin.servers', 'daemon', 'POST /api/servers/{uuid}/reinstall'),
   r('POST', '/admin/servers/:id/installed', 'admin.servers'),
   r('POST', '/admin/servers/:id/sync', 'admin.servers', 'both', 'PUT /api/servers/{uuid}'),
+  r('GET', '/admin/servers/:id/activity', 'admin.servers'),
   r('GET', '/admin/servers/:id/ports', 'admin.servers'),
   r('POST', '/admin/servers/:id/ports', 'admin.servers', 'both', 'PUT /api/servers/{uuid}'),
   r('PATCH', '/admin/servers/:id/ports/:port', 'admin.servers', 'both', 'PUT /api/servers/{uuid}'),
