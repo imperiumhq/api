@@ -215,6 +215,7 @@ export const settings = [
   s('POST', '/imports/test', 'settings.import', 'daemon', 'job: remote list'),
   s('POST', '/imports', 'settings.import', 'both', 'job: remote import'),
   s('GET', '/imports', 'settings.import'),
+  s('DELETE', '/imports/hosts/:host', 'settings.import'),
   s('DELETE', '/imports/:import', 'settings.import', 'both', 'job: cancel'),
   s('GET', '/github', 'settings.github'),
   s('POST', '/github', 'settings.github'),

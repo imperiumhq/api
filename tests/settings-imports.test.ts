@@ -159,18 +159,89 @@ describe('import from another host', () => {
     await sql`update nodes set facts = ${{ features: ['remote-import'] }}`
     return w
   }
+  const key = `SHA256:${'a'.repeat(43)}`
+  const other = `SHA256:${'b'.repeat(43)}`
   const source = { protocol: 'sftp', host: 'files.oldhost.com', username: 'u', secret: 'p4ss-word', path: '/server' }
+  const trusts = (serverId: string) => sql`insert into import_hosts (server_id, host, port, fingerprint) values (${serverId}, 'files.oldhost.com', 22, ${key})`
 
   test('lists the folder without giving the password back', async () => {
     const w = await ready()
+    await trusts(w.server.id)
     reply('POST /api/servers/.*/remote/list', { files: [{ name: 'world', size: 0, kind: 'directory' }, { name: 'server.jar', size: 5, kind: 'file' }] })
     const r = await api('POST', '/servers/smp00001/imports/test', { cookie: w.cookie, body: source })
     expect(r.data).toEqual({ ok: true, kind: 'remote', path: '/server', files: [{ name: 'world', size: 0, kind: 'directory' }, { name: 'server.jar', size: 5, kind: 'file' }] })
-    expect(calls[0]!.body).toEqual({ source: { protocol: 'sftp', host: 'files.oldhost.com', port: 22, username: 'u', password: 'p4ss-word', private_key: null, path: '/server' } })
+    expect(calls[0]!.body).toEqual({ source: { protocol: 'sftp', host: 'files.oldhost.com', port: 22, username: 'u', password: 'p4ss-word', private_key: null, path: '/server', host_key: key } })
+  })
+
+  test('a new host is shown first, then trusted, and a changed key is refused', async () => {
+    const w = await ready()
+    const look = (body: Record<string, unknown> = {}) => api('POST', '/servers/smp00001/imports/test', { cookie: w.cookie, body: { ...source, ...body } })
+    const start = (body: Record<string, unknown> = {}) => api('POST', '/servers/smp00001/imports', { cookie: w.cookie, body: { ...source, ...body } })
+    let shown = key
+    reply('POST /api/servers/.*/remote/list', (c: { body?: unknown }) => {
+      const given = (c.body as { source: { host_key?: string } }).source.host_key
+      return given === shown ? { files: [{ name: 'world', size: 0, kind: 'directory' }] } : { files: [], stranger: { fingerprint: shown, kind: 'ssh-ed25519' } }
+    })
+    expect((await look()).data).toEqual({ ok: false, kind: 'host-key', hostKey: { fingerprint: key, kind: 'ssh-ed25519' }, trusted: null })
+    expect((await start()).data.error.code).toBe('host_key_unknown')
+    expect((await look({ hostKey: 'yes' })).status).toBe(422)
+    expect((await look({ hostKey: other })).data.kind).toBe('host-key')
+    expect(await sql`select 1 from import_hosts`).toHaveLength(0)
+    expect((await look({ hostKey: key })).data).toMatchObject({ ok: true, kind: 'remote' })
+    expect((await sql`select host, port, fingerprint from import_hosts`)[0]).toEqual({ host: 'files.oldhost.com', port: 22, fingerprint: key })
+    expect((await look()).data.ok).toBe(true)
+
+    shown = other
+    expect((await look({ hostKey: other })).data).toEqual({ ok: false, kind: 'host-key', hostKey: { fingerprint: other, kind: 'ssh-ed25519' }, trusted: key })
+    expect((await start({ hostKey: other })).data.error.code).toBe('host_key_changed')
+    expect(await sql`select 1 from imports`).toHaveLength(0)
+    expect((await api('DELETE', '/servers/smp00001/imports/hosts/files.oldhost.com?port=22', { cookie: w.cookie })).status).toBe(204)
+    expect((await api('DELETE', '/servers/smp00001/imports/hosts/files.oldhost.com', { cookie: w.cookie })).status).toBe(404)
+    expect((await look({ hostKey: other })).data.ok).toBe(true)
+  })
+
+  test('the list says whether the node can do it', async () => {
+    const w = await world()
+    expect((await api('GET', '/servers/smp00001/imports', { cookie: w.cookie })).data).toEqual({ items: [], remote: false })
+    await sql`update nodes set facts = ${{ features: ['remote-import'] }}`
+    expect((await api('GET', '/servers/smp00001/imports', { cookie: w.cookie })).data.remote).toBe(true)
+  })
+
+  test('FTP needs no key', async () => {
+    const w = await ready()
+    reply('POST /api/servers/.*/remote/list', { files: [] })
+    expect((await api('POST', '/servers/smp00001/imports/test', { cookie: w.cookie, body: { ...source, protocol: 'ftp' } })).data.ok).toBe(true)
+    expect(JSON.stringify(calls[0]!.body)).not.toContain('host_key')
+  })
+
+  test('a link import keeps files when asked, on a node that can', async () => {
+    const w = await ready()
+    const body = { url: 'https://cdn.example.com/world.zip', overwrite: false }
+    expect((await api('POST', '/servers/smp00001/imports', { cookie: w.cookie, body })).data.error.code).toBe('not_supported')
+    await sql`update nodes set facts = ${{ features: ['keep-files'] }}`
+    reply('POST /api/servers/.*/files/pull', { path: '/world.zip', bytes: 10 })
+    reply('POST /api/servers/.*/files/decompress', { entries: 4, skipped: 2 })
+    const r = await api('POST', '/servers/smp00001/imports', { cookie: w.cookie, body })
+    await settled(r.data.id)
+    expect(calls.filter((x) => /pull|decompress/.test(x.path)).map((x) => (x.body as { overwrite?: boolean }).overwrite)).toEqual([false, false])
+    expect((await api('GET', '/servers/smp00001/imports', { cookie: w.cookie })).data.items[0]).toMatchObject({ status: 'done', overwrite: false, filesSkipped: 2 })
+  })
+
+  test('rar files are not taken for something the node can open', async () => {
+    const w = await ready()
+    const start = (url: string, extract?: boolean) => api('POST', '/servers/smp00001/imports', { cookie: w.cookie, body: { url, extract } })
+    expect((await start('https://cdn.example.com/world.rar', true)).status).toBe(422)
+    reply('POST /api/servers/.*/files/pull', { path: '/world.rar', bytes: 10 })
+    const r = await start('https://cdn.example.com/download?id=5', true)
+    await settled(r.data.id)
+    expect((await sql`select status, error from imports`)[0]).toMatchObject({ status: 'failed' })
+    expect((await sql`select error from imports`)[0].error).toContain('rar')
+    expect(calls.some((x) => x.path.endsWith('decompress'))).toBe(false)
   })
 
   test('runs as a job with progress, from a saved connection', async () => {
     const w = await ready()
+    await trusts(w.server.id)
     const saved = await api('PUT', '/servers/smp00001/imports/profiles', { cookie: w.cookie, body: { profiles: [{ name: 'Old', ...source }] } })
     calls.length = 0
     reply('POST /api/servers/.*/remote/import', { task: '6d3c1f0e-8a4b-4c55-9f61-2b9e6f0f7a11', kind: 'remote', state: 'running' })
@@ -186,6 +257,7 @@ describe('import from another host', () => {
 
   test('a failed copy says why', async () => {
     const w = await ready()
+    await trusts(w.server.id)
     reply('POST /api/servers/.*/remote/import', { task: '6d3c1f0e-8a4b-4c55-9f61-2b9e6f0f7a11', kind: 'remote', state: 'running' })
     reply('GET /api/servers/.*/tasks/.*', { task: '6d3c1f0e-8a4b-4c55-9f61-2b9e6f0f7a11', kind: 'remote', state: 'failed', error: 'permission denied' })
     const r = await api('POST', '/servers/smp00001/imports', { cookie: w.cookie, body: source })

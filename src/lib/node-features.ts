@@ -1,6 +1,6 @@
 import { sql, type Sql } from './db'
 
-export type NodeFeature = 'limits' | 'mounts' | 'suspend' | 'server-status' | 'reports' | 'sftp-panel' | 'schedule-timezone' | 'schedule-delete-files' | 'remote-import' | 'logs' | 'self-update' | 'backup-upload'
+export type NodeFeature = 'limits' | 'mounts' | 'suspend' | 'server-status' | 'reports' | 'sftp-panel' | 'schedule-timezone' | 'schedule-delete-files' | 'remote-import' | 'keep-files' | 'upload-parts' | 'logs' | 'self-update' | 'backup-upload'
 
 export function featuresOf(facts: unknown): string[] | null {
   const f = facts && typeof facts === 'object' ? (facts as { features?: unknown }).features : null
