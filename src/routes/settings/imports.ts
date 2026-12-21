@@ -1,3 +1,4 @@
+import { runWork } from '../../daemon/tasks'
 import { Hono } from 'hono'
 import { seal } from '../../lib/crypto'
 import { sql } from '../../lib/db'
@@ -15,7 +16,7 @@ type ProfileRow = { id: string; name: string; protocol: string; host: string; po
 
 const profileRows = (serverId: string) => sql`
   select id::text, name, protocol, host, port, username, path, key_auth, secret_enc is not null as has_secret
-  from import_profiles where server_id = ${serverId} order by id` as Promise<ProfileRow[]>
+  from import_profiles where server_id = ${serverId} order by import_profiles.id` as Promise<ProfileRow[]>
 
 const profileView = (p: ProfileRow) => ({ id: p.id, name: p.name, protocol: p.protocol, host: p.host, port: Number(p.port), username: p.username, path: p.path, keyAuth: p.key_auth, hasSecret: p.has_secret })
 
@@ -130,13 +131,13 @@ async function runImport(a: Access, id: string, url: string, target: string, ext
     step()
     await ensureDir(d, a.server.uuid, target)
     step()
-    const pulled = await d.call<{ path?: string; bytes?: number } | null>('POST', `/api/servers/${a.server.uuid}/files/pull`, { root: target, url })
+    const pulled = await runWork<{ path?: string; bytes?: number } | null>(d, a.server.uuid, 'files/pull', { root: target, url })
     step()
     const bytes = Number(pulled && typeof pulled === 'object' ? (pulled.bytes ?? 0) : 0) || 0
     await sql`update imports set bytes_done = ${bytes}, bytes_total = ${bytes} where id = ${id} and status = 'running'`
     const file = pulled && typeof pulled === 'object' && typeof pulled.path === 'string' ? pulled.path.split('/').pop() : undefined
     if (extract && file && archive.test(file)) {
-      await d.call('POST', `/api/servers/${a.server.uuid}/files/decompress`, { root: target, file })
+      await runWork(d, a.server.uuid, 'files/decompress', { root: target, file })
       step()
       await d.call('POST', `/api/servers/${a.server.uuid}/files/delete`, { root: target, files: [file] })
     }
@@ -153,7 +154,7 @@ async function runImport(a: Access, id: string, url: string, target: string, ext
 
 imports.get('/servers/:id/imports', async (c) => {
   const a = await access(c, 'settings.import')
-  const rows = (await sql`select ${importCols} from imports where server_id = ${a.server.id} order by id desc limit 20`) as ImportRow[]
+  const rows = (await sql`select ${importCols} from imports where server_id = ${a.server.id} order by imports.id desc limit 20`) as ImportRow[]
   return c.json({ items: rows.map(importView) })
 })
 

@@ -1,3 +1,4 @@
+import { runWork } from '../../daemon/tasks'
 import { Hono, type Context } from 'hono'
 import type { Deploy, GitRepo } from '../../../contract/types'
 import { daemonFor, type Daemon } from '../../daemon/client'
@@ -16,7 +17,7 @@ type RepoRow = { id: string; server_id: string; name: string; repository: string
 
 const repoRows = (serverId: string, id?: string) => sql`
   select id::text, server_id::text, name, repository, branch, source_dir, target_dir, mode, keep, token_enc, auto_deploy, after, command, webhook_secret_enc
-  from git_repos where server_id = ${serverId} and (${id ?? null}::bigint is null or id = ${id ?? null}::bigint) order by id` as Promise<RepoRow[]>
+  from git_repos where server_id = ${serverId} and (${id ?? null}::bigint is null or id = ${id ?? null}::bigint) order by git_repos.id` as Promise<RepoRow[]>
 
 const repoView = (r: RepoRow, base: string): GitRepo => ({
   id: r.id,
@@ -218,8 +219,8 @@ export async function runDeploy(id: string, run: Run): Promise<DeployRow> {
     } else {
       d = await daemonFor(server.node_id)
       await d.call('POST', `/api/servers/${server.uuid}/files/create-directory`, { path: '/', name: tmp })
-      await d.call('POST', `/api/servers/${server.uuid}/files/pull`, { root: `/${tmp}`, url: tarballUrl(repo.repository, repo.branch), file_name: 'source.tar.gz' })
-      await d.call('POST', `/api/servers/${server.uuid}/files/decompress`, { root: `/${tmp}`, file: 'source.tar.gz' })
+      await runWork(d, server.uuid, 'files/pull', { root: `/${tmp}`, url: tarballUrl(repo.repository, repo.branch), file_name: 'source.tar.gz' })
+      await runWork(d, server.uuid, 'files/decompress', { root: `/${tmp}`, file: 'source.tar.gz' })
       const top = (await ls(d, server.uuid, `/${tmp}`)).find((e) => e.kind === 'directory' || (e.kind === undefined && e.name !== 'source.tar.gz'))
       if (!top) throw new ApiError(502, 'deploy', `GitHub sent an empty archive for ${repo.repository}@${repo.branch}.`)
       const src = j(tmp, top.name, repo.source_dir)

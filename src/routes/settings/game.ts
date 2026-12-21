@@ -1,3 +1,4 @@
+import { runWork } from '../../daemon/tasks'
 import { Hono } from 'hono'
 import { daemonFor } from '../../daemon/client'
 import { sql } from '../../lib/db'
@@ -72,7 +73,7 @@ game.post('/servers/:id/game', async (c) => {
     const [s] = await sql`select backup_limit, (select count(*)::int from backups where server_id = ${a.server.id}) as used from servers where id = ${a.server.id}`
     if (Number(s.backup_limit) === 0) throw conflict('This server has no backups on its plan. Switch without a backup, or ask for a plan with backups.')
     if (Number(s.used) >= Number(s.backup_limit)) throw conflict('Your backup slots are full. Delete a backup first, or switch without one.')
-    const made = await d.call<{ id?: string; uuid?: string; bytes?: number } | null>('POST', `/api/servers/${a.server.uuid}/backup`, { adapter: 'local' })
+    const made = await runWork<{ id?: string; uuid?: string; bytes?: number } | null>(d, a.server.uuid, 'backup', { adapter: 'local' })
     await sql`insert into backups (server_id, name, ok, bytes, completed_at, daemon_id) values (${a.server.id}, ${`Before switching to ${t.name}`}, true, ${made?.bytes ?? null}, now(), ${made?.id ?? made?.uuid ?? null})`
   }
   if (!keepFiles) {

@@ -15,6 +15,7 @@ import { index as readPack, loaderOf, safePath, serverFiles } from '../lib/sourc
 import * as steam from '../lib/sources/steam'
 import * as umod from '../lib/sources/umod'
 import { buildsFor, gameVersion, isSupported, versionsFor } from '../lib/sources/versions'
+import { runWork } from '../daemon/tasks'
 import { createBackup } from './backups'
 import { imageList } from '../lib/eggs'
 
@@ -299,7 +300,7 @@ async function ensureDir(d: Daemon, a: Access, dir: string, made: Set<string>) {
 
 async function pull(d: Daemon, a: Access, directory: string, url: string, filename: string, sha512: string | null, made = new Set<string>()) {
   await ensureDir(d, a, directory, made)
-  await d.call('POST', at(a, 'files/pull'), { directory, url, file_name: filename, ...(sha512 ? { sha512 } : {}) })
+  await runWork(d, a.server.uuid, 'files/pull', { directory, url, file_name: filename, ...(sha512 ? { sha512 } : {}) })
 }
 
 async function removeFile(d: Daemon, a: Access, path: string) {
@@ -524,7 +525,7 @@ async function applyOverrides(a: Access, d: Daemon, url: string, names: string[]
   if (!names.length) return { moved: [], warning: null }
   try {
     await pull(d, a, SCRATCH, url, 'pack.zip', null, made)
-    await d.call('POST', at(a, 'files/decompress'), { root: SCRATCH, file: 'pack.zip' })
+    await runWork(d, a.server.uuid, 'files/decompress', { root: SCRATCH, file: 'pack.zip' })
     const targets = names.map((n) => ({ from: `${SCRATCH}/${n}`, to: n.slice(n.indexOf('/') + 1) }))
     const byDir = new Map<string, string[]>()
     for (const t of targets) byDir.set(dirOf(t.to), [...(byDir.get(dirOf(t.to)) ?? []), baseOf(t.to)])
@@ -584,7 +585,7 @@ content.post('/servers/:id/content/modpack', async (c) => {
   for (const dir of [...new Set(good.map((x) => dirOf(x.path)).filter(Boolean))]) await ensureDir(d, a, dir, made)
   await pool(good, 4, async (x) => {
     try {
-      await d.call('POST', at(a, 'files/pull'), { directory: dirOf(x.path) || '/', url: x.downloads[0], file_name: baseOf(x.path), ...(x.hashes?.sha512 ? { sha512: x.hashes.sha512 } : {}) })
+      await runWork(d, a.server.uuid, 'files/pull', { directory: dirOf(x.path) || '/', url: x.downloads[0], file_name: baseOf(x.path), ...(x.hashes?.sha512 ? { sha512: x.hashes.sha512 } : {}) })
       installed.push(x.path)
     } catch (e) {
       failed.push({ path: x.path, error: e instanceof Error ? e.message : 'failed' })
@@ -748,7 +749,7 @@ content.post('/servers/:id/versions', async (c) => {
   let backup: string | null = null
   if (backupFirst) {
     try {
-      backup = (await createBackup(a, { name: `Before ${target ? `${target.name} ` : ''}${version}`, locked: true })).id
+      backup = (await createBackup(a, { name: `Before ${target ? `${target.name} ` : ''}${version}`, locked: true, wait: true })).id
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) throw e
       throw new ApiError(e instanceof ApiError && e.status === 503 ? 503 : 502, 'backup_failed', `The backup before the change failed, so nothing was changed. ${e instanceof Error ? e.message : ''}`.trim())
