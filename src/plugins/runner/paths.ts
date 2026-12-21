@@ -1,0 +1,1 @@
+export const relative = (p: unknown): p is string => typeof p === 'string' && p.length > 0 && p.length <= 255 && !/[\u0000-\u001f\u007f\\]/.test(p) && p.split('/').every((s) => s !== '' && s !== '.' && s !== '..')
