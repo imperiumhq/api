@@ -6,7 +6,6 @@ import { sql, type Sql } from '../../lib/db'
 import { imageList } from '../../lib/eggs'
 import { offered } from '../../lib/games'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
-import { keepSelfMade } from '../../lib/limits'
 import { unreserved } from '../../lib/nodes'
 import { access, log } from '../../lib/servers'
 import { createOnDaemon, pushSpec, sendSpec } from '../../lib/spec'
@@ -161,7 +160,6 @@ game.post('/servers/:id/split', async (c) => {
       values (${p.owner_id}, ${a.server.node_id}, ${t.id}, ${p.id}, ${free.id}, ${name}, ${t.game}, ${t.software}, 'installing', ${memory}, ${disk}, ${pc > 0 ? cpu : cpuIn ?? 0}, ${dbs}, ${backups}, ${ports}, ${t.startup}, ${t.image})
       returning id::text, uuid::text, short_id`
     await tx`update allocations set server_id = ${child.id} where id = ${free.id}`
-    if (!a.user.admin) await keepSelfMade(tx as unknown as Sql, p.id, child.id)
     const [parent] = await tx`
       update servers set memory_mib = memory_mib - ${memory}, disk_mib = disk_mib - ${disk}, cpu_pct = case when cpu_pct > 0 then cpu_pct - ${cpu} else 0 end,
         database_limit = database_limit - ${dbs}, backup_limit = backup_limit - ${backups}, port_limit = port_limit - ${ports}, updated_at = now()
