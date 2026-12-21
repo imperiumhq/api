@@ -141,6 +141,20 @@ describe('nodes', () => {
     expect((await api('GET', '/admin/nodes', { cookie })).data[0].insecure).toBe(false)
   })
 
+  test('many ports get one alias, and only on their own node', async () => {
+    const w = await world()
+    const cookie = await boss()
+    const [other] = await sql`insert into nodes (name, fqdn, memory_mib, disk_mib) values ('Other', 'other.example.com', 1, 1) returning id::text`
+    await sql`insert into allocations (node_id, ip, port) values (${other.id}, '10.0.0.9', 25570)`
+    await api('POST', `/admin/nodes/${w.node}/allocations`, { cookie, body: { ip: '10.0.0.1', ports: '25570-25572' } })
+    const ids = (await sql`select id::text from allocations where port >= 25570`).map((r: { id: string }) => r.id)
+    expect((await api('PATCH', `/admin/nodes/${w.node}/allocations`, { cookie, body: { ids, alias: 'play.example.com', note: 'EU' } })).data).toEqual({ changed: 3 })
+    expect((await sql`select alias from allocations where node_id = ${other.id}`)[0].alias).toBe(null)
+    expect((await api('PATCH', `/admin/nodes/${w.node}/allocations`, { cookie, body: { ids, alias: 'not a host' } })).status).toBe(422)
+    expect((await api('PATCH', `/admin/nodes/${w.node}/allocations`, { cookie, body: { ids } })).status).toBe(422)
+    expect((await api('GET', '/admin/resource-options', { cookie })).data.nodes).toContainEqual({ id: other.id, name: 'Other', mounts: null })
+  })
+
   test('a range of ports is removed except for the ones in use', async () => {
     const w = await world()
     const cookie = await boss()

@@ -5,6 +5,7 @@ import { settleDatabases } from '../../lib/databases'
 import { sql, type Sql } from '../../lib/db'
 import { bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
 import { hostLogin, mysql, type TlsMode } from '../../lib/mysql'
+import { featuresOf } from '../../lib/node-features'
 import { limit } from '../../lib/ratelimit'
 import { queueSpecs } from '../../lib/spec'
 import { checkConfig, destination, endpointOf, isSecret, secretFields, unseal, type Config } from '../../lib/storage'
@@ -12,6 +13,15 @@ import { testStorage } from '../../lib/storage-test'
 import { audit, idParam, isObj, iso, list, optId } from './common'
 
 export const resources = new Hono()
+
+resources.get('/admin/resource-options', async (c) => {
+  const [nodes, templates, locations] = await Promise.all([
+    sql`select id::text, name, facts from nodes order by name`,
+    sql`select id::text, name, game, software from templates order by game, name`,
+    sql`select id::text, name from locations order by name`,
+  ])
+  return c.json({ nodes: nodes.map((n: any) => ({ id: n.id, name: n.name, mounts: featuresOf(n.facts)?.includes('mounts') ?? null })), templates, locations })
+})
 
 const items = (b: Record<string, unknown>, key: string) => list(Array.isArray(b) ? b : b[key], key)
 

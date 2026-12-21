@@ -236,7 +236,7 @@ nodes.post('/admin/nodes/:node/allocations', async (c) => {
   const b = await body(c)
   const addr = ip(b.ip)
   const ports = parsePorts(b.ports)
-  const alias = b.alias === undefined || b.alias === null || b.alias === '' ? null : str(b.alias, 'alias', { max: 253 })
+  const alias = aliasOf(b.alias ?? null)
   const dedicated = b.dedicated === undefined ? false : bool(b.dedicated, 'dedicated')
   const added = await sql.begin(async (tx) => {
     const rows = await tx`insert into allocations (node_id, ip, port, alias, dedicated) select ${id}, ${addr}::inet, p, ${alias}, ${dedicated} from unnest(${ports}::int[]) as p on conflict (node_id, ip, port) do nothing returning id`
@@ -244,6 +244,32 @@ nodes.post('/admin/nodes/:node/allocations', async (c) => {
     return rows.length as number
   })
   return c.json({ added, skipped: ports.length - added }, 201)
+})
+
+const aliasOf = (v: unknown) => {
+  const alias = v === null || v === '' ? null : str(v, 'alias', { max: 253 })
+  if (alias && !/^[A-Za-z0-9.:\-\[\]]+$/.test(alias)) throw bad('alias must be a host name or IP address.', 'alias')
+  return alias
+}
+
+nodes.patch('/admin/nodes/:node/allocations', async (c) => {
+  requireAdmin(c)
+  const id = idParam(c, 'node', 'Node')
+  const n = await one(id)
+  const b = await body(c)
+  const ids = list(b.ids, 'ids').map((x) => optId(x, 'ids')).filter((x): x is string => !!x)
+  if (!ids.length || ids.length > 5000) throw bad('Pick 1 to 5000 ports at a time.', 'ids')
+  if (b.alias === undefined && b.note === undefined && b.dedicated === undefined) throw bad('Send alias, note or dedicated.', 'alias')
+  const alias = b.alias === undefined ? undefined : aliasOf(b.alias)
+  const note = b.note === undefined ? null : str(b.note, 'note', { max: 255, optional: true })
+  const dedicated = b.dedicated === undefined ? null : bool(b.dedicated, 'dedicated')
+  const changed = await sql.begin(async (tx) => {
+    const rows = await tx`update allocations set alias = case when ${alias === undefined} then alias else ${alias ?? null} end, note = coalesce(${note}, note), dedicated = coalesce(${dedicated}::boolean, dedicated)
+      where node_id = ${id} and id = any(${sql.array(ids, 'INT8')}) returning id`
+    await audit(c, 'nodes.allocations_update', n.name, null, { ports: rows.length, ...(alias === undefined ? {} : { alias }), ...(note === null ? {} : { note }), ...(dedicated === null ? {} : { dedicated }) }, tx as unknown as Sql)
+    return rows.length as number
+  })
+  return c.json({ changed })
 })
 
 nodes.patch('/admin/nodes/:node/allocations/:allocation', async (c) => {
@@ -254,8 +280,7 @@ nodes.patch('/admin/nodes/:node/allocations/:allocation', async (c) => {
   if (!a) throw notFound('Allocation')
   const b = await body(c)
   if (b.alias === undefined && b.note === undefined && b.dedicated === undefined) throw bad('Send alias, note or dedicated.', 'alias')
-  const alias = b.alias === undefined ? a.alias : b.alias === null || b.alias === '' ? null : str(b.alias, 'alias', { max: 253 })
-  if (alias && !/^[A-Za-z0-9.:\-\[\]]+$/.test(alias)) throw bad('alias must be a host name or IP address.', 'alias')
+  const alias = b.alias === undefined ? a.alias : aliasOf(b.alias)
   const note = b.note === undefined ? a.note : str(b.note, 'note', { max: 255, optional: true })
   const dedicated = b.dedicated === undefined ? a.dedicated : bool(b.dedicated, 'dedicated')
   const [r] = await sql.begin(async (tx) => {
