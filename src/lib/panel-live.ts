@@ -7,9 +7,9 @@ import { ONLINE } from './nodes'
 import { mailReady } from './settings'
 import { withdrawnNow } from './updates'
 
-export type Known = { pk: string; id: string; uuid: string; name: string; node: string; status: ServerStatus }
+export type Known = { pk: string; id: string; uuid: string; name: string; node: string; status: ServerStatus; waiting: boolean }
 
-const allServers = async () => (await sql`select id::text as pk, short_id as id, uuid::text, name, node_id::text as node, status from servers order by id desc`) as Known[]
+const allServers = async () => (await sql`select id::text as pk, short_id as id, uuid::text, name, node_id::text as node, status, spec_dirty_at is not null as waiting from servers order by id desc`) as Known[]
 
 export async function everyServer() {
   const [rows, players] = await Promise.all([allServers(), lastPlayers()])
@@ -21,12 +21,12 @@ export type Every = Awaited<ReturnType<typeof everyServer>>
 
 export function liveRow(r: Known, snaps: Map<string, Snapshot>, players: Map<string, number>): LiveRow {
   const l = liveOf(snaps, r.node, r.uuid)
-  return { id: r.id, status: r.status, power: l.power, players: l.power === 'running' ? (players.get(r.pk) ?? null) : l.power === 'unknown' ? null : 0, cpuPct: l.cpuPct, memMiB: l.memMiB, diskMiB: l.diskMiB }
+  return { id: r.id, status: r.status, power: l.power, players: l.power === 'running' ? (players.get(r.pk) ?? null) : l.power === 'unknown' ? null : 0, cpuPct: l.cpuPct, memMiB: l.memMiB, diskMiB: l.diskMiB, waiting: r.waiting }
 }
 
 export const silentNodes = (e: Every) => [...new Set(e.rows.map((r) => r.node))].filter((n) => !e.snaps.get(n)?.ok)
 
-export const worthSaying = (r: LiveRow, silent: boolean) => r.status !== null || !(r.power === 'offline' || (silent && r.power === 'unknown'))
+export const worthSaying = (r: LiveRow, silent: boolean) => r.status !== null || r.waiting || !(r.power === 'offline' || (silent && r.power === 'unknown'))
 
 export function tally(rows: LiveRow[]) {
   const counts: LiveCounts = { running: 0, starting: 0, stopping: 0, offline: 0, crashed: 0, unknown: 0 }

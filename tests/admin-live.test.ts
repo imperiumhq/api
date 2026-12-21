@@ -33,6 +33,8 @@ describe('live state for admins', () => {
     expect((await api('GET', '/admin/live', { cookie: w.admin })).data.servers).toEqual([])
     await sql`update servers set status = 'suspended' where id = ${w.server.id}`
     expect((await api('GET', '/admin/live', { cookie: w.admin })).data.servers).toMatchObject([{ status: 'suspended' }])
+    await sql`update servers set status = null, spec_dirty_at = now() where id = ${w.server.id}`
+    expect((await api('GET', '/admin/live', { cookie: w.admin })).data.servers).toMatchObject([{ status: null, waiting: true }])
   })
 
   test('a node that does not answer is named instead of calling its servers off', async () => {

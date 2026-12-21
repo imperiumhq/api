@@ -208,7 +208,7 @@ export type LocationChoice = { id: Id; short: string; name: string; country: str
 export type SftpDetails = { host: string; port: number; username: string; fingerprint: string | null; ready: boolean; message: string | null }
 
 export type LiveCounts = Record<LivePower, number>
-export type LiveRow = { id: Id; status: ServerStatus; power: LivePower; players: number | null; cpuPct: number; memMiB: number; diskMiB: number }
+export type LiveRow = { id: Id; status: ServerStatus; power: LivePower; players: number | null; cpuPct: number; memMiB: number; diskMiB: number; waiting: boolean }
 export type AdminLive = { at: Time; total: number; newest: Id | null; silent: Id[]; servers: LiveRow[] }
 export type Problem = { id: string; tone: 'bad' | 'warn'; kind: 'crash' | 'node' | 'backup' | 'disk' | 'update' | 'ports' | 'mail'; title: string; body: string; at: Time | null; to: string }
 
