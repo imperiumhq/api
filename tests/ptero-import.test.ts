@@ -218,7 +218,8 @@ describe('an import', () => {
   test('adds to accounts that were here and never changes them', async () => {
     const mine = await user({ username: 'mine', password: 'my-password' })
     await sql`update users set email = 'steve@example.com' where id = ${mine.id}`
-    await user({ username: 'alex' })
+    const other = await user({ username: 'alex' })
+    await sql`update users set email = 'someone@example.com' where id = ${other.id}`
     const r = await ready()
     await run(r.cookie)
     const [u] = await sql`select username::text, admin, (select count(*)::int from servers where owner_id = users.id) as servers from users where id = ${mine.id}`
