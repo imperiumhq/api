@@ -15,7 +15,14 @@ import { runDueSchedules } from './plugins/schedules'
 import { runDueJobs } from './plugins/supervisor'
 import { ApiError } from './lib/http'
 import { expireWork, pruneWork, settleWork } from './lib/work'
-import { finishInstall, finishTransfer, type InstallTarget } from './routes/daemon'
+import { finishTransfer } from './routes/daemon'
+import { pruneNodeData, syncNode, type NodeServer } from './lib/node-sync'
+import { refreshSchedules } from './lib/schedules'
+import { sendRevocations } from './lib/sftp'
+import { dnsJobs } from './lib/subdomains'
+import { compactUsage } from './lib/usage'
+import { sendBroadcasts } from './lib/broadcasts'
+import { closeStale } from './lib/stale'
 import { checkRevocations } from './plugins/verify'
 
 type BanRow = { id: string; server_id: string; player_id: string | null; identifier: string; name: string; uuid: string; short_id: string; identifiers: Record<string, string> | null; node_id: string; game: string; software: string; online: boolean }
@@ -116,40 +123,10 @@ export async function pruneAudit(db: Sql = sql) {
   return gone.length
 }
 
-type DaemonServer = { uuid?: string; state?: string; install_error?: string | null }
-
-async function syncNode(db: Sql, id: string) {
-  let list: DaemonServer[]
-  let version: string | null = null
-  let selfUpdate = false
-  try {
-    const d = await daemonFor(id)
-    const sys = await d.call<{ version?: unknown; features?: unknown }>('GET', '/api/system')
-    if (typeof sys?.version === 'string') version = sys.version.slice(0, 64)
-    selfUpdate = Array.isArray(sys?.features) && sys.features.includes('self-update')
-    list = await d.call<DaemonServer[]>('GET', '/api/servers')
-  } catch {
-    return null
-  }
-  await db`update nodes set last_seen_at = now(), daemon_version = coalesce(${version}, daemon_version), facts = facts || ${{ selfUpdate }} where id = ${id}`
-  if (!Array.isArray(list)) return 0
-  const states = new Map(list.filter((s) => s.uuid).map((s) => [String(s.uuid).toLowerCase(), s]))
-  const waiting = (await db`select id::text, uuid::text, name, owner_id::text, status, installed_at from servers where node_id = ${id} and status = 'installing'
-    and not exists (select 1 from server_work w where w.server_id = servers.id and w.finished_at is null and w.changed_at > now() - interval '1 minute')`) as InstallTarget[]
-  let installed = 0
-  for (const s of waiting) {
-    const d = states.get(s.uuid)
-    if (!d || !d.state || d.state === 'installing') continue
-    await finishInstall(id, s, !d.install_error, d.install_error ?? null)
-    installed++
-  }
-  return installed
-}
-
 const SYNC_WIDTH = 16
 
 export async function syncNodes(db: Sql = sql) {
-  const nodes = await db`select id::text from nodes where token_enc is not null and api_url is not null and not maintenance order by id`
+  const nodes = await db`select id::text from nodes where token_enc is not null and api_url is not null order by id`
   let online = 0
   let installed = 0
   let next = 0
@@ -170,7 +147,7 @@ type Move = { id: string | null; server_id: string; uuid: string; from_node: str
 
 async function onNode(id: string, uuid: string): Promise<boolean | null> {
   try {
-    const list = await (await daemonFor(id)).call<DaemonServer[]>('GET', '/api/servers')
+    const list = await (await daemonFor(id)).call<NodeServer[]>('GET', '/api/servers')
     return Array.isArray(list) ? list.some((s) => String(s?.uuid).toLowerCase() === uuid) : null
   } catch {
     return null
@@ -238,6 +215,26 @@ export async function backups() {
   return { resumed: await resumeBackups(), adopted: await adoptScheduled(), pruned: await pruneBackups(round), cleared: await clearRemovals(round) }
 }
 
+export async function schedules(db: Sql = sql) {
+  return { stale: await refreshSchedules(db) }
+}
+
+export async function usage(db: Sql = sql) {
+  return { packed: await compactUsage(db), ...(await pruneNodeData(db)) }
+}
+
+export async function broadcasts(db: Sql = sql) {
+  return sendBroadcasts(db)
+}
+
+export async function dns(db: Sql = sql) {
+  return dnsJobs(db)
+}
+
+export async function stale(db: Sql = sql) {
+  return closeStale(db)
+}
+
 export async function databases(db: Sql = sql) {
   return databaseJobs(db)
 }
@@ -246,14 +243,14 @@ export async function updates(db: Sql = sql) {
   return updateJobs(db)
 }
 
-export const jobs = { syncNodes, serverWork, updates, backups, databases, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations, importJobs }
+export const jobs = { syncNodes, serverWork, schedules, broadcasts, stale, usage, dns, updates, backups, databases, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations, importJobs }
 
 type Job = (db: Sql) => Promise<unknown>
 type Name = keyof typeof jobs
 
 const MINUTE = 60_000
-export const jobLimits: Partial<Record<Name, number>> = { syncNodes: 2 * MINUTE, backups: 10 * MINUTE, databases: 10 * MINUTE }
-const alone: Name[] = ['backups', 'databases']
+export const jobLimits: Partial<Record<Name, number>> = { syncNodes: 2 * MINUTE, backups: 10 * MINUTE, databases: 10 * MINUTE, dns: 10 * MINUTE }
+const alone: Name[] = ['backups', 'databases', 'dns', 'broadcasts']
 const loops: Name[][] = [(Object.keys(jobs) as Name[]).filter((n) => !alone.includes(n)), ...alone.map((n) => [n])]
 
 const going = new Map<string, Promise<unknown>>()
@@ -285,6 +282,8 @@ export async function runJobs(db: Sql = sql): Promise<Record<string, unknown>> {
   return Object.assign({}, ...(await Promise.all(loops.map((names) => runLoop(names, db)))))
 }
 
+const REVOKE_MS = 3_000
+
 export function startJobs(everyMs = 60_000) {
   const stops = loops.map((names) => {
     let running = false
@@ -301,5 +300,13 @@ export function startJobs(everyMs = 60_000) {
     setTimeout(tick, 5_000)
     return () => clearInterval(timer)
   })
+  let telling = false
+  const revoke = setInterval(async () => {
+    if (telling) return
+    telling = true
+    await sendRevocations().catch((e) => console.error(`SFTP revocations failed: ${e instanceof Error ? e.message : e}`))
+    telling = false
+  }, REVOKE_MS)
+  stops.push(() => clearInterval(revoke))
   return () => stops.forEach((stop) => stop())
 }
