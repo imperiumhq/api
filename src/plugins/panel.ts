@@ -2,12 +2,14 @@ import type { Hono } from 'hono'
 import { INTERNAL, type Auth } from '../lib/auth'
 import { ApiError, bad, str } from '../lib/http'
 import { sql } from '../lib/db'
-import { cleanPath } from '../routes/files'
+import { cleanPath, HOLD } from '../routes/files'
 import { isService } from './identity'
 import type { PluginRow } from './registry'
 import { inScope, scoped, scopedServer, serverFactsMany } from './scope'
 import { LIMITS, PANEL_METHODS, WAIT_STATES, type PanelMethod, type WaitState } from './sdk/server/protocol'
-import { gameRcon } from './game'
+import { gameRcon, providerCommand, type ProviderGrant } from './game'
+import { setSoftware } from './software'
+import { exportContent } from './content-export'
 import { parseHop, resolveDownload } from './redirects'
 
 let app: Hono | undefined
@@ -20,7 +22,7 @@ export const waitStep = { ms: Number(process.env.PLUGIN_WAIT_MS ?? 2000) }
 
 const enc = encodeURIComponent
 
-type Call = { method: 'GET' | 'POST' | 'PUT'; path: string; body?: Record<string, unknown> }
+type Call = { method: 'GET' | 'POST' | 'PUT' | 'PATCH'; path: string; body?: Record<string, unknown> }
 
 type P = Record<string, unknown>
 
@@ -73,6 +75,15 @@ const routes: Partial<Record<PanelMethod, (p: P) => Call>> = {
     if (!file.startsWith(prefix)) throw bad('dir must be a folder that holds the archive.', 'dir')
     return { method: 'POST', path: `/servers/${server(p)}/files/decompress`, body: { root, file: file.slice(prefix.length) } }
   },
+  'files.readBytes': (p) => {
+    const length = p.length === undefined || p.length === null ? LIMITS.readBytes : Number(p.length)
+    if (!Number.isInteger(length) || length < 1 || length > LIMITS.readBytes) throw bad(`length must be a whole number from 1 to ${LIMITS.readBytes}.`, 'length')
+    return { method: 'GET', path: `/servers/${server(p)}/files/bytes${qs({ file: path(p.path), offset: opt(p.offset), length: String(length) })}` }
+  },
+  'servers.backups.create': (p) => ({ method: 'POST', path: `/servers/${server(p)}/backups`, body: { name: p.name, ignored: p.ignored, locked: p.locked } }),
+  'servers.backups.list': (p) => ({ method: 'GET', path: `/servers/${server(p)}/backups` }),
+  'servers.backups.get': (p) => ({ method: 'GET', path: `/servers/${server(p)}/backups/${enc(str(p.backup, 'backup', { max: 20 }))}` }),
+  'databases.list': (p) => ({ method: 'GET', path: `/servers/${server(p)}/databases` }),
   'game.query': (p) => ({ method: 'GET', path: `/servers/${server(p)}/query${qs({ protocol: opt(p.protocol), port: opt(p.port) })}` }),
   'players.list': (p) => ({ method: 'GET', path: `/servers/${server(p)}/players` }),
   'players.get': (p) => ({ method: 'GET', path: `/servers/${server(p)}/players/${player(p)}` }),
@@ -91,9 +102,11 @@ export const permissionFor = (m: PanelMethod) => PANEL_METHODS[m]
 
 export const SKIP_PROVIDER = Symbol('imperium.skip-player-provider')
 
-async function request(call: Call, auth: Auth, opts: { skipProvider?: boolean } = {}): Promise<any> {
+export type CallOpts = { skipProvider?: boolean; provider?: ProviderGrant; holdMs?: number }
+
+async function request(call: Call, auth: Auth, opts: { skipProvider?: boolean; hold?: number } = {}): Promise<any> {
   if (!app) throw new ApiError(503, 'unavailable', 'The panel is still starting.')
-  const res = await app.request(`/api${call.path}`, { method: call.method, headers: call.body ? { 'content-type': 'application/json' } : {}, body: call.body ? JSON.stringify(call.body) : undefined }, { [INTERNAL]: auth, ...(opts.skipProvider ? { [SKIP_PROVIDER]: true } : {}) })
+  const res = await app.request(`/api${call.path}`, { method: call.method, headers: call.body ? { 'content-type': 'application/json' } : {}, body: call.body ? JSON.stringify(call.body) : undefined }, { [INTERNAL]: auth, ...(opts.skipProvider ? { [SKIP_PROVIDER]: true } : {}), ...(opts.hold === undefined ? {} : { [HOLD]: opts.hold }) })
   const text = await res.text()
   let data: any = null
   try {
@@ -110,14 +123,105 @@ async function request(call: Call, auth: Auth, opts: { skipProvider?: boolean } 
 
 const waits = new Map<string, number>()
 
-async function waitFor(row: PluginRow, p: P, auth: Auth) {
-  const state = p.state as WaitState
-  if (!WAIT_STATES.includes(state)) throw bad(`state must be one of ${WAIT_STATES.join(', ')}.`, 'state')
-  const timeout = Math.min(LIMITS.waitFor, Math.max(1000, Number(p.timeout) || 60_000))
+async function waiting<T>(row: PluginRow, fn: () => Promise<T>): Promise<T> {
   const busy = waits.get(row.id) ?? 0
   if (busy >= 16) throw new ApiError(429, 'plugin_busy', 'This plugin is already waiting on 16 servers.')
   waits.set(row.id, busy + 1)
   try {
+    return await fn()
+  } finally {
+    const n = (waits.get(row.id) ?? 1) - 1
+    if (n > 0) waits.set(row.id, n)
+    else waits.delete(row.id)
+  }
+}
+
+const timeoutOf = (v: unknown, most: number, fallback: number) => Math.min(most, Math.max(1000, Number(v) || fallback))
+
+const TASK_WAIT_SECS = 15
+
+const readTask = (p: P, task: string, wait: number, auth: Auth) => request({ method: 'GET', path: `/servers/${server(p)}/files/tasks/${enc(task)}?wait=${wait}` }, auth)
+
+async function waitTask(row: PluginRow, p: P, task: string, timeout: number, auth: Auth) {
+  return waiting(row, async () => {
+    const end = Date.now() + timeout
+    let lost = 0
+    for (;;) {
+      const left = end - Date.now()
+      try {
+        const t = await readTask(p, task, Math.max(0, Math.min(TASK_WAIT_SECS, Math.floor(left / 1000))), auth)
+        lost = 0
+        if (t?.state !== 'running') return t
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.status !== 503 || ++lost > 20) throw e
+      }
+      if (Date.now() + waitStep.ms > end) return readTask(p, task, 0, auth)
+      await Bun.sleep(waitStep.ms)
+    }
+  })
+}
+
+async function finish(row: PluginRow, p: P, r: any, extra: P, auth: Auth, opts: CallOpts) {
+  if (typeof r?.task !== 'string' || r.state !== 'running') return { ...r, ...extra }
+  if (opts.holdMs !== undefined) return { $task: { id: r.task, extra } }
+  const t = await waitTask(row, p, r.task, LIMITS.work, auth)
+  if (t?.state === 'done') return { ...t.result, ...extra }
+  if (t?.state === 'failed') throw new ApiError(502, 'daemon_error', String(t.error ?? 'The node could not finish that.'))
+  throw new ApiError(502, 'too_slow', 'The node is still working on that after an hour.')
+}
+
+async function startTask(row: PluginRow, p: P, auth: Auth) {
+  const { kind, ...rest } = p
+  if (kind !== 'pull' && kind !== 'compress' && kind !== 'decompress') throw bad('kind must be pull, compress or decompress.', 'kind')
+  const call = kind === 'pull' ? (await pullCall(row, rest)).call : routes[`files.${kind}`]!(rest)
+  const r = await request(call, auth, { hold: 0 })
+  if (typeof r?.task === 'string' && r.state === 'running') return { id: r.task, kind, state: 'running', result: null, error: null }
+  return { id: '', kind, state: 'done', result: r, error: null }
+}
+
+async function waitBackup(row: PluginRow, p: P, auth: Auth) {
+  const timeout = timeoutOf(p.timeout, LIMITS.work, 600_000)
+  return waiting(row, async () => {
+    const end = Date.now() + timeout
+    for (;;) {
+      const backup = await request(routes['servers.backups.get']!(p), auth)
+      if (backup?.completedAt || Date.now() + waitStep.ms > end) return { backup, finished: !!backup?.completedAt }
+      await Bun.sleep(waitStep.ms)
+    }
+  })
+}
+
+async function startupImages(p: P, auth: Auth) {
+  const r = await request(routes['servers.startup.get']!(p), auth)
+  const images: { label: string; image: string }[] = Array.isArray(r?.images) ? r.images : []
+  return { image: String(r?.image ?? ''), images, listed: images.some((x) => x.image === r?.image) }
+}
+
+async function setImage(row: PluginRow, p: P, auth: Auth) {
+  const wanted = str(p.image, 'image', { max: 255 })
+  const { images } = await startupImages(p, auth)
+  const hit = images.find((x) => x.image === wanted || x.label === wanted)
+  if (hit) return request({ method: 'PUT', path: `/servers/${server(p)}/startup/image`, body: { image: hit.image } }, auth)
+  if (!row.granted.includes('servers.startup.admin')) throw new ApiError(403, 'plugin_permission', "That image is not on this template's list, and this plugin does not have the servers.startup.admin permission.")
+  if (!auth.user.admin) throw new ApiError(403, 'forbidden', "Only an admin can use an image that is not on this template's list.")
+  if (!/^[a-z0-9][A-Za-z0-9._:/@-]*$/.test(wanted)) throw bad('image must be a container image like ghcr.io/imperiumhq/java:21.', 'image')
+  const r = await request({ method: 'PATCH', path: `/admin/servers/${server(p)}`, body: { image: wanted } }, auth)
+  if (r?.synced === false) throw new ApiError(502, 'not_synced', 'The image was saved, but the node did not take it yet.')
+  return { image: wanted, label: null }
+}
+
+async function databaseList(row: PluginRow, p: P, auth: Auth) {
+  const r = await request(routes['databases.list']!(p), auth)
+  const reveal = row.granted.includes('databases.passwords')
+  const items: P[] = Array.isArray(r?.items) ? r.items : []
+  return { items: items.map((d) => ({ id: d.id, name: d.name, username: d.username, host: d.host, port: d.port, password: reveal && typeof d.password === 'string' ? d.password : null })) }
+}
+
+async function waitFor(row: PluginRow, p: P, auth: Auth) {
+  const state = p.state as WaitState
+  if (!WAIT_STATES.includes(state)) throw bad(`state must be one of ${WAIT_STATES.join(', ')}.`, 'state')
+  const timeout = timeoutOf(p.timeout, LIMITS.waitFor, 60_000)
+  return waiting(row, async () => {
     const end = Date.now() + timeout
     for (;;) {
       const s = await request({ method: 'GET', path: `/servers/${server(p)}?live=1` }, auth)
@@ -126,11 +230,7 @@ async function waitFor(row: PluginRow, p: P, auth: Auth) {
       if (now === 'install_failed' || Date.now() + waitStep.ms > end) return { state: now, reached: false }
       await Bun.sleep(waitStep.ms)
     }
-  } finally {
-    const n = (waits.get(row.id) ?? 1) - 1
-    if (n > 0) waits.set(row.id, n)
-    else waits.delete(row.id)
-  }
+  })
 }
 
 const join = (dir: string, name: string) => (dir === '/' ? `/${name}` : `${dir}/${name}`)
@@ -172,15 +272,20 @@ async function stat(p: P, auth: Auth) {
 
 const HEX = { sha256: /^[0-9a-fA-F]{64}$/, sha512: /^[0-9a-fA-F]{128}$/ }
 
-async function pull(row: PluginRow, p: P, auth: Auth) {
+async function pullCall(row: PluginRow, p: P): Promise<{ call: Call; url: string; redirects: number }> {
   const raw = typeof p.url === 'string' ? p.url : ''
   parseHop(raw)
   for (const k of ['sha256', 'sha512'] as const) if (p[k] !== undefined && (typeof p[k] !== 'string' || !HEX[k].test(p[k] as string))) throw bad(`${k} must be a hex digest.`, k)
   const name = p.name === undefined || p.name === null || p.name === '' ? undefined : str(p.name, 'name', { max: 255 })
   const root = dir(p.dir)
   const { url, hops } = await resolveDownload(row, raw)
-  const r = await request({ method: 'POST', path: `/servers/${server(p)}/files/pull`, body: { root, url: url.toString(), fileName: name, sha256: p.sha256, sha512: p.sha512 } }, auth)
-  return { path: r?.path ?? null, bytes: r?.bytes ?? null, verified: r?.verified === true, url: url.toString(), redirects: hops.length - 1 }
+  return { call: { method: 'POST', path: `/servers/${server(p)}/files/pull`, body: { root, url: url.toString(), fileName: name, sha256: p.sha256, sha512: p.sha512 } }, url: url.toString(), redirects: hops.length - 1 }
+}
+
+async function pull(row: PluginRow, p: P, auth: Auth, opts: CallOpts) {
+  const { call, url, redirects } = await pullCall(row, p)
+  const r = await finish(row, p, await request(call, auth, { hold: opts.holdMs }), { url, redirects }, auth, opts)
+  return '$task' in r ? r : { path: r.path ?? null, bytes: r.bytes ?? null, verified: r.verified === true, url, redirects }
 }
 
 function writeBytes(p: P, auth: Auth) {
@@ -233,7 +338,7 @@ async function variables(row: PluginRow, method: 'servers.variables.get' | 'serv
   return r?.variables ?? []
 }
 
-export async function panelCall(row: PluginRow, method: PanelMethod, params: P, auth: Auth, opts: { skipProvider?: boolean } = {}): Promise<unknown> {
+export async function panelCall(row: PluginRow, method: PanelMethod, params: P, auth: Auth, opts: CallOpts = {}): Promise<unknown> {
   if (!params || typeof params !== 'object' || Array.isArray(params)) throw bad('params must be an object.', 'params')
   if (method === 'servers.list') {
     const list = await request({ method: 'GET', path: isService(auth) ? '/servers?live=1&all=1' : '/servers?live=1' }, auth)
@@ -248,7 +353,7 @@ export async function panelCall(row: PluginRow, method: PanelMethod, params: P, 
   if (method === 'users.list' || method === 'nodes.list') return request(routes[method]!(params), auth)
   if (method === 'console.socket' && isService(auth)) throw new ApiError(403, 'plugin_permission', 'Background plugin code cannot open a live console. Use console.logs.')
   const facts = await scopedServer(row.manifest, params.server)
-  const p = { ...params, server: facts.id }
+  const p: P = { ...params, server: facts.id }
   switch (method) {
     case 'servers.waitFor':
       return waitFor(row, p, auth)
@@ -260,18 +365,48 @@ export async function panelCall(row: PluginRow, method: PanelMethod, params: P, 
     case 'files.list':
       return list(p, auth)
     case 'files.pull':
-      return pull(row, p, auth)
+      return pull(row, p, auth, opts)
+    case 'files.compress':
+    case 'files.decompress':
+      return finish(row, p, await request(routes[method]!(p), auth, { hold: opts.holdMs }), {}, auth, opts)
+    case 'files.task.start':
+      return startTask(row, p, auth)
+    case 'files.task.get':
+      return readTask(p, str(p.task, 'task', { max: 64 }), Math.min(TASK_WAIT_SECS, Math.max(0, Math.floor(Number(p.wait) || 0))), auth)
+    case 'files.task.wait':
+      return waitTask(row, p, str(p.task, 'task', { max: 64 }), timeoutOf(p.timeout, LIMITS.work, 600_000), auth)
+    case 'files.readBytes': {
+      const { file: _f, ...r } = await request(routes[method]!(p), auth)
+      return r
+    }
+    case 'servers.backups.create':
+      return request(routes[method]!(p), auth, { hold: opts.holdMs ?? 5000 })
+    case 'servers.backups.wait':
+      return waitBackup(row, p, auth)
+    case 'servers.startup.images':
+      return startupImages(p, auth)
+    case 'servers.startup.setImage':
+      return setImage(row, p, auth)
+    case 'servers.setSoftware':
+      return setSoftware(row, facts, p, auth)
+    case 'servers.content.export':
+      return exportContent(row, facts, auth)
+    case 'databases.list':
+      return databaseList(row, p, auth)
+    case 'console.send':
+      if (opts.provider) return providerCommand(row, facts, p, auth, opts.provider)
+      break
     case 'files.writeBytes':
       return writeBytes(p, auth)
     case 'files.delete':
       return remove(p, auth)
     case 'game.rcon':
-      return gameRcon(row, facts, p, auth)
+      return gameRcon(row, facts, p, auth, opts.provider)
     case 'servers.startup.get': {
       const r = await request(routes[method]!(p), auth)
       const [t] = await sql`select t.install_image, t.install_entry, t.install_script from servers s join templates t on t.id = s.template_id where s.id = ${facts.pk}`
       return { ...r, install: { image: t?.install_image ?? null, entrypoint: t?.install_entry ?? null, script: t?.install_script ?? null, readOnly: true } }
     }
   }
-  return request(routes[method]!(p), auth, method.startsWith('players.') ? opts : {})
+  return request(routes[method]!(p), auth, method.startsWith('players.') ? { skipProvider: opts.skipProvider } : {})
 }

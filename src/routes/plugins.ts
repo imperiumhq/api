@@ -109,6 +109,8 @@ plugins.get('/plugins/:id/img', async (c) => {
   })
 })
 
+const CLIENT_HOLD = 8000
+
 const CLIENT_STORAGE = ['storage.get', 'storage.set', 'storage.delete', 'storage.list'] as const
 
 async function serverAccess(userId: string, admin: boolean, f: ServerFacts) {
@@ -162,7 +164,7 @@ async function clientRpc(c: Context, row: PluginRow, method: unknown, params: Re
   if (!isPanelMethod(method)) throw new ApiError(422, 'invalid', `${String(method)} is not a plugin method.`, 'method')
   const perm = permissionFor(method)
   if (!row.granted.includes(perm)) throw deny(perm)
-  return panelCall(row, method, params, auth)
+  return panelCall(row, method, params, auth, { holdMs: CLIENT_HOLD })
 }
 
 plugins.get('/servers/:id/plugins', async (c) => {
