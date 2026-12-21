@@ -47,7 +47,7 @@ const games: Record<string, Asked> = {
   insurgencysandstorm: separate,
 }
 
-const VARS = ['QUERY_PORT', 'SERVER_QUERY_PORT', 'STEAM_QUERY_PORT', 'QUERYPORT', 'STEAMQUERYPORT', 'STEAM_QUERYPORT', 'SOURCE_QUERY_PORT', 'A2S_PORT', 'RCON_QUERY_PORT']
+export const QUERY_VARS = ['QUERY_PORT', 'SERVER_QUERY_PORT', 'STEAM_QUERY_PORT', 'QUERYPORT', 'STEAMQUERYPORT', 'STEAM_QUERYPORT', 'SOURCE_QUERY_PORT', 'A2S_PORT', 'RCON_QUERY_PORT']
 
 const nukkits = ['bedrock', 'bds', 'nukkit', 'powernukkitx', 'pocketmine']
 
@@ -61,7 +61,7 @@ export function queryPlan(s: { game: string; software: string }, env: Record<str
   const asked = askedOf(s.game, s.software)
   if (!asked || main === undefined) return null
   if (asked.protocol !== 'source') return { protocol: asked.protocol, port: main }
-  for (const name of VARS) {
+  for (const name of QUERY_VARS) {
     const port = Number(env[name])
     if (Number.isInteger(port) && port > 0) return ports.includes(port) ? { protocol: 'source', port } : null
   }
