@@ -176,3 +176,23 @@ automation.get('/servers/:id/schedules/:schedule/runs', async (c) => {
   const rows = await sql`select id::text, started_at, finished_at, ok, skipped, error from schedule_runs where schedule_id = ${row.id} order by started_at desc limit 50`
   return c.json({ items: rows.map((r: any) => ({ id: r.id, startedAt: iso(r.started_at), finishedAt: iso(r.finished_at), ok: r.ok, skipped: r.skipped, error: r.error })) })
 })
+
+export function checkBackupPlan(v: unknown): { cron: string; timezone: string } {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw bad('backup needs a time, like { "cron": "0 4 * * *" }.', 'backup')
+  const o = v as Record<string, unknown>
+  let cron: string
+  try {
+    cron = normalise(str(o.cron, 'backup.cron', { max: 200 }))
+  } catch (e) {
+    if (e instanceof CronError) throw bad(e.message, 'backup.cron')
+    throw e
+  }
+  const timezone = o.timezone === undefined || o.timezone === null || o.timezone === '' ? 'UTC' : str(o.timezone, 'backup.timezone', { max: 64 })
+  if (!validTimezone(timezone)) throw bad('That timezone is not one we know. Use a name like Europe/Berlin.', 'backup.timezone')
+  return { cron, timezone }
+}
+
+export async function firstBackup(tx: Sql, serverId: string, plan: { cron: string; timezone: string }) {
+  const [r] = await tx`insert into schedules (server_id, name, cron, timezone, next_run_at, waiting_since) values (${serverId}, 'Backup', ${plan.cron}, ${plan.timezone}, ${nextRun(plan.cron, plan.timezone, new Date())}, now()) returning id::text`
+  await tx`insert into schedule_steps (schedule_id, sort, action, payload) values (${r.id}, 0, 'backup', '')`
+}

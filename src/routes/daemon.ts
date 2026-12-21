@@ -107,8 +107,11 @@ async function mine(nodeId: string, uuid: string) {
   return s
 }
 
-async function startAfterInstall(nodeId: string, serverId: string, uuid: string) {
-  await (await daemonFor(nodeId)).call('POST', `/api/servers/${uuid}/power`, { action: 'start' })
+async function startAfterInstall(nodeId: string, serverId: string, uuid: string, next: { eula: boolean; start: boolean }) {
+  const d = await daemonFor(nodeId)
+  if (next.eula) await d.raw('POST', `/api/servers/${uuid}/files/write`, 'eula=true\n', { file: 'eula.txt' })
+  if (!next.start) return
+  await d.call('POST', `/api/servers/${uuid}/power`, { action: 'start' })
   await sql`insert into activity (server_id, actor_kind, event, properties) values (${serverId}, 'system', 'server.power.start', ${{ after: 'install' }})`
 }
 
@@ -126,20 +129,22 @@ export type InstallTarget = { id: string; uuid: string; name: string; owner_id: 
 export async function finishInstall(nodeId: string, s: InstallTarget, ok: boolean, error: string | null) {
   const reinstall = !!s.installed_at
   const boot = await sql.begin(async (tx) => {
-    const [flag] = await tx`update servers set start_on_install = false where id = ${s.id} and start_on_install returning id`
-    const starting = !!flag && ok && !reinstall && s.status !== 'suspended'
-    if (ok) await tx`update servers set status = case when status in ('installing', 'install_failed', 'reinstall_failed') then null else status end, installed_at = now(), updated_at = now() where id = ${s.id}`
-    else await tx`update servers set status = case when status in ('installing', 'install_failed', 'reinstall_failed') or status is null then ${reinstall ? 'reinstall_failed' : 'install_failed'} else status end, updated_at = now() where id = ${s.id}`
+    const [flag] = await tx`with was as (select id, start_on_install, accept_eula, status from servers where id = ${s.id} for update)
+      update servers set start_on_install = false, accept_eula = case when ${ok} then false else servers.accept_eula end from was where servers.id = was.id returning was.start_on_install as start, was.accept_eula as eula, was.status`
+    const starting = !!flag?.start && ok && !reinstall && flag.status !== 'suspended'
+    const eula = !!flag?.eula && ok
+    if (ok) await tx`update servers set status = case when status in ('installing', 'install_failed', 'reinstall_failed') then null else status end, suspended_from = null, installed_at = now(), updated_at = now() where id = ${s.id}`
+    else await tx`update servers set status = case when status in ('installing', 'install_failed', 'reinstall_failed') or status is null then ${reinstall ? 'reinstall_failed' : 'install_failed'} else status end, suspended_from = case when status = 'suspended' then ${reinstall ? 'reinstall_failed' : 'install_failed'} end, updated_at = now() where id = ${s.id}`
     await settleWork(tx as unknown as Sql, s.id, 'installing', ok, error ?? 'The install script failed. Check the console for details.')
     await tx`insert into activity (server_id, actor_kind, event, properties) values (${s.id}, 'daemon', ${ok ? 'server.installed' : 'server.install_failed'}, ${error ? { error } : {}})`
     await tx`insert into notifications (user_id, server_id, kind, title, body) values (${s.owner_id}, ${s.id}, 'update',
       ${ok ? `${s.name} is ready` : `${s.name} could not ${reinstall ? 'reinstall' : 'install'}`},
       ${ok ? (reinstall ? 'The reinstall finished. You can start it now.' : starting ? 'The install finished. It is starting now.' : 'The install finished. You can start it now.') : `The install script failed${error ? `: ${error}` : '.'} Check the console for details.`})`
-    return starting
+    return { start: starting, eula }
   })
   const [ref] = s.short_id ? [{ short_id: s.short_id }] : await sql`select short_id from servers where id = ${s.id}`
   if (ref) emit('server.installed', { server: ref.short_id, uuid: s.uuid, name: s.name, ok, reinstall, error })
-  if (boot) startAfterInstall(nodeId, s.id, s.uuid).catch(() => {})
+  if (boot.start || boot.eula) startAfterInstall(nodeId, s.id, s.uuid, boot).catch(() => {})
 }
 
 link.post('/daemon/servers/:uuid/backups/:backup', async (c) => {
