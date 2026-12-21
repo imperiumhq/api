@@ -1,3 +1,5 @@
+import { readOnly } from '../demo/guard'
+import { isDemo } from '../demo/mode'
 import type { Auth } from '../lib/auth'
 import { sql } from '../lib/db'
 import { ApiError } from '../lib/http'
@@ -36,6 +38,7 @@ export async function rconTarget(row: PluginRow, f: ServerFacts) {
 }
 
 export async function gameRcon(row: PluginRow, f: ServerFacts, params: Record<string, unknown>, auth: Auth) {
+  if (isDemo()) throw readOnly()
   const command = cleanCommand(params.command)
   const a = await accessFor(auth, f.id, 'console.send')
   limit(`plugin-rcon:${row.id}:${f.pk}`, 120, 60_000)

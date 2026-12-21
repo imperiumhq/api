@@ -1,4 +1,6 @@
 import { allPermissions, type Permission } from '../../contract/permissions'
+import { readOnly } from '../demo/guard'
+import { isDemo } from '../demo/mode'
 import type { Auth } from '../lib/auth'
 import { nextRun, normalise, validTimezone } from '../lib/cron'
 import { sql } from '../lib/db'
@@ -39,6 +41,7 @@ const select = sql`select s.id::text, v.short_id, s.key, s.cron, s.timezone, s.p
 const isUser = (auth: Auth | null): auth is Auth => !!auth && !auth.user.plugin
 
 export async function setSchedule(row: PluginRow, auth: Auth | null, p: Record<string, unknown>) {
+  if (isDemo()) throw readOnly()
   const f = await scopedServer(row.manifest, p.server)
   const k = key(p.key)
   if (typeof p.cron !== 'string') throw new ApiError(422, 'invalid', 'cron must be text like "0 4 * * *".', 'cron')
@@ -82,6 +85,7 @@ export async function listSchedules(row: PluginRow, p: Record<string, unknown>) 
 }
 
 export async function deleteSchedule(row: PluginRow, auth: Auth | null, p: Record<string, unknown>) {
+  if (isDemo()) throw readOnly()
   const f = await scopedServer(row.manifest, p.server)
   if (isUser(auth)) await accessFor(auth, f.id)
   await sql`delete from plugin_schedules where plugin_id = ${row.id} and server_id = ${f.pk} and key = ${key(p.key)}`
