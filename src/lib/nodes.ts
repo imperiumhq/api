@@ -1,10 +1,18 @@
 import { isIP } from 'node:net'
+import { hash, seal, token } from './crypto'
 import { sql, type Sql } from './db'
 import { bad } from './http'
+import { TOKEN_PREFIX } from './node-sign'
 
 export const ONLINE = '2 minutes'
 
 export const unreserved = sql`not exists (select 1 from server_transfers held where held.allocation_id = allocations.id and held.finished_at is null)`
+
+export async function newEnrolToken(nodeId: string | null, actorId: string, db: Sql = sql) {
+  const t = TOKEN_PREFIX + token()
+  const [row] = await db`insert into node_enrol_tokens (token_hash, token_enc, node_id, created_by, expires_at) values (${hash(t)}, ${await seal(t)}, ${nodeId}, ${actorId}, now() + interval '1 hour') returning expires_at`
+  return { token: t, expiresAt: row.expires_at as Date }
+}
 
 export type Usage = { node_id: string; memory_used: number; disk_used: number; servers: number }
 

@@ -1,14 +1,16 @@
 import { isIP } from 'node:net'
 import { Hono } from 'hono'
 import { admin as requireAdmin } from '../../lib/auth'
-import { hash, token } from '../../lib/crypto'
 import { sql, type Sql } from '../../lib/db'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
-import { ONLINE, ip, parsePorts, unreserved, usage } from '../../lib/nodes'
+import { ONLINE, ip, newEnrolToken, parsePorts, unreserved, usage } from '../../lib/nodes'
 import { featuresOf, nodeCan } from '../../lib/node-features'
 import { privateIp } from '../../lib/remote'
 import { httpUrl, panelUrl } from '../../lib/settings'
 import { daemonFor } from '../../daemon/client'
+import { isDemo } from '../../demo/mode'
+import { connectionOf, fingerprintOf, onThisMachine } from '../../daemon/place'
+import { changeKey, troubleOf } from '../../daemon/secure'
 import { LIVE_TIMEOUT_MS } from '../../lib/server-view'
 import { deliverSpecs, queueSpecs } from '../../lib/spec'
 import { audit, idParam, iso, isObj, list, optId } from './common'
@@ -38,16 +40,27 @@ const nodeRow = (n: any, u?: { memory: number; disk: number; servers: number }, 
   servers: u?.servers ?? 0,
   allocations: a ?? { total: 0, used: 0 },
   sftpPort: n.sftp_port,
-  sftp: isObj(n.facts?.sftp) ? { enabled: n.facts.sftp.enabled !== false, port: n.sftp_port ?? n.facts.sftp.port ?? 2022, fingerprint: n.facts.sftp.fingerprint ?? null } : null,
+  sftp: isObj(n.facts?.sftp) ? { enabled: n.facts.sftp.enabled !== false, port: n.sftp_port ?? n.facts.sftp.port ?? 2022, fingerprint: n.facts.sftp.fingerprint ?? null, passwords: n.facts.sftp.passwords ?? null } : null,
   host: isObj(n.facts?.host) ? n.facts.host : null,
   reported: isObj(n.facts?.reported) ? n.facts.reported : null,
   containerRuntime: typeof n.facts?.containerRuntime === 'boolean' ? n.facts.containerRuntime : null,
   features: featuresOf(n.facts) ?? [],
   offlineSince: iso(n.offline_since),
   waiting: n.waiting ?? 0,
-  insecure: plainHttp(n.api_url),
+  insecure: !n.tls_cert && plainHttp(n.api_url),
+  connection: connection(n),
   createdAt: iso(n.created_at),
 })
+
+function connection(n: any) {
+  const state = connectionOf(n.api_url, n.tls_cert)
+  if (!state || !n.linked || isDemo()) return null
+  const trouble = troubleOf(n.id)
+  const why = state === 'encrypted' ? (trouble === 'certificate' ? trouble : null) : state === 'open' ? (trouble ?? (featuresOf(n.facts)?.includes('tls') ? 'soon' : 'old_daemon')) : null
+  return { state, why, fingerprint: n.tls_cert ? fingerprintOf(n.tls_cert) : null, since: iso(n.encrypted_at), keyChangedAt: iso(n.key_changed_at) }
+}
+
+const openPanel = (url: string) => /^http:/i.test(url) && !onThisMachine(url)
 
 function plainHttp(url: string | null) {
   if (!url) return false
@@ -63,7 +76,7 @@ function plainHttp(url: string | null) {
 const select = (id: string | null) => sql`
   select n.id::text, n.uuid::text, n.name, n.fqdn, n.location_id::text, l.short as location_short, l.name as location_name, n.public, n.maintenance,
     n.token_enc is not null as linked, n.api_url, n.daemon_version, n.last_seen_at, n.last_seen_at > now() - ${ONLINE}::interval as online,
-    n.memory_mib, n.memory_over, n.disk_mib, n.disk_over, n.cpu_threads, n.facts, n.created_at, n.sftp_port, n.offline_since,
+    n.memory_mib, n.memory_over, n.disk_mib, n.disk_over, n.cpu_threads, n.facts, n.created_at, n.sftp_port, n.offline_since, n.tls_cert, n.encrypted_at, n.key_changed_at,
     ((select count(*) from servers s where s.node_id = n.id and s.spec_dirty_at is not null) + (select count(*) from node_removals x where x.node_id = n.id))::int as waiting
   from nodes n left join locations l on l.id = n.location_id
   where (${id}::bigint is null or n.id = ${id}::bigint) order by n.name`
@@ -146,11 +159,10 @@ nodes.post('/admin/nodes/enrol-token', async (c) => {
     if (!n) throw bad('That node was not found.', 'node')
     name = n.name
   }
-  const t = token()
-  const [row] = await sql`insert into node_enrol_tokens (token_hash, node_id, created_by, expires_at) values (${hash(t)}, ${nodeId}, ${actor.id}, now() + interval '1 hour') returning expires_at`
-  await audit(c, 'nodes.enrol_token', name || 'new node', null, { node: nodeId, expiresAt: iso(row.expires_at) })
+  const { token: t, expiresAt } = await newEnrolToken(nodeId, actor.id)
+  await audit(c, 'nodes.enrol_token', name || 'new node', null, { node: nodeId, expiresAt: iso(expiresAt) })
   const panel = await panelUrl(new URL(c.req.url).origin)
-  return c.json({ token: t, expiresAt: iso(row.expires_at), node: nodeId, command: `curl -fsSL rcon.sh | sudo sh -s -- --token=${t} --panel=${panel}` }, 201)
+  return c.json({ token: t, expiresAt: iso(expiresAt), node: nodeId, panelOpen: openPanel(panel), command: `curl -fsSL rcon.sh | sudo sh -s -- --token=${t} --panel=${panel}` }, 201)
 })
 
 nodes.get('/admin/nodes/:node', async (c) => {
@@ -174,6 +186,7 @@ nodes.get('/admin/nodes/:node', async (c) => {
   }
   return c.json({
     ...n,
+    panelOpen: openPanel(await panelUrl(new URL(c.req.url).origin)),
     status,
     online: !!system,
     system,
@@ -186,6 +199,7 @@ nodes.patch('/admin/nodes/:node', async (c) => {
   const id = idParam(c, 'node', 'Node')
   const before = await one(id)
   const i = await nodeInput(await body(c), false)
+  if (i.apiUrl && before.connection?.state === 'encrypted') i.apiUrl = i.apiUrl.replace(/^http:/i, 'https:')
   if (i.name && i.name !== before.name) {
     const [dupe] = await sql`select 1 from nodes where name = ${i.name} and id <> ${id}`
     if (dupe) throw conflict('A node with that name already exists.')
@@ -358,6 +372,29 @@ nodes.get('/admin/nodes/:node/logs', async (c) => {
   const r = await (await daemonFor(id)).call<{ lines?: unknown }>('GET', '/api/system/logs', undefined, { lines: String(lines), level }, 15_000)
   const items = (Array.isArray(r?.lines) ? r.lines : []).filter(isObj).map((l) => ({ at: typeof l.at === 'number' ? iso(new Date(l.at * 1000)) : null, level: String(l.level ?? ''), message: String(l.message ?? '').slice(0, 4000) }))
   return c.json({ lines: items })
+})
+
+nodes.post('/admin/nodes/:node/key', async (c) => {
+  requireAdmin(c)
+  const id = idParam(c, 'node', 'Node')
+  const n = await one(id)
+  if (!n.linked) throw conflict(`${n.name} has not finished connecting yet.`)
+  await changeKey(id, true)
+  await audit(c, 'nodes.key_changed', n.name, undefined, {})
+  return c.json(await one(id))
+})
+
+nodes.put('/admin/nodes/:node/sftp-passwords', async (c) => {
+  requireAdmin(c)
+  const id = idParam(c, 'node', 'Node')
+  const unencrypted = bool((await body(c)).unencrypted, 'unencrypted')
+  const n = await one(id)
+  if (!(await nodeCan(id, 'tls'))) throw new ApiError(409, 'not_supported', 'The daemon on this node is too old for this setting. Update the node first.')
+  if (n.connection?.state === 'open') throw conflict('The connection to this node is not encrypted yet, so this can not be changed safely.')
+  await (await daemonFor(id)).call('PUT', '/api/system/sftp-passwords', { unencrypted }, undefined, 15_000)
+  if (n.sftp?.passwords && n.sftp.passwords !== 'safe') await sql`update nodes set facts = jsonb_set(facts, '{sftp,passwords}', ${JSON.stringify(unencrypted ? 'allowed' : 'refused')}::text::jsonb) where id = ${id}`
+  await audit(c, unencrypted ? 'nodes.sftp_passwords_allowed' : 'nodes.sftp_passwords_refused', n.name, undefined, { unencrypted })
+  return c.json(await one(id))
 })
 
 nodes.post('/admin/nodes/:node/sync', async (c) => {
