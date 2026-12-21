@@ -159,13 +159,15 @@ describe('mapping', () => {
     expect(serverOf({ id: '1', uuid: '../../etc' })).toBeNull()
   })
 
-  test('mounts are only brought when no other server would gain them', () => {
-    const servers = [{ id: '1', egg_id: '1', node_id: '1' }, { id: '2', egg_id: '1', node_id: '1' }]
+  test('mounts keep to the servers that have them, and stay out of system folders', () => {
     const t = { mounts: [{ id: '1', name: 'maps', source: '/srv/maps/', target: '/home/container/maps', read_only: '1', user_mountable: '0' }], egg_mount: [{ mount_id: '1', egg_id: '1' }], mount_node: [{ mount_id: '1', node_id: '1' }], mount_server: [{ mount_id: '1', server_id: '1' }] }
     const [m] = mountsOf(t)
-    expect(mountTrouble(m!, servers)).toContain('only some')
-    expect(mountTrouble({ ...m!, servers: ['1', '2'] }, servers)).toBeNull()
-    expect(mountTrouble({ ...m!, servers: ['1', '2'], source: '/var/lib/pterodactyl/volumes' }, servers)).toContain('may not')
+    expect(m).toMatchObject({ source: '/srv/maps', servers: ['1'], nodes: ['1'], readOnly: true })
+    expect(mountTrouble(m!)).toBeNull()
+    expect(mountTrouble({ ...m!, servers: [] })).toContain('no server')
+    expect(mountTrouble({ ...m!, source: '/var/lib/pterodactyl/volumes' })).toContain('may not')
+    expect(mountTrouble({ ...m!, source: '/var' })).toContain('may not')
+    expect(mountTrouble({ ...m!, target: '/home/container' })).toContain('cover')
   })
 
   test('activity names', () => {

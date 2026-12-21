@@ -21,13 +21,14 @@ export type Existing = {
   hosts: { id: string; host: string; port: number; username: string }[]
   mounts: { id: string; name: string }[]
   held: Set<string>
+  moved: { machines: Set<string>; servers: Set<string> }
   links: Map<string, Link>
 }
 
 export const linkKey = (kind: string, ref: string) => `${kind}\0${ref}`
 
 export async function existing(db: Sql = sql): Promise<Existing> {
-  const [users, nodes, locations, templates, vars, servers, hosts, mounts, held, links] = await Promise.all([
+  const [users, nodes, locations, templates, vars, servers, hosts, mounts, held, links, moved] = await Promise.all([
     db`select id::text, uuid::text, username::text, email::text from users`,
     db`select id::text, uuid::text, name, lower(fqdn) as fqdn, token_enc is not null as linked from nodes`,
     db`select id::text, short from locations`,
@@ -38,6 +39,7 @@ export async function existing(db: Sql = sql): Promise<Existing> {
     db`select id::text, name from mounts`,
     db`select lower(n.fqdn) as fqdn, a.port, n.uuid::text from allocations a join nodes n on n.id = a.node_id where a.server_id is not null`,
     db`select kind, ref, target::text, created, print from ptero_links`,
+    db`select node_id::text as node, array(select key from jsonb_each(t.servers) where value ->> 'state' = 'imperium') as servers from ptero_takeovers t where state <> 'done'`,
   ])
   const envs = group(vars as unknown as Row[], 'template_id')
   return {
@@ -49,13 +51,14 @@ export async function existing(db: Sql = sql): Promise<Existing> {
     hosts: hosts.map((h: any) => ({ ...h, port: Number(h.port) })),
     mounts: mounts as Existing['mounts'],
     held: new Set(held.map((h: any) => `${h.fqdn}:${h.port}:${h.uuid}`)),
+    moved: { machines: new Set(moved.map((m: any) => m.node as string)), servers: new Set(moved.flatMap((m: any) => [...m.servers] as string[])) },
     links: new Map(links.map((l: any) => [linkKey(l.kind, l.ref), { target: l.target, created: l.created, print: l.print }])),
   }
 }
 
 export type Item<T> = T & { ref: string; match: string | null }
 export type PlanUser = Item<{ id: string; uuid: string; username: string; email: string; name: string; password: string | null; totp: string | null; admin: boolean; locale: string; timeZone: string; suspended: Date | null; created: Date | null; renamed: boolean }>
-export type PlanServer = Item<{ id: string; row: ServerMap; owner: string; node: string; egg: string; short: string | null; allocation: string | null; values: { env: string; value: string }[]; members: { user: string; permissions: Permission[] }[]; schedules: { id: string; plan: SchedulePlan }[]; databases: { host: string; name: string; username: string; password: string; remote: string }[]; backups: { uuid: string; name: string; bytes: number; locked: boolean; ignored: string[]; stored: boolean; created: Date; completed: Date }[]; created: Date | null; onImperium: boolean }>
+export type PlanServer = Item<{ id: string; row: ServerMap; owner: string; node: string; egg: string; short: string | null; allocation: string | null; values: { env: string; value: string }[]; members: { user: string; permissions: Permission[] }[]; schedules: { id: string; plan: SchedulePlan }[]; databases: { host: string; name: string; username: string; password: string; remote: string }[]; mounts: string[]; backups: { uuid: string; name: string; bytes: number; locked: boolean; ignored: string[]; stored: boolean; created: Date; completed: Date }[]; created: Date | null; onImperium: boolean }>
 export type Plan = {
   flavour: Flavour
   key: KeyState
@@ -63,7 +66,7 @@ export type Plan = {
   eggs: Item<{ egg: Egg; name: string }>[]
   users: PlanUser[]
   keys: { user: string; name: string; publicKey: string; fingerprint: string; ref: string }[]
-  nodes: Item<{ id: string; uuid: string; name: string; fqdn: string; location: string | null; public: boolean; memory: number; memoryOver: number; disk: number; diskOver: number; created: Date | null }>[]
+  nodes: Item<{ id: string; uuid: string; name: string; fqdn: string; location: string | null; public: boolean; memory: number; memoryOver: number; disk: number; diskOver: number; sftp: number | null; created: Date | null }>[]
   allocations: Map<string, Row[]>
   hosts: Item<{ id: string; name: string; host: string; port: number; username: string; password: string; max: number | null; node: string | null }>[]
   mounts: Item<{ mount: MountRow }>[]
@@ -265,7 +268,7 @@ export function planImport(t: Tables, keys: OldKeys | null, choice: Choice, now:
     const name = match?.name ?? free(given, nodeNames, 64)
     if (!match && name !== given) p.add('note', 'nodes', 'Some nodes get another name', 'Imperium already has a node with that name.', `${given} becomes ${name}`)
     if (yes(n.behind_proxy)) p.add('warn', 'nodes', 'Some nodes sit behind a proxy', 'The panel has to reach the Imperium daemon there on its own port. Open that port, or point the proxy at it.', given)
-    nodes.push({ id: n.id!, ref: uuid, match: match?.id ?? null, uuid, name, fqdn, location: n.location_id, public: n.public === undefined ? true : yes(n.public), memory: Math.max(0, num(n.memory)), memoryOver: Math.min(1000, Math.max(-1, num(n.memory_overallocate))), disk: Math.max(0, num(n.disk)), diskOver: Math.min(1000, Math.max(-1, num(n.disk_overallocate))), created: when(n.created_at) })
+    nodes.push({ id: n.id!, ref: uuid, match: match?.id ?? null, uuid, name, fqdn, location: n.location_id, public: n.public === undefined ? true : yes(n.public), memory: Math.max(0, num(n.memory)), memoryOver: Math.min(1000, Math.max(-1, num(n.memory_overallocate))), disk: Math.max(0, num(n.disk)), diskOver: Math.min(1000, Math.max(-1, num(n.disk_overallocate))), sftp: num(n.daemonSFTP ?? n.daemon_sftp) || null, created: when(n.created_at) })
   }
   found.nodes = (t.nodes ?? []).length
 
@@ -317,7 +320,7 @@ export function planImport(t: Tables, keys: OldKeys | null, choice: Choice, now:
   if (choice.mounts) {
     const mountNames = new Set(now.mounts.map((m) => m.name.toLowerCase()))
     for (const m of allMounts) {
-      const why = mountTrouble(m, serverRows)
+      const why = mountTrouble(m)
       if (why) {
         p.add(m.servers.length ? 'warn' : 'note', 'mounts', 'Some mounts stay behind', 'Add them by hand under Mounts if you need them.', `${m.name}: ${why}`)
         continue
@@ -412,7 +415,7 @@ export function planImport(t: Tables, keys: OldKeys | null, choice: Choice, now:
       const ignored = json(b.ignored_files)
       return [{ uuid, name: (b.name ?? 'Backup').slice(0, 191), bytes: Math.max(0, num(b.bytes)), locked: yes(b.is_locked), ignored: Array.isArray(ignored) ? ignored.filter((x): x is string => typeof x === 'string').slice(0, 200) : [], stored: !local, created: when(b.created_at) ?? done, completed: done }]
     })
-    servers.push({ id: s.id!, ref: row.uuid, match: match?.id ?? null, row, owner: owner.id, node: node.id, egg: egg.egg.id, short, allocation: primary?.id ?? null, values: set, members, schedules: plans, databases: dbs, backups: copies, created: when(s.created_at), onImperium: !!match && (linkedNodes.has(node.id) || match.node !== node.match) })
+    servers.push({ id: s.id!, ref: row.uuid, match: match?.id ?? null, row, owner: owner.id, node: node.id, egg: egg.egg.id, short, allocation: primary?.id ?? null, values: set, members, schedules: plans, databases: dbs, mounts: mounts.filter((m) => m.mount.servers.includes(s.id!)).map((m) => m.ref), backups: copies, created: when(s.created_at), onImperium: !!match && (match.node !== node.match || (linkedNodes.has(node.id) && (!now.moved.machines.has(match.node) || now.moved.servers.has(row.uuid)))) })
   }
   found.servers = serverRows.length
   found.people = counts.people

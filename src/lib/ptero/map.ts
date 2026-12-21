@@ -246,6 +246,7 @@ export function serverOf(s: Row) {
   return {
     uuid,
     short: uuid.slice(0, 8),
+    external: (s.external_id ?? '').trim().slice(0, 191) || null,
     name: (s.name ?? '').trim().slice(0, 64) || `Server ${s.id}`,
     description: (s.description ?? '').slice(0, 4000),
     status,
@@ -296,12 +297,9 @@ const BLOCKED = ['/etc/imperium', '/var/lib/imperium', '/etc/pterodactyl', '/var
 
 const cleanPath = (p: string) => p.startsWith('/') && !p.split('/').includes('..') && !p.includes('\0') && p.length <= 1024
 
-export function mountTrouble(m: MountRow, servers: Row[]): string | null {
+export function mountTrouble(m: MountRow): string | null {
   if (!cleanPath(m.source) || m.source === '/' || BLOCKED.some((b) => m.source === b || m.source.startsWith(`${b}/`) || b.startsWith(`${m.source}/`))) return `${m.source} may not be mounted into servers`
   if (!cleanPath(m.target) || m.target === '/' || m.target === '/home/container') return `it would cover ${m.target} inside the server`
-  const could = servers.filter((s) => m.eggs.includes(s.egg_id ?? '') && m.nodes.includes(s.node_id ?? ''))
-  const without = could.filter((s) => !m.servers.includes(s.id!))
-  if (without.length) return `only some of the servers that could use it have it, and in Imperium every server of the template would get it`
   if (!m.servers.length) return 'no server uses it'
   return null
 }

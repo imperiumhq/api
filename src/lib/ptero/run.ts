@@ -21,7 +21,7 @@ const PARTS: GroupId[] = ['locations', 'nodes', 'templates', 'users', 'hosts', '
 export const pgText = (s: string) => s.replace(/\0/g, '')
 
 class Runner {
-  ids = { locations: new Map<string, string>(), nodes: new Map<string, string>(), eggs: new Map<string, string>(), users: new Map<string, string>(), hosts: new Map<string, string>(), ports: new Map<string, string>() }
+  ids = { locations: new Map<string, string>(), nodes: new Map<string, string>(), eggs: new Map<string, string>(), users: new Map<string, string>(), hosts: new Map<string, string>(), ports: new Map<string, string>(), mounts: new Map<string, string>() }
   tally: Partial<Record<GroupId, Tally>> = {}
   problems = new Problems()
 
@@ -103,8 +103,8 @@ class Runner {
       const db = tx as unknown as Sql
       let id = n.match
       if (!id) {
-        const [r] = await tx`insert into nodes (uuid, location_id, name, fqdn, public, memory_mib, memory_over, disk_mib, disk_over)
-          values (${n.uuid}::uuid, ${(n.location && this.ids.locations.get(n.location)) ?? null}, ${pgText(n.name)}, ${pgText(n.fqdn)}, ${n.public}, ${n.memory}, ${n.memoryOver}, ${n.disk}, ${n.diskOver}) returning id::text`
+        const [r] = await tx`insert into nodes (uuid, location_id, name, fqdn, public, memory_mib, memory_over, disk_mib, disk_over, sftp_port)
+          values (${n.uuid}::uuid, ${(n.location && this.ids.locations.get(n.location)) ?? null}, ${pgText(n.name)}, ${pgText(n.fqdn)}, ${n.public}, ${n.memory}, ${n.memoryOver}, ${n.disk}, ${n.diskOver}, ${n.sftp}) returning id::text`
         id = r.id as string
         await this.link(db, 'node', n.ref, id, true, mark)
         state = 'created'
@@ -224,15 +224,17 @@ class Runner {
   }
 
   private async mount(m: Plan['mounts'][number]) {
-    if (m.match) return 'same' as const
+    if (m.match) {
+      this.ids.mounts.set(m.ref, m.match)
+      return 'same' as const
+    }
     const nodes = m.mount.nodes.map((n) => this.ids.nodes.get(n)).filter((x): x is string => !!x)
-    const eggs = m.mount.eggs.map((e) => this.ids.eggs.get(e)).filter((x): x is string => !!x)
-    if (!nodes.length || !eggs.length) return 'skipped' as const
+    if (!nodes.length) return 'skipped' as const
     await sql.begin(async (tx) => {
       const [r] = await tx`insert into mounts (name, description, source, target, read_only, user_mountable) values (${pgText(m.mount.name)}, ${pgText(m.mount.description)}, ${pgText(m.mount.source)}, ${pgText(m.mount.target)}, ${m.mount.readOnly}, ${m.mount.userMountable}) returning id::text`
       for (const n of nodes) await tx`insert into mount_nodes (mount_id, node_id) values (${r.id}, ${n}) on conflict do nothing`
-      for (const e of eggs) await tx`insert into mount_templates (mount_id, template_id) values (${r.id}, ${e}) on conflict do nothing`
       await this.link(tx as unknown as Sql, 'mount', m.ref, r.id, true)
+      this.ids.mounts.set(m.ref, r.id)
     })
     return 'created' as const
   }
@@ -245,7 +247,7 @@ class Runner {
     if (!node || !owner || !template) throw conflict('its node, owner or template could not be saved')
     const ports = (this.plan.allocations.get(s.node) ?? []).filter((a) => a.server_id === s.id).map((a) => this.ids.ports.get(a.id!)).filter((x): x is string => !!x)
     const primary = (s.allocation && this.ids.ports.get(s.allocation)) || null
-    const mark = print([s.row, node, owner, template, ports, primary, s.values, s.members, s.schedules, s.databases, s.backups])
+    const mark = print([s.row, node, owner, template, ports, primary, s.values, s.members, s.schedules, s.databases, s.mounts, s.backups])
     const link = this.old('server', s.ref)
     if (s.match && link?.print === mark) {
       this.kids(s, 'same')
@@ -261,9 +263,9 @@ class Runner {
       const image = pgText(r.image || t.images?.[0]?.image || '')
       let id = s.match
       if (id) {
-        const [free] = await tx`select s.id from servers s join nodes n on n.id = s.node_id where s.id = ${id} and n.token_enc is null for update of s`
+        const [free] = await tx`select s.id from servers s join nodes n on n.id = s.node_id where s.id = ${id} and (n.token_enc is null or exists (select 1 from ptero_takeovers t where t.node_id = n.id and t.state <> 'done' and t.servers -> (s.uuid::text) ->> 'state' is distinct from 'imperium')) for update of s`
         if (!free) throw conflict('it runs on Imperium already')
-        await tx`update servers set owner_id = ${owner}, node_id = ${node}, template_id = ${template}, name = ${pgText(r.name)}, description = ${pgText(r.description)}, game = ${t.game}, software = ${t.software}, status = ${r.status}, memory_mib = ${r.memory}, swap_mib = ${r.swap}, disk_mib = ${r.disk},
+        await tx`update servers set owner_id = ${owner}, node_id = ${node}, template_id = ${template}, name = ${pgText(r.name)}, description = ${pgText(r.description)}, game = ${t.game}, software = ${t.software}, status = ${r.status}, suspended_at = case when ${r.status === 'suspended'} then coalesce(suspended_at, now()) end, memory_mib = ${r.memory}, swap_mib = ${r.swap}, disk_mib = ${r.disk},
           cpu_pct = ${r.cpu}, io_weight = ${r.io}, threads = ${r.threads}, oom_killer = ${r.oomKiller}, database_limit = ${r.databases}, backup_limit = ${r.backups}, port_limit = ${r.ports}, startup = ${startup}, image = ${image}, updated_at = now() where id = ${id}`
         await tx`update allocations set server_id = null where server_id = ${id}`
         await tx`delete from server_variables where server_id = ${id}`
@@ -271,12 +273,15 @@ class Runner {
         await tx`delete from schedules where id in (select target from ptero_links where kind = 'schedule' and parent = ${s.ref}) and server_id = ${id}`
         await tx`delete from ptero_links where kind = 'schedule' and parent = ${s.ref}`
       } else {
-        const [made] = await tx`insert into servers (uuid, short_id, owner_id, node_id, template_id, name, description, game, software, status, memory_mib, swap_mib, disk_mib, cpu_pct, io_weight, threads, oom_killer, database_limit, backup_limit, port_limit, startup, image, installed_at, created_at)
-          values (${r.uuid}::uuid, coalesce(${s.short}, substr(md5(random()::text), 1, 8)), ${owner}, ${node}, ${template}, ${pgText(r.name)}, ${pgText(r.description)}, ${t.game}, ${t.software}, ${r.status}, ${r.memory}, ${r.swap}, ${r.disk}, ${r.cpu}, ${r.io}, ${r.threads}, ${r.oomKiller},
+        const [made] = await tx`insert into servers (uuid, short_id, owner_id, node_id, template_id, name, description, game, software, status, suspended_at, memory_mib, swap_mib, disk_mib, cpu_pct, io_weight, threads, oom_killer, database_limit, backup_limit, port_limit, startup, image, installed_at, created_at)
+          values (${r.uuid}::uuid, coalesce(${s.short}, substr(md5(random()::text), 1, 8)), ${owner}, ${node}, ${template}, ${pgText(r.name)}, ${pgText(r.description)}, ${t.game}, ${t.software}, ${r.status}, ${r.status === 'suspended' ? new Date() : null}, ${r.memory}, ${r.swap}, ${r.disk}, ${r.cpu}, ${r.io}, ${r.threads}, ${r.oomKiller},
             ${r.databases}, ${r.backups}, ${r.ports}, ${startup}, ${image}, ${r.installed ? (s.created ?? new Date()) : null}, ${s.created ?? new Date()}) returning id::text`
         id = made.id as string
       }
       await this.link(db, 'server', s.ref, id!, true, mark)
+      if (r.external) await tx`update servers set external_id = ${pgText(r.external)} where id = ${id} and not exists (select 1 from servers where external_id = ${pgText(r.external)})`
+      await tx`delete from server_mounts where server_id = ${id} and mount_id in (select target from ptero_links where kind = 'mount')`
+      for (const m of s.mounts) if (this.ids.mounts.has(m)) await tx`insert into server_mounts (server_id, mount_id) values (${id}, ${this.ids.mounts.get(m)!}) on conflict do nothing`
       if (ports.length) {
         const got = await tx`update allocations set server_id = ${id} where id::text = any(${sql.array(ports, 'TEXT')}) and server_id is null returning id::text`
         if (got.length < ports.length) this.problems.add('warn', 'allocations', 'Some ports were in use already', 'Another server in Imperium holds them.', `${r.name}: ${ports.length - got.length}`)
