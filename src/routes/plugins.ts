@@ -1,10 +1,16 @@
 import { Hono, type Context } from 'hono'
+import { readOnly } from '../demo/guard'
+import { isDemo } from '../demo/mode'
 import { me } from '../lib/auth'
-import { ApiError, body, notFound } from '../lib/http'
+import { sql } from '../lib/db'
+import { ApiError, body, forbidden, notFound } from '../lib/http'
+import { access } from '../lib/servers'
 import { limit } from '../lib/ratelimit'
 import { isPanelMethod, panelCall, permissionFor } from '../plugins/panel'
 import { adminView, allPlugins, clientView, getPlugin, publicSettings, type PluginRow } from '../plugins/registry'
 import type { PluginManifest } from '../plugins/sdk/manifest'
+import { inScope, scopedServer, serverFacts, type ServerFacts } from '../plugins/scope'
+import { applyServerSettings, serverSettings } from '../plugins/server-data'
 import { assetPath } from '../plugins/store'
 import { revocationStatus, verifiedOnly, verifiedOnlyForced } from '../plugins/verify'
 import { forward, kvDelete, kvGet, kvList, kvSet, runtimeState } from '../plugins/supervisor'
@@ -83,11 +89,33 @@ plugins.get('/plugins/:id/asset/*', async (c) => {
 
 const CLIENT_STORAGE = ['storage.get', 'storage.set', 'storage.delete', 'storage.list'] as const
 
+async function serverAccess(userId: string, admin: boolean, f: ServerFacts) {
+  const [r] = await sql`select s.owner_id::text, s.status, exists (select 1 from server_members m where m.server_id = s.id and m.user_id = ${userId}) as member from servers s where s.id = ${f.pk}`
+  const owner = r?.owner_id === userId
+  if (!r || (!owner && !admin && !r.member)) throw notFound('Server')
+  if (r.status === 'suspended' && !admin) throw new ApiError(403, 'suspended', 'This server is suspended.')
+  return { facts: f, manage: owner || admin }
+}
+
 async function clientRpc(c: Context, row: PluginRow, method: unknown, params: Record<string, unknown>) {
   const u = me(c)
   const auth = c.get('auth')!
   const deny = (perm: string) => new ApiError(403, 'plugin_permission', `This plugin does not have the ${perm} permission.`)
   if (method === 'settings.get') return publicSettings(row)
+  if (method === 'server.scope') {
+    const f = typeof params.server === 'string' ? await serverFacts(params.server) : null
+    if (!f) throw notFound('Server')
+    await serverAccess(u.id, u.admin, f)
+    return { server: f.id, game: f.game, inScope: inScope(row.manifest, f) }
+  }
+  if (method === 'server.settings.get' || method === 'server.settings.set') {
+    const s = await serverAccess(u.id, u.admin, await scopedServer(row.manifest, params.server))
+    if (method === 'server.settings.get') return serverSettings(row, s.facts.pk, 'client')
+    if (!s.manage) throw forbidden('Only the server owner or an admin can change plugin settings for this server.')
+    if (isDemo()) throw readOnly()
+    await applyServerSettings(row, s.facts.pk, params.values, u.id)
+    return serverSettings(row, s.facts.pk, 'client')
+  }
   if (CLIENT_STORAGE.includes(method as never)) {
     if (!row.granted.includes('storage')) throw deny('storage')
     if (method === 'storage.get') return kvGet(row.id, u.id, params.key)
@@ -98,8 +126,15 @@ async function clientRpc(c: Context, row: PluginRow, method: unknown, params: Re
   if (!isPanelMethod(method)) throw new ApiError(422, 'invalid', `${String(method)} is not a plugin method.`, 'method')
   const perm = permissionFor(method)
   if (!row.granted.includes(perm)) throw deny(perm)
-  return panelCall(method, params, auth)
+  return panelCall(row, method, params, auth)
 }
+
+plugins.get('/servers/:id/plugins', async (c) => {
+  const a = await access(c, 'console.read')
+  const f = (await serverFacts(a.server.short_id))!
+  const rows = (await allPlugins()).filter((r) => r.enabled && r.kind === 'plugin' && inScope(r.manifest, f))
+  return c.json({ server: f.id, game: f.game, plugins: rows.map((r) => r.id) })
+})
 
 plugins.post('/plugins/:id/rpc', async (c) => {
   const u = me(c)

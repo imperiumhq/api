@@ -58,6 +58,7 @@ const reads = [
   'GET /servers/:id/github/deploys',
   'GET /servers/:id/activity',
   'GET /servers/:id/usage',
+  'GET /servers/:id/plugins',
   'GET /admin/overview',
   'GET /admin/settings',
   'GET /admin/users',
