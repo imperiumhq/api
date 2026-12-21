@@ -4,9 +4,11 @@ import type { Deploy, GitRepo } from '../../../contract/types'
 import { daemonFor, type Daemon } from '../../daemon/client'
 import { open, seal } from '../../lib/crypto'
 import { sql } from '../../lib/db'
-import { latestCommit, newSecret, parseRepo, branchOk, tarballUrl, verifySignature } from '../../lib/github'
+import { latestCommit, newSecret, parseRepo, branchOk, privateArchive, tarballUrl, verifySignature } from '../../lib/github'
 import { ApiError, bad, body, bool, conflict, notFound, str } from '../../lib/http'
 import { access, log, type Access } from '../../lib/servers'
+import { keepAlive } from '../../lib/stale'
+import { mayStart } from '../../lib/start'
 import { ensureFree } from '../../lib/work'
 import { ensureDir, idParam, ip, iso, list, oneOf, panelBase, webhookLog } from './common'
 
@@ -201,9 +203,24 @@ export async function startDeploy(run: Run): Promise<string> {
   return row.id as string
 }
 
+async function afterDeploy(d: Daemon, repo: RepoRow, server: Run['server']): Promise<string | null> {
+  if (repo.after === 'none') return null
+  try {
+    if (repo.after === 'restart') {
+      await mayStart(server.id, false)
+      await d.call('POST', `/api/servers/${server.uuid}/power`, { action: 'restart' })
+    } else if (repo.command) await d.call('POST', `/api/servers/${server.uuid}/commands`, { commands: [repo.command] })
+    return null
+  } catch (e) {
+    if (!(e instanceof ApiError)) throw e
+    return `The files are in place, but the ${repo.after === 'restart' ? 'restart' : 'command'} did not work. ${e.message}`
+  }
+}
+
 export async function runDeploy(id: string, run: Run): Promise<DeployRow> {
   const { repo, server } = run
   const tmp = `.imperium-deploy-${id}`
+  const rest = keepAlive('deploy', id)
   let d: Daemon | undefined
   const fail = async (message: string) => {
     await sql`update git_deploys set status = 'failed', error = ${message}, finished_at = now() where id = ${id}`
@@ -216,26 +233,24 @@ export async function runDeploy(id: string, run: Run): Promise<DeployRow> {
       const latest = await latestCommit(repo.repository, repo.branch, token)
       if (latest) await sql`update git_deploys set commit_sha = ${latest.sha}, message = ${latest.message}, author = case when author = '' then ${latest.author} else author end where id = ${id}`
     }
-    if (token) {
-      await fail("Private repositories need the node's git deploy job, which isn't ready yet. Make the repository public for now, or deploy a release link from the Import page.")
-    } else {
-      d = await daemonFor(server.node_id)
-      await d.call('POST', `/api/servers/${server.uuid}/files/create-directory`, { path: '/', name: tmp })
-      await runWork(d, server.uuid, 'files/pull', { root: `/${tmp}`, url: tarballUrl(repo.repository, repo.branch), file_name: 'source.tar.gz' })
-      await runWork(d, server.uuid, 'files/decompress', { root: `/${tmp}`, file: 'source.tar.gz' })
-      const top = (await ls(d, server.uuid, `/${tmp}`)).find((e) => e.kind === 'directory' || (e.kind === undefined && e.name !== 'source.tar.gz'))
-      if (!top) throw new ApiError(502, 'deploy', `GitHub sent an empty archive for ${repo.repository}@${repo.branch}.`)
-      const src = j(tmp, top.name, repo.source_dir)
-      await ensureDir(d, server.uuid, repo.target_dir)
-      await place(d, server.uuid, src, repo.target_dir, repo.keep, '', repo.mode === 'mirror')
-      await d.call('POST', `/api/servers/${server.uuid}/files/delete`, { root: '/', files: [tmp] }).catch(() => {})
-      if (repo.after === 'restart') await d.call('POST', `/api/servers/${server.uuid}/power`, { action: 'restart' })
-      if (repo.after === 'command' && repo.command) await d.call('POST', `/api/servers/${server.uuid}/commands`, { commands: [repo.command] })
-      await sql`update git_deploys set status = 'success', error = null, finished_at = now() where id = ${id}`
-    }
+    const archive = token ? await privateArchive(repo.repository, repo.branch, token) : tarballUrl(repo.repository, repo.branch)
+    d = await daemonFor(server.node_id)
+    await d.call('POST', `/api/servers/${server.uuid}/files/create-directory`, { path: '/', name: tmp })
+    await runWork(d, server.uuid, 'files/pull', { root: `/${tmp}`, url: archive, file_name: 'source.tar.gz' })
+    await runWork(d, server.uuid, 'files/decompress', { root: `/${tmp}`, file: 'source.tar.gz' })
+    const top = (await ls(d, server.uuid, `/${tmp}`)).find((e) => e.kind === 'directory' || (e.kind === undefined && e.name !== 'source.tar.gz'))
+    if (!top) throw new ApiError(502, 'deploy', `GitHub sent an empty archive for ${repo.repository}@${repo.branch}.`)
+    const src = j(tmp, top.name, repo.source_dir)
+    await ensureDir(d, server.uuid, repo.target_dir)
+    await place(d, server.uuid, src, repo.target_dir, repo.keep, '', repo.mode === 'mirror')
+    await d.call('POST', `/api/servers/${server.uuid}/files/delete`, { root: '/', files: [tmp] }).catch(() => {})
+    const note = await afterDeploy(d, repo, server)
+    await sql`update git_deploys set status = 'success', error = ${note}, finished_at = now() where id = ${id}`
   } catch (e) {
     if (d) await d.call('POST', `/api/servers/${server.uuid}/files/delete`, { root: '/', files: [tmp] }).catch(() => {})
-    await fail(e instanceof ApiError ? e.message : 'The deploy failed on our side.')
+    await fail(e instanceof ApiError ? e.message.replace(/(https?:\/\/[^\s?]+)\?\S*/g, '$1') : 'The deploy failed on our side.')
+  } finally {
+    rest()
   }
   const [out] = await sql`select id::text, repo_id::text, commit_sha, message, trigger, author, status, error, started_at, finished_at from git_deploys where id = ${id}`
   return out as DeployRow
@@ -245,16 +260,30 @@ github.post('/servers/:id/github/:repo/deploy', async (c) => {
   const a = await access(c, 'settings.github')
   const r = await own(a, c.req.param('repo'))
   await ensureFree(a.server.id)
-  const [busy] = await sql`select 1 from git_deploys where repo_id = ${r.id} and status in ('queued', 'running') and started_at > now() - interval '15 minutes'`
+  const [busy] = await sql`select 1 from git_deploys where repo_id = ${r.id} and status in ('queued', 'running') and coalesce(beat_at, started_at) > now() - interval '3 minutes'`
   if (busy) throw conflict('A deploy is already running for this repository.')
   const run: Run = { repo: r, server: a.server, trigger: 'manual', author: a.user.username }
   const id = await startDeploy(run)
-  const out = await runDeploy(id, run)
-  await log(a, out.status === 'success' ? 'github.deploy' : 'github.deploy.failed', r.repository, { deploy: out.id, commit: out.commit_sha }, ip(c))
-  return c.json(deployView(out), out.status === 'success' ? 201 : 202)
+  const from = ip(c)
+  const job = runDeploy(id, run).then(async (out) => {
+    await log(a, out.status === 'success' ? 'github.deploy' : 'github.deploy.failed', r.repository, { deploy: out.id, commit: out.commit_sha }, from)
+    return out
+  })
+  track(job)
+  const out = await Promise.race([job, Bun.sleep(deployHold.ms).then(() => null)])
+  if (out) return c.json(deployView(out), out.status === 'success' ? 201 : 202)
+  const [now] = await sql`select id::text, repo_id::text, commit_sha, message, trigger, author, status, error, started_at, finished_at from git_deploys where id = ${id}`
+  return c.json(deployView(now as DeployRow), 202)
 })
 
+export const deployHold = { ms: 10_000 }
+
 const pending = new Set<Promise<unknown>>()
+function track(job: Promise<unknown>) {
+  const p = job.catch(() => {})
+  pending.add(p)
+  void p.finally(() => pending.delete(p))
+}
 export const settle = async () => {
   while (pending.size) await Promise.all([...pending])
 }
@@ -292,8 +321,6 @@ export async function hook(c: Context) {
   }
   const id = await startDeploy(run)
   await webhookLog(r.server_id, 'github.push', r.repository, { deploy: id, commit: run.commit!.sha })
-  const job = runDeploy(id, run).catch(() => {})
-  pending.add(job)
-  job.finally(() => pending.delete(job))
+  track(runDeploy(id, run))
   return c.json({ ok: true, deploy: id }, 202)
 }

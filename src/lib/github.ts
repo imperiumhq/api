@@ -1,3 +1,4 @@
+import { ApiError } from './http'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 
 export function verifySignature(secret: string, payload: string | Uint8Array, header: string | undefined | null): boolean {
@@ -36,6 +37,28 @@ export function parseRepo(input: string): string | null {
 export const branchOk = (b: string) => b.length > 0 && b.length <= 200 && /^[A-Za-z0-9._\/-]+$/.test(b) && !b.includes('..') && !b.startsWith('/') && !b.endsWith('/') && !b.endsWith('.lock')
 
 export const tarballUrl = (repo: string, branch: string) => `https://codeload.github.com/${repo}/tar.gz/${branch.split('/').map(encodeURIComponent).join('/')}`
+
+export async function privateArchive(repo: string, branch: string, token: string): Promise<string> {
+  let res: Response
+  try {
+    res = await fetcher(`https://api.github.com/repos/${repo}/tarball/${branch.split('/').map(encodeURIComponent).join('/')}`, {
+      headers: { accept: 'application/vnd.github+json', 'user-agent': 'imperium-panel', authorization: `Bearer ${token}` },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15_000),
+    })
+  } catch {
+    throw new ApiError(502, 'github', 'GitHub could not be reached. Try again in a minute.')
+  }
+  const to = res.headers.get('location')
+  if (res.status >= 300 && res.status < 400 && to) {
+    const u = new URL(to, 'https://api.github.com')
+    if (u.protocol === 'https:' && u.hostname === 'codeload.github.com') return u.toString()
+  }
+  if (res.status === 401) throw new ApiError(502, 'github', 'GitHub refused the token. It may have run out, so add a new one.')
+  if (res.status === 403 || res.status === 429) throw new ApiError(502, 'github', 'GitHub does not let this token read the repository right now. It needs read access to its contents.')
+  if (res.status === 404) throw new ApiError(502, 'github', `GitHub does not show ${repo}@${branch} to this token. Check the branch and give the token read access to the contents.`)
+  throw new ApiError(502, 'github', `GitHub answered ${res.status} instead of the files.`)
+}
 
 export type Commit = { sha: string; message: string; author: string }
 

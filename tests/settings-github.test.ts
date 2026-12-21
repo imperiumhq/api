@@ -125,13 +125,51 @@ describe('deploys', () => {
     expect(calls.at(-1)!.body).toEqual({ root: '/', files: ['.imperium-deploy-1'] })
   })
 
-  test('private repos fail clearly until the node can clone', async () => {
+  test('a private repository goes through a short link, the token never reaches the node', async () => {
+    const w = await world()
+    const token = 'ghp_abcdefghijklmnopqrstuvwxyz0123'
+    const r = await connect(w, { token })
+    const asked: string[] = []
+    useGithubFetch(async (url, init) => {
+      asked.push(url)
+      if (!url.includes('/tarball/')) return new Response('{}', { status: 404 })
+      expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${token}`)
+      return new Response(null, { status: 302, headers: { location: 'https://codeload.github.com/example/server-config/legacy.tar.gz/refs/heads/main?token=SHORT' } })
+    })
+    fakeFiles()
+    const d = await api('POST', `/servers/smp00001/github/${r.repo.id}/deploy`, { cookie: w.cookie })
+    expect(d.data.status).toBe('success')
+    expect((calls.find((c) => c.path.endsWith('/files/pull'))!.body as { url: string }).url).toContain('codeload.github.com')
+    expect(JSON.stringify(calls)).not.toContain(token)
+    const { ApiError } = await import('../src/lib/http')
+    reply('POST /api/servers/.*/files/pull', () => {
+      throw new ApiError(502, 'daemon_error', 'https://codeload.github.com/example/x?token=SHORT answered 404')
+    })
+    const bad = await api('POST', `/servers/smp00001/github/${r.repo.id}/deploy`, { cookie: w.cookie })
+    expect(bad.data.error).toBe('https://codeload.github.com/example/x answered 404')
+  })
+
+  test('a token without access is explained, and links to elsewhere are refused', async () => {
     const w = await world()
     const r = await connect(w, { token: 'ghp_abcdefghijklmnopqrstuvwxyz0123' })
+    const answer = async (res: Response) => {
+      useGithubFetch(async () => res.clone())
+      return (await api('POST', `/servers/smp00001/github/${r.repo.id}/deploy`, { cookie: w.cookie })).data.error as string
+    }
+    expect(await answer(new Response('', { status: 404 }))).toContain('does not show example/server-config@main')
+    expect(await answer(new Response('', { status: 401 }))).toContain('refused the token')
+    expect(await answer(new Response(null, { status: 302, headers: { location: 'https://evil.example/x' } }))).toContain('answered 302')
+    expect(calls.filter((c) => c.path.endsWith('/files/pull'))).toHaveLength(0)
+  })
+
+  test('files stay in place when only the restart is refused', async () => {
+    const w = await world()
+    const r = await connect(w)
+    fakeFiles()
+    await sql`update nodes set maintenance = true`
     const d = await api('POST', `/servers/smp00001/github/${r.repo.id}/deploy`, { cookie: w.cookie })
-    expect(d.data.status).toBe('failed')
-    expect(d.data.error).toContain('Private repositories')
-    expect(calls.length).toBe(0)
+    expect(d.data).toMatchObject({ status: 'success' })
+    expect(d.data.error).toContain('under maintenance')
   })
 })
 
