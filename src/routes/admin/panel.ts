@@ -6,14 +6,14 @@ import { auditFilter, auditPeople, auditRows } from '../../lib/audit-list'
 import { checkCaptchaKeys } from '../../lib/captcha'
 import { sql } from '../../lib/db'
 import { bad, body, forbidden, str } from '../../lib/http'
-import { mails, rendered, siteUrl } from '../../lib/mail'
+import { mails, sendRecorded, siteUrl } from '../../lib/mail'
 import { callbackUrl, oauthNames } from '../../lib/oauth'
 import { ONLINE, usage } from '../../lib/nodes'
 import { everyServer, liveRow, problems, silentNodes, tally, worthSaying } from '../../lib/panel-live'
 import { myAdminRole } from '../../lib/roles'
 import { actsAsAdmin, keyAllows } from '../../lib/scopes'
 import { checkStaffRule, fullAdminOnly } from '../../lib/staff'
-import { publicSettings, sendMail, updateSettings } from '../../lib/settings'
+import { publicSettings, updateSettings } from '../../lib/settings'
 import { checkAttribution } from './branding'
 import { audit, iso, pageOf, paging } from './common'
 
@@ -123,7 +123,7 @@ panel.post('/admin/settings/mail/test', async (c) => {
   const b = await body(c)
   const to = b.to === undefined ? user.email : str(b.to, 'to', { max: 254 })
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw bad('to must be an email address.', 'to')
-  const r = await sendMail(await rendered(mails.test(to)))
+  const r = await sendRecorded(mails.test(to))
   await audit(c, 'settings.mail_test', to, null, { sent: true })
   return c.json({ sent: true, id: r.id })
 })

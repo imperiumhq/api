@@ -99,6 +99,7 @@ const reads = [
   'GET /announcements',
   'GET /admin/announcements',
   'GET /admin/api-keys',
+  'GET /admin/mail',
   'GET /admin/webhooks',
   'GET /admin/webhooks/:webhook/deliveries',
   'GET /admin/domains',

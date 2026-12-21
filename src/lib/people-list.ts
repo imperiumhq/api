@@ -27,7 +27,7 @@ export function peopleFilter(get: (name: string) => string | undefined): PeopleF
   }
 }
 
-const invited = () => sql`(u.password_hash is null and u.email_verified_at is null and not exists (select 1 from oauth_links o where o.user_id = u.id) and not exists (select 1 from passkeys p where p.user_id = u.id))`
+export const invited = () => sql`(u.password_hash is null and u.email_verified_at is null and not exists (select 1 from oauth_links o where o.user_id = u.id) and not exists (select 1 from passkeys p where p.user_id = u.id))`
 
 const matches = (f: PeopleFilter) => [
   f.q && sql`(u.username::text ilike ${f.q} or u.email::text ilike ${f.q} or u.name ilike ${f.q} or u.external_id ilike ${f.q})`,

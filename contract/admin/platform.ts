@@ -4,6 +4,8 @@ export const platform = [
   r('GET', '/admin/settings', 'admin.settings.read'),
   r('PUT', '/admin/settings', 'admin.settings.edit'),
   r('POST', '/admin/settings/mail/test', 'admin.settings.edit'),
+  r('GET', '/admin/mail', 'admin'),
+  r('POST', '/admin/mail/:mail/resend', 'admin'),
   r('GET', '/admin/api-keys', 'admin'),
   r('POST', '/admin/api-keys', 'admin'),
   r('PATCH', '/admin/api-keys/:key', 'admin'),

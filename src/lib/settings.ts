@@ -57,6 +57,7 @@ export const schema = {
     secure: oneOf('tls', 'starttls', 'none'),
     password: secret,
     key: secret,
+    logDays: { kind: 'int', min: 0, max: 365 } as Field,
   },
   registration: oneOf('open', 'invite', 'off'),
   creation: oneOf('anyone', 'admins'),
@@ -83,7 +84,7 @@ const off = { enabled: false, clientId: '' }
 export const defaults: Record<SettingKey, unknown> = {
   general: { name: 'Imperium', url: '' },
   branding: { logo: '', favicon: '', accent: '', theme: 'system', hideAttribution: false },
-  mail: { provider: 'resend', from: '', replyTo: '', host: '', port: 587, user: '', secure: 'starttls' },
+  mail: { provider: 'resend', from: '', replyTo: '', host: '', port: 587, user: '', secure: 'starttls', logDays: 30 },
   registration: 'invite',
   creation: 'admins',
   limits: { servers: 2, memoryMiB: 8192, diskMiB: 51200, cpuPct: 400, databases: 2, backups: 4, ports: 2 },

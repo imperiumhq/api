@@ -153,6 +153,8 @@ export type ScheduleStep = { action: 'command' | 'power' | 'backup' | 'delete_fi
 export type Schedule = { id: Id; name: string; cron: string; timezone: string; enabled: boolean; onlyWhenOnline: boolean; lastRunAt: Time | null; nextRunAt: Time | null; lastOk: boolean | null; lastError: string | null; waiting: { since: Time; reason: string | null } | null; steps: ScheduleStep[] }
 export type ScheduleRun = { id: Id; startedAt: Time; finishedAt: Time | null; ok: boolean; skipped: boolean; error: string | null }
 
+export type MailState = 'sent' | 'failed' | 'skipped'
+export type MailLogEntry = { id: Id; kind: string; to: string; subject: string; state: MailState; provider: string; providerId: string | null; error: string | null; at: Time; user: { id: Id; username: string } | null; resentBy: string | null; canResend: boolean }
 export type Member = { id: Id; user: { id: Id; username: string; email: string }; permissions: string[]; createdAt: Time }
 export type Invite = { email: string; permissions: string[]; expiresAt: Time }
 

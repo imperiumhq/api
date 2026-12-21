@@ -2,13 +2,14 @@ import { sql, type Sql } from './db'
 import { render, type Email } from './email'
 import { ApiError } from './http'
 import { hasFeature } from './license'
-import { mailReady, panelUrl as savedUrl, sendMail, setting } from './settings'
+import { recordMail } from './mail-log'
+import { mailConfig, mailReady, panelUrl as savedUrl, sendMail, setting } from './settings'
 
 export type Brand = { name: string; url: string; logo: string; accent: string; label: boolean }
 
 export type Content = Pick<Email, 'preheader' | 'heading' | 'paragraphs' | 'button' | 'rows' | 'notice'> & { subject: string }
 
-export type Mail = { to: string; subject: string; text: string; html?: string; link?: string; compose?: (b: Brand) => Content }
+export type Mail = { kind?: string; to: string; subject: string; text: string; html?: string; link?: string; compose?: (b: Brand) => Content }
 
 export type Rendered = { to: string; subject: string; text: string; html: string }
 
@@ -89,12 +90,32 @@ export async function rendered(mail: Mail, db: Sql = sql): Promise<Rendered> {
   return { to: m.to, subject: m.subject, text: m.text, html: m.html ?? '' }
 }
 
+const NOT_SET_UP = 'Mail is not set up on this panel.'
+
+const skipped = (mail: Mail, db: Sql) => recordMail({ kind: mail.kind ?? 'other', to: mail.to, subject: mail.subject, state: 'skipped', error: NOT_SET_UP }, db)
+
+export async function sendRecorded(mail: Mail, db: Sql = sql) {
+  const out = await rendered(mail, db)
+  const base = { kind: mail.kind ?? 'other', to: out.to, subject: out.subject, provider: (await mailConfig(db)).provider }
+  try {
+    const r = await sendMail(out, db)
+    await recordMail({ ...base, state: 'sent', id: r.id }, db)
+    return r
+  } catch (e) {
+    await recordMail({ ...base, state: 'failed', error: e instanceof ApiError ? e.message : 'The mail server did not take it.' }, db)
+    throw e
+  }
+}
+
 export type Sent = { sent: true } | { sent: false; code: string; reason: string }
 
 export async function trySend(mail: Mail, db: Sql = sql): Promise<Sent> {
-  if (!(await mailReady(db))) return { sent: false, code: 'mail_unconfigured', reason: 'Mail is not set up on this panel.' }
+  if (!(await mailReady(db))) {
+    await skipped(mail, db)
+    return { sent: false, code: 'mail_unconfigured', reason: NOT_SET_UP }
+  }
   try {
-    await sendMail(await rendered(mail, db), db)
+    await sendRecorded(mail, db)
     return { sent: true }
   } catch (e) {
     const reason = e instanceof ApiError ? e.message : 'The mail server did not take it.'
@@ -110,7 +131,7 @@ export async function send(mail: Mail): Promise<Sent> {
   }
   const how = await deliver(mail)
   if (how === 'sent') return { sent: true }
-  return how === 'skipped' ? { sent: false, code: 'mail_unconfigured', reason: 'Mail is not set up on this panel.' } : { sent: false, code: 'mail_failed', reason: 'The mail server did not take it.' }
+  return how === 'skipped' ? { sent: false, code: 'mail_unconfigured', reason: NOT_SET_UP } : { sent: false, code: 'mail_failed', reason: 'The mail server did not take it.' }
 }
 
 const background = new Set<Promise<unknown>>()
@@ -126,13 +147,13 @@ export const mailSettled = () => Promise.allSettled([...background])
 
 export async function deliver(mail: Mail, db: Sql = sql): Promise<'sent' | 'skipped' | 'failed'> {
   if (!(await mailReady(db))) {
+    await skipped(mail, db)
     if (process.env.NODE_ENV !== 'production') console.log(`mail to ${mail.to} was not sent because mail is not set up: ${mail.subject}${mail.link ? `\n  ${mail.link}` : ''}`)
     else console.warn(`mail to ${mail.to} was not sent: set up mail in the admin settings or set RESEND_API_KEY and MAIL_FROM`)
     return 'skipped'
   }
-  const { link: _link, compose: _compose, ...out } = await finish(mail, db)
   try {
-    await sendMail(out, db)
+    await sendRecorded(mail, db)
     return 'sent'
   } catch (err) {
     console.error(`mail to ${mail.to} failed: ${err instanceof ApiError || err instanceof Error ? err.message : 'unknown error'}`)
@@ -144,7 +165,9 @@ export function linkMail(to: string, subject: string, intro: string, label: stri
   return compose(to, () => ({ subject, preheader: intro, heading: subject, paragraphs: [intro], button: { label, url: link }, ...(outro ? { notice: outro } : {}) }), link)
 }
 
-export const mails = {
+const named = <T extends Record<string, (...a: any[]) => Mail>>(all: T): T => Object.fromEntries(Object.entries(all).map(([kind, make]) => [kind, (...a: unknown[]) => ({ ...make(...a), kind })])) as T
+
+export const mails = named({
   verify: (to: string, username: string, link: string, welcome = false) =>
     compose(
       to,
@@ -272,4 +295,4 @@ export const mails = {
       paragraphs: [`This is a test mail from ${b.name}. If you can read it, mail is set up.`],
       rows: [['Panel', b.name], ...(b.url ? ([['Address', b.url]] as [string, string][]) : [])],
     })),
-}
+})
