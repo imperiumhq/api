@@ -1,13 +1,15 @@
 import { Hono } from 'hono'
 import { daemonFor } from '../../daemon/client'
-import { createBackup } from '../../lib/backups'
-import { sql } from '../../lib/db'
+import { slotsUsed } from '../../lib/backups'
+import { sql, type Sql } from '../../lib/db'
 import { imageList } from '../../lib/eggs'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
 import { access, log } from '../../lib/servers'
 import { createOnDaemon, pushSpec } from '../../lib/spec'
 import { syncStateVars } from '../../lib/state-vars'
-import { daemon, ip, iso, powerOf, up } from './common'
+import { backupFor, mustBeOff, namesIn, putAway, startInstall, stillOff } from '../../lib/swap'
+import { claim } from '../../lib/work'
+import { daemon, ip, iso } from './common'
 import { mysql } from './mysql'
 
 export const game = new Hono()
@@ -66,33 +68,41 @@ game.post('/servers/:id/game', async (c) => {
   const keepFiles = optBool(b.keepFiles, 'keepFiles', false)
   const backupFirst = optBool(b.backupFirst, 'backupFirst', true)
   const version = b.version === undefined || b.version === null ? null : str(b.version, 'version', { max: 64, optional: true })
-  if (a.server.status === 'installing') throw conflict('The server is still installing. Wait for it to finish.')
-  if (up(await powerOf(a))) throw conflict('Stop the server before switching games.')
-  const d = await daemon(a)
-  if (backupFirst) {
-    const [s] = await sql`select backup_limit, (select count(*)::int from backups where server_id = ${a.server.id} and ok is distinct from false and (source = 'manual' or locked)) as used from servers where id = ${a.server.id}`
-    if (Number(s.backup_limit) === 0) throw conflict('This server has no backups on its plan. Switch without a backup, or ask for a plan with backups.')
-    if (Number(s.used) >= Number(s.backup_limit)) throw conflict('Your backup slots are full. Delete a backup first, or switch without one.')
-    await createBackup(a, { name: `Before switching to ${t.name}`, wait: true, anyLimit: true })
-  }
-  if (!keepFiles) {
-    const entries = (await d.call<{ name?: string }[] | null>('GET', `/api/servers/${a.server.uuid}/files/list-directory`, undefined, { directory: '/' })) ?? []
-    const names = (Array.isArray(entries) ? entries : []).map((e) => e?.name).filter((n): n is string => typeof n === 'string' && n !== '')
-    if (names.length) await d.call('POST', `/api/servers/${a.server.uuid}/files/delete`, { root: '/', files: names })
-  }
-  await sql.begin(async (tx) => {
-    await tx`delete from server_variables where server_id = ${a.server.id}`
-    await tx`update servers set template_id = ${t.id}, game = ${t.game}, software = ${t.software}, startup = ${t.startup}, image = ${t.image}, version = coalesce(${version}, version), status = 'installing', updated_at = now() where id = ${a.server.id}`
-    await pushSpec(a.server.id, tx)
-  })
+  const w = await claim(a, { kind: 'game', subject: t.name, steps: [...(backupFirst ? ['backup'] : []), ...(keepFiles ? [] : ['files']), 'switch', 'install'] })
   try {
-    await d.call('POST', `/api/servers/${a.server.uuid}/reinstall`)
+    await mustBeOff(a, 'Stop the server before switching games.')
+    if (backupFirst) {
+      const [s] = await sql`select backup_limit from servers where id = ${a.server.id}`
+      if (Number(s.backup_limit) === 0) throw conflict('This server has no backups on its plan. Switch without a backup, or ask for a plan with backups.')
+      if ((await slotsUsed(a.server.id)) >= Number(s.backup_limit)) throw conflict('Your backup slots are full. Delete a backup first, or switch without one.')
+    }
   } catch (e) {
-    await sql`update servers set status = 'reinstall_failed' where id = ${a.server.id}`
+    await w.drop()
     throw e
   }
-  await log(a, 'server.game', t.name, { template: t.id, keepFiles, backupFirst }, ip(c))
-  return c.json({ status: 'installing', game: t.game, software: t.software, template: t.id }, 202)
+  const from = ip(c)
+  w.run(async () => {
+    const d = await daemon(a)
+    const backup = backupFirst ? await backupFor(a, w, `Before switching to ${t.name}`) : null
+    if (!keepFiles) {
+      await w.step('files')
+      const names = await namesIn(d, a, '/')
+      await stillOff(a)
+      await w.step('files', names.length > 0)
+      await putAway(d, a, '/', names)
+    }
+    await w.step('switch')
+    await stillOff(a)
+    await sql.begin(async (tx) => {
+      await tx`delete from server_variables where server_id = ${a.server.id}`
+      await tx`update servers set template_id = ${t.id}, game = ${t.game}, software = ${t.software}, startup = ${t.startup}, image = ${t.image}, version = coalesce(${version}, version), updated_at = now() where id = ${a.server.id}`
+      await w.hand('installing', 'install', { game: t.game, software: t.software, template: t.id, version, keepFiles, backup }, tx as unknown as Sql)
+      await pushSpec(a.server.id, tx)
+    })
+    await startInstall(a)
+    await log(a, 'server.game', t.name, { template: t.id, keepFiles, backupFirst, ...(backup ? { backup } : {}) }, from)
+  })
+  return c.json({ task: w.id, state: 'running', status: 'installing', game: t.game, software: t.software, template: t.id }, 202)
 })
 
 const MIN = { memory: 512, disk: 1024, cpu: 50 }
@@ -127,7 +137,7 @@ game.post('/servers/:id/split', async (c) => {
     }
     const [used] = await tx`select
       (select count(*)::int from server_databases where server_id = ${p.id}) as dbs,
-      (select count(*)::int from backups where server_id = ${p.id}) as backups,
+      (select count(*)::int from backups where server_id = ${p.id} and ok is distinct from false and (source = 'manual' or locked)) as backups,
       (select count(*)::int from allocations where server_id = ${p.id} and id is distinct from ${p.allocation_id}) as ports`
     const room = (have: number, inUse: number, want: number, what: string, field: string) => {
       if (have - want < inUse) throw bad(`This server uses ${inUse} of its ${have} ${what}, so you can give up to ${Math.max(0, have - inUse)}.`, field)

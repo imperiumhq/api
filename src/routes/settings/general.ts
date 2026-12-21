@@ -4,6 +4,8 @@ import { sql } from '../../lib/db'
 import { ApiError, bad, body, bool, forbidden, str } from '../../lib/http'
 import { pushSpec } from '../../lib/spec'
 import { access, log } from '../../lib/servers'
+import { startInstall } from '../../lib/swap'
+import { claim } from '../../lib/work'
 import { daemonFor } from '../../daemon/client'
 import { mysql } from './mysql'
 import { daemon, ip, iso } from './common'
@@ -139,8 +141,13 @@ general.get('/servers/:id/usage', async (c) => {
 
 general.post('/servers/:id/reinstall', async (c) => {
   const a = await access(c, 'settings.reinstall')
-  await (await daemon(a)).call('POST', `/api/servers/${a.server.uuid}/reinstall`)
-  await sql`update servers set status = 'installing', updated_at = now() where id = ${a.server.id}`
+  const w = await claim(a, { kind: 'reinstall', subject: a.server.name, steps: ['install'], status: 'installing' })
+  try {
+    await startInstall(a)
+  } catch (e) {
+    await w.drop()
+    throw e
+  }
   await log(a, 'server.reinstall', a.server.name, {}, ip(c))
-  return c.json({ status: 'installing' }, 202)
+  return c.json({ task: w.id, state: 'running', status: 'installing' }, 202)
 })
