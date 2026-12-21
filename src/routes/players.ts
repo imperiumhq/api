@@ -424,9 +424,10 @@ players.put('/servers/:id/broadcasts', async (c) => {
     return { message, every: int(o.everyMins, 'everyMins', { min: 1, max: 10080 }), enabled: o.enabled === undefined ? true : bool(o.enabled, 'enabled') }
   })
   const rows = await sql.begin(async (tx) => {
-    await tx`delete from broadcasts where server_id = ${a.server.id}`
+    const old = await tx`delete from broadcasts where server_id = ${a.server.id} returning message, every_mins, enabled, last_sent_at`
+    const lastOf = (x: { message: string; every: number }) => old.find((o: { message: string; every_mins: number; enabled: boolean }) => o.enabled && o.message === x.message && o.every_mins === x.every)?.last_sent_at ?? new Date()
     const made = []
-    for (const x of list) made.push((await tx`insert into broadcasts (server_id, message, every_mins, enabled) values (${a.server.id}, ${x.message}, ${x.every}, ${x.enabled}) returning id::text, message, every_mins, enabled`)[0])
+    for (const x of list) made.push((await tx`insert into broadcasts (server_id, message, every_mins, enabled, last_sent_at) values (${a.server.id}, ${x.message}, ${x.every}, ${x.enabled}, ${lastOf(x)}) returning id::text, message, every_mins, enabled`)[0])
     return made
   })
   await log(a, 'broadcasts.update', '', { count: list.length })
