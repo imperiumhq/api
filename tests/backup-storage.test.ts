@@ -224,6 +224,23 @@ describe('sending', () => {
   })
 })
 
+test('a node that goes quiet while packing is asked again later', async () => {
+  const w = await setup()
+  const lost = taskTiming.lostMs
+  taskTiming.lostMs = 0
+  reply('GET /api/servers/[^/]+/tasks/.*', () => {
+    throw new ApiError(503, 'node_offline', 'The node is not answering right now.')
+  })
+  expect((await make(w.cookie)).status).toBe(503)
+  expect((await list(w.cookie))[0].error).toBeNull()
+  taskTiming.lostMs = lost
+  const [id] = [...files.keys()]
+  reply('GET /api/servers/[^/]+/tasks/.*', { task: id, kind: 'backup', state: 'done', result: { id, bytes: 100, adapter: 'archive' } })
+  await resumeBackups()
+  await settled()
+  expect((await list(w.cookie))[0]).toMatchObject({ ok: true, offsite: true })
+})
+
 describe('after sending', () => {
   test('restores on another node with a signed link', async () => {
     const w = await setup()

@@ -227,7 +227,7 @@ async function pack(r: Row, quiet: Quiet): Promise<Row> {
     if (!done) throw conflict('This backup was deleted while it was being made.')
     return done
   } catch (e) {
-    await failPack(r, e, quiet)
+    if (!offline(e) || !(await load(r.id))?.task) await failPack(r, e, quiet)
     throw e
   } finally {
     await release?.()
@@ -510,7 +510,7 @@ export async function startRestore(a: Access, r: Row, truncate: boolean): Promis
       }
       await settleRestore(r, null)
     } catch (e) {
-      await settleRestore(r, restoreError(e))
+      if (!offline(e) || !(await load(r.id))?.restore_task) await settleRestore(r, restoreError(e))
       throw e
     } finally {
       restoring.delete(r.id)
@@ -556,7 +556,7 @@ async function resumePack(r: Row) {
     const made = await finishPack(r, d, r.task!)
     await settlePack(r, made, await destination(r.destination_id), { stored: made?.adapter === 's3' })
   } catch (e) {
-    if (!offline(e)) await failPack(r, e)
+    if (!offline(e) || Date.now() - new Date(r.created_at).getTime() > DAY) await failPack(r, e)
   } finally {
     await release()
   }
