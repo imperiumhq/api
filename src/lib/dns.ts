@@ -44,13 +44,6 @@ export function domainOk(d: string) {
   return parts.every(labelOk)
 }
 
-export function subdomainRecords(name: string, zone: string, game: string, ip: string, port: number): DnsRecord[] {
-  const out: DnsRecord[] = [{ type: ip.includes(':') ? 'AAAA' : 'A', name: `${name}.${zone}`, value: ip }]
-  const srv = srvGames[game]
-  if (srv) out.push({ type: 'SRV', name: `${srv}.${name}.${zone}`, value: `0 5 ${port} ${name}.${zone}` })
-  return out
-}
-
 export function domainRecords(d: { domain: string; kind: 'game' | 'web'; port: number; token: string }, game: string, node: { fqdn: string; ip: string }): DnsRecord[] {
   const out: DnsRecord[] = [
     { type: 'CNAME', name: d.domain, value: node.fqdn },

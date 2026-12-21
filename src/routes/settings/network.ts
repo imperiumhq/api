@@ -2,10 +2,12 @@ import { Hono } from 'hono'
 import type { Allocation, CustomDomain, DnsRecord } from '../../../contract/types'
 import { token } from '../../lib/crypto'
 import { sql, type Sql } from '../../lib/db'
-import { domainOk, domainRecords, labelOk, nodeIps, subdomainRecords, verifyDomain, bare } from '../../lib/dns'
+import { domainOk, domainRecords, labelOk, nodeIps, verifyDomain, bare } from '../../lib/dns'
+import { dnsToken } from '../../lib/cloudflare'
 import { bad, body, conflict, int, notFound, str } from '../../lib/http'
 import { access, log, type Access } from '../../lib/servers'
 import { sendSpec } from '../../lib/spec'
+import { publishFor, queueDnsRemovals, recordsFor, refreshSubdomains, subdomainRows, subdomainView } from '../../lib/subdomains'
 import { idParam, ip, oneOf, type Db } from './common'
 
 export const network = new Hono()
@@ -30,6 +32,8 @@ export async function zones(): Promise<string[]> {
   if (!out.length) add(process.env.DOMAIN_ZONES ?? process.env.DOMAIN_ZONE ?? '')
   return [...new Set(out.filter(domainOk))]
 }
+
+export const offeredZones = async (): Promise<string[]> => ((await dnsToken()) ? zones() : [])
 
 type Row = { id: string; ip: string; alias: string | null; port: number; note: string; variable: string | null; primary: boolean }
 
@@ -63,7 +67,7 @@ network.get('/servers/:id/network', async (c) => {
   const rows = await allocations(a.server.id)
   const primary = rows.find((r) => r.primary) ?? null
   const node = await nodeOf(a)
-  const [sub] = await sql`select name, zone, records from subdomains where server_id = ${a.server.id}`
+  const [sub] = await subdomainRows({ server: a.server.id })
   const domains = (await sql`select id::text, domain::text, kind, port, status, error, verify_token from custom_domains where server_id = ${a.server.id} order by custom_domains.id`) as DomainRow[]
   const target = { fqdn: node.fqdn, ip: primary?.ip ?? '' }
   return c.json({
@@ -71,8 +75,9 @@ network.get('/servers/:id/network', async (c) => {
     allocations: rows.map(allocation),
     limit: portLimit,
     used: rows.filter((r) => !r.primary).length,
-    subdomain: sub ? { name: sub.name, zone: sub.zone, address: `${sub.name}.${sub.zone}`, records: sub.records } : null,
-    zones: await zones(),
+    subdomain: sub ? subdomainView(sub) : null,
+    zones: await offeredZones(),
+    webDomains: false,
     domains: domains.map((d) => domainView(d, game, target)),
     domainLimit: DOMAIN_LIMIT,
   })
@@ -132,6 +137,7 @@ network.patch('/servers/:id/network/ports/:port', async (c) => {
       await tx`update servers set allocation_id = ${id}, updated_at = now() where id = ${a.server.id}`
       await sendSpec(a.server.id, tx as unknown as Sql)
     })
+    if (await refreshSubdomains(sql, a.server.id)) void publishFor(a.server.id).catch(() => {})
     await log(a, 'network.port.primary', `${r.ip}:${r.port}`, { port: Number(r.port) }, ip(c))
   } else if (b.primary !== undefined && b.primary !== true && b.primary !== r.primary) throw bad('Pick another port to be the game port instead.', 'primary')
   return c.json(allocation(await own(a, id)))
@@ -155,7 +161,7 @@ export async function subdomainChoice(rawName: unknown, rawZone: unknown, field 
   const name = str(rawName, field, { max: 32 }).toLowerCase()
   if (name.length < 3 || !labelOk(name)) throw bad('Use 3 to 32 lowercase letters, numbers and dashes, starting and ending with a letter or number.', field)
   if (reserved.has(name)) throw conflict('That name is reserved. Try another.')
-  const all = await zones()
+  const all = await offeredZones()
   if (!all.length) throw bad('Subdomains are not set up on this panel yet.', 'zone')
   const zone = rawZone === undefined || rawZone === null || rawZone === '' ? all[0]! : bare(str(rawZone, 'zone', { max: 253 }))
   if (!all.includes(zone)) throw bad(`Pick one of ${all.join(', ')}.`, 'zone')
@@ -163,15 +169,20 @@ export async function subdomainChoice(rawName: unknown, rawZone: unknown, field 
 }
 
 export async function saveSubdomain(db: Db, serverId: string, name: string, zone: string) {
-  const [p] = await db`select host(a.ip) as ip, a.port, s.game from servers s join allocations a on a.id = s.allocation_id where s.id = ${serverId}`
+  const [p] = await db`select host(a.ip) as ip, a.port, s.game, n.fqdn from servers s join allocations a on a.id = s.allocation_id join nodes n on n.id = s.node_id where s.id = ${serverId}`
   if (!p) throw conflict('This server needs a game port before it can have a subdomain.')
-  const records = subdomainRecords(name, zone, p.game, p.ip, Number(p.port))
+  const records = recordsFor({ name, zone, game: p.game, ip: p.ip, port: Number(p.port), fqdn: p.fqdn })
   const write = async (tx: Db) => {
     const [taken] = await tx`select server_id::text from subdomains where zone = ${zone} and name = ${name}`
     if (taken && taken.server_id !== serverId) throw conflict(`${name}.${zone} is taken. Try another name.`)
+    const [old] = await tx`select zone from subdomains where server_id = ${serverId} for update`
+    if (old && old.zone !== zone) {
+      await queueDnsRemovals(tx as unknown as Sql, [serverId])
+      await tx`update subdomains set cf_zone = null, record_ids = '{}' where server_id = ${serverId}`
+    }
     const [row] = await tx`
       insert into subdomains (server_id, name, zone, records) values (${serverId}, ${name}, ${zone}, ${records})
-      on conflict (server_id) do update set name = excluded.name, zone = excluded.zone, records = excluded.records
+      on conflict (server_id) do update set name = excluded.name, zone = excluded.zone, records = excluded.records, state = 'waiting', error = null, tries = 0, next_at = now(), changed_at = now()
       returning name, zone, records`
     return row as { name: string; zone: string; records: DnsRecord[] }
   }
@@ -185,14 +196,18 @@ network.put('/servers/:id/network/subdomain', async (c) => {
   const a = await access(c, 'network.domains')
   const b = await body(c)
   if (b.name === null || b.name === '') {
-    await sql`delete from subdomains where server_id = ${a.server.id}`
+    await sql.begin(async (tx) => {
+      await queueDnsRemovals(tx as unknown as Sql, [a.server.id])
+      await tx`delete from subdomains where server_id = ${a.server.id}`
+    })
     await log(a, 'network.subdomain.remove', '', {}, ip(c))
     return c.json({ subdomain: null })
   }
   const { name, zone } = await subdomainChoice(b.name, b.zone)
-  const saved = await saveSubdomain(sql, a.server.id, name, zone)
+  await saveSubdomain(sql, a.server.id, name, zone)
+  const done = await publishFor(a.server.id)
   await log(a, 'network.subdomain', `${name}.${zone}`, {}, ip(c))
-  return c.json({ subdomain: { name: saved.name, zone: saved.zone, address: `${saved.name}.${saved.zone}`, records: saved.records } })
+  return c.json({ subdomain: done ? subdomainView(done) : null })
 })
 
 async function domainTarget(a: Access) {
@@ -207,6 +222,7 @@ network.post('/servers/:id/network/domains', async (c) => {
   const domain = bare(str(b.domain, 'domain', { max: 253 })).replace(/^https?:\/\//, '').replace(/\/.*$/, '')
   if (!domainOk(domain)) throw bad("That doesn't look like a domain. Try something like play.example.com.", 'domain')
   const kind = oneOf(b.kind, 'kind', ['game', 'web'] as const, 'game')
+  if (kind === 'web') throw bad('Web addresses need a proxy with certificates, and nodes do not have one yet. Share the address with its port instead.', 'kind')
   const port = int(b.port, 'port', { min: 1, max: 65535 })
   if ((await zones()).some((z) => domain === z || domain.endsWith(`.${z}`))) throw bad('Use the free subdomain for addresses on this panel.', 'domain')
   const rows = await allocations(a.server.id)
