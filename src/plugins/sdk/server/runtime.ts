@@ -93,6 +93,12 @@ function makeContext(ctx: string, user: PluginUser | null): Context {
         list: (server, prefix = '') => call('server.kv.list', { server, prefix }, ctx),
       },
     },
+    schedules: {
+      set: (server, key, input) => call('schedules.set', { server, key, ...input }, ctx),
+      get: (server, key) => call('schedules.get', { server, key }, ctx),
+      list: (server) => call('schedules.list', server === undefined ? {} : { server }, ctx),
+      delete: async (server, key) => void (await call('schedules.delete', { server, key }, ctx)),
+    },
     panel: {
       call: panel,
       capabilities: () => call('capabilities', {}, ctx),
@@ -233,6 +239,9 @@ async function main() {
       } else if (m.kind === 'event') {
         const h = events[m.event]
         if (h) await h(m.payload, makeContext(m.ctx, null))
+      } else if (m.kind === 'schedule') {
+        if (!def.schedule) throw new PluginError('not_found', 'This plugin has no schedule handler.')
+        await def.schedule(m.run, makeContext(m.ctx, null))
       } else if (m.kind === 'players') {
         const pr = def.players
         if (!pr) throw new PluginError('not_found', 'This plugin does not provide players.')
@@ -270,7 +279,7 @@ async function main() {
     () => process.exit(2),
   )
 
-  send({ t: 'hello', protocol: PROTOCOL, migrations, jobs: [...jobs.values()].map((j) => (j.cron !== undefined ? { id: j.id, cron: j.cron.trim(), ...(j.timezone ? { timezone: j.timezone } : {}) } : { id: j.id, every: String(j.every) })), events: Object.keys(events), routes: router.entries.length > 0, players: def.players && typeof def.players.list === 'function' ? { actions: typeof def.players.action === 'function' ? actions : [] } : null })
+  send({ t: 'hello', protocol: PROTOCOL, migrations, jobs: [...jobs.values()].map((j) => (j.cron !== undefined ? { id: j.id, cron: j.cron.trim(), ...(j.timezone ? { timezone: j.timezone } : {}) } : { id: j.id, every: String(j.every) })), events: Object.keys(events), routes: router.entries.length > 0, players: def.players && typeof def.players.list === 'function' ? { actions: typeof def.players.action === 'function' ? actions : [] } : null, schedules: typeof def.schedule === 'function' })
   if (def.start) {
     try {
       await def.start(makeContext('start', null))

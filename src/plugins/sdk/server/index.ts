@@ -1,6 +1,6 @@
-import type { Capabilities, JobSpec, PanelMethod, PlayerActionInput, PluginUser, ProviderPlayer, WaitState } from './protocol'
+import type { Capabilities, JobSpec, PanelMethod, PlayerActionInput, PluginSchedule, PluginUser, ProviderPlayer, ScheduleInput, ScheduleRun, WaitState } from './protocol'
 
-export type { PlayerActionInput, PluginUser, ProviderPlayer, ProviderTarget } from './protocol'
+export type { PlayerActionInput, PluginSchedule, PluginUser, ProviderPlayer, ProviderTarget, ScheduleInput, ScheduleRun } from './protocol'
 
 export type Db = { query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]> }
 
@@ -85,6 +85,13 @@ export type ServerData = {
   }
 }
 
+export type Schedules = {
+  set(server: string, key: string, input: ScheduleInput): Promise<PluginSchedule>
+  get(server: string, key: string): Promise<PluginSchedule | null>
+  list(server?: string): Promise<PluginSchedule[]>
+  delete(server: string, key: string): Promise<void>
+}
+
 export type Log = { debug(...a: unknown[]): void; info(...a: unknown[]): void; warn(...a: unknown[]): void; error(...a: unknown[]): void }
 
 export type Context = {
@@ -94,6 +101,7 @@ export type Context = {
   kv: Kv
   settings: Settings
   server: ServerData
+  schedules: Schedules
   panel: Panel
   fetch(url: string, init?: FetchInit): Promise<Response>
   log: Log
@@ -150,6 +158,7 @@ export type PluginDefinition = {
   jobs?: Job[]
   events?: Record<string, EventHandler>
   players?: PlayersProvider
+  schedule?: (run: ScheduleRun, ctx: Context) => unknown | Promise<unknown>
   start?: (ctx: Context) => unknown | Promise<unknown>
 }
 

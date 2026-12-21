@@ -29,12 +29,19 @@ export type PlayerActionInput = { action: string; player: ProviderTarget; reason
 
 export type PlayersHello = { actions: string[] }
 
-export type Hello = { t: 'hello'; protocol: number; migrations: string[]; jobs: JobSpec[]; events: string[]; routes: boolean; players?: PlayersHello | null }
+export type ScheduleRun = { server: string; key: string; payload: unknown; createdBy: { id: string; username: string } | null; at: string }
+
+export type ScheduleInput = { cron: string; timezone?: string; payload?: unknown; permission?: string; enabled?: boolean }
+
+export type PluginSchedule = { server: string; key: string; cron: string; timezone: string; payload: unknown; permission: string | null; createdBy: { id: string; username: string } | null; enabled: boolean; nextRun: string; lastRun: string | null; lastStatus: 'ok' | 'skipped' | 'failed' | null; lastError: string | null }
+
+export type Hello = { t: 'hello'; protocol: number; migrations: string[]; jobs: JobSpec[]; events: string[]; routes: boolean; players?: PlayersHello | null; schedules?: boolean }
 
 export type HostCall =
   | { t: 'call'; id: number; kind: 'route'; ctx: string; req: RouteRequest }
   | { t: 'call'; id: number; kind: 'job'; ctx: string; job: string }
   | { t: 'call'; id: number; kind: 'event'; ctx: string; event: string; payload: unknown }
+  | { t: 'call'; id: number; kind: 'schedule'; ctx: string; run: ScheduleRun }
   | { t: 'call'; id: number; kind: 'players'; ctx: string; op: 'list'; server: string; user: PluginUser | null }
   | { t: 'call'; id: number; kind: 'players'; ctx: string; op: 'action'; server: string; input: PlayerActionInput; user: PluginUser | null }
 
@@ -48,7 +55,7 @@ export type ChildMessage = Hello | ChildCall | Reply | { t: 'log'; level: LogLev
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
 
-export const CHILD_METHODS = ['db.query', 'kv.get', 'kv.set', 'kv.delete', 'kv.list', 'settings.get', 'panel', 'fetch', 'server.kv.get', 'server.kv.set', 'server.kv.delete', 'server.kv.list', 'server.settings.get', 'server.game', 'capabilities'] as const
+export const CHILD_METHODS = ['db.query', 'kv.get', 'kv.set', 'kv.delete', 'kv.list', 'settings.get', 'panel', 'fetch', 'server.kv.get', 'server.kv.set', 'server.kv.delete', 'server.kv.list', 'server.settings.get', 'server.game', 'capabilities', 'schedules.set', 'schedules.get', 'schedules.list', 'schedules.delete'] as const
 
 export type ChildMethod = (typeof CHILD_METHODS)[number]
 
@@ -103,7 +110,7 @@ export const WAIT_STATES = ['running', 'offline', 'starting', 'stopping', 'insta
 
 export type WaitState = (typeof WAIT_STATES)[number]
 
-export const LIMITS = { writeBytes: 16 * 1024 * 1024, waitFor: 300_000 } as const
+export const LIMITS = { writeBytes: 16 * 1024 * 1024, waitFor: 300_000, schedulesPerServer: 20 } as const
 
 export function encode(msg: HostMessage | ChildMessage) {
   return `${FRAME}${JSON.stringify(msg)}\n`
