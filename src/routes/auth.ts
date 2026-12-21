@@ -7,7 +7,9 @@ import { sql } from '../lib/db'
 import { ApiError, bad, body, bool, conflict, forbidden, notFound, str } from '../lib/http'
 import { claimInvite } from '../lib/invites'
 import { enterprise } from '../lib/license'
-import { mails, pages, panelLink, panelUrl, send, siteLink } from '../lib/mail'
+import { issue } from '../lib/account-mail'
+import { later, mails, pages, panelLink, panelUrl, send, siteLink } from '../lib/mail'
+import { mailReady } from '../lib/settings'
 import { authenticationOptions, verifyAuthentication } from '../lib/passkeys'
 import { DEMO_USERNAME, isDemo } from '../demo/mode'
 import { clientIp, limit } from '../lib/ratelimit'
@@ -330,6 +332,37 @@ async function registration(): Promise<'open' | 'invite' | 'off'> {
 
 const closed = () => forbidden('Sign-ups are closed on this panel. Ask an admin for an account.')
 
+type Signup = { username: string; email: string; name: string; passwordHash: string }
+
+async function holdSignup(c: Context, s: Signup) {
+  const [there] = await sql`select username::text from users where email = ${s.email}::citext`
+  if (there) return void (await send(mails.haveAccount(s.email, there.username, await siteLink('/login'))))
+  const t = token()
+  await sql`insert into signups (token_hash, username, email, name, password_hash, expires_at) values (${hash(t)}, ${s.username}, ${s.email}, ${s.name}, ${s.passwordHash}, now() + interval '48 hours')`
+  await send(mails.verify(s.email, s.username, await siteLink(pages.verify(t)), true))
+}
+
+async function confirmSignup(c: Context, t: string, given: unknown) {
+  const [s] = await sql`select username::text, email::text, name, password_hash from signups where token_hash = ${hash(t)} and expires_at > now()`
+  if (!s) return null
+  if (given === undefined) return { needsPassword: true as const, username: s.username as string }
+  limit(`signup:${hash(t)}`, 10, 60 * MINUTE)
+  if (typeof given !== 'string' || !(await Bun.password.verify(given || ' ', s.password_hash))) throw new ApiError(422, 'wrong_password', 'That is not the password this account was made with. If you did not sign up, ignore the email.', 'password')
+  const [clash] = await sql`select 1 from users where username = ${s.username}::citext`
+  const uname = clash ? await freeUsername(s.username) : (s.username as string)
+  const id = await sql.begin(async (tx) => {
+    const gone = await tx`delete from signups where email = ${s.email}::citext returning 1`
+    if (!gone.length) return null
+    const [u] = await tx`insert into users (username, email, name, password_hash, email_verified_at) values (${uname}, ${s.email}, ${s.name}, ${s.password_hash}, now()) on conflict do nothing returning id::text`
+    return (u?.id as string) ?? null
+  })
+  if (!id) throw conflict('That account already exists. Sign in instead.')
+  emit('user.created', { user: id, username: uname })
+  await audit(c, id, 'account.registered', uname, { method: 'password' })
+  await signedIn(c, id, 'password')
+  return { user: await meView(id) }
+}
+
 auth.post('/auth/register', async (c) => {
   const mode = await registration()
   if (mode === 'off') throw closed()
@@ -345,9 +378,15 @@ auth.post('/auth/register', async (c) => {
     const [ok] = await sql`select 1 from server_invites where token_hash = ${hash(invite)} and email = ${mail}::citext and accepted_at is null and expires_at > now()`
     if (!ok) throw bad('That invite is not valid for this email address, or it expired.', 'invite')
   }
-  const [taken] = await sql`select username = ${uname}::citext as name_taken from users where username = ${uname}::citext or email = ${mail}::citext limit 1`
-  if (taken) throw taken.name_taken ? conflict('That username is taken.') : conflict('An account with that email already exists. Try signing in or resetting your password.')
   const pwHash = await Bun.password.hash(pw)
+  const [named] = await sql`select 1 from users where username = ${uname}::citext`
+  if (named) throw new ApiError(409, 'conflict', 'That username is taken.', 'username')
+  if (!invite && (await mailReady())) {
+    await later(() => holdSignup(c, { username: uname, email: mail, name, passwordHash: pwHash }))
+    return c.json({ confirm: true, email: mail }, 202)
+  }
+  const [taken] = await sql`select 1 from users where email = ${mail}::citext`
+  if (taken) throw conflict('An account with that email already exists. Try signing in or resetting your password.')
   const t = token()
   const made = await sql.begin(async (tx) => {
     const [u] = await tx`insert into users (username, email, name, password_hash, email_verified_at)
@@ -400,16 +439,13 @@ auth.post('/auth/forgot', async (c) => {
   const mail = email(b.email)
   limit(`forgot:ip:${clientIp(c) ?? 'unknown'}`, 10, 60 * MINUTE)
   limit(`forgot:account:${mail}`, 3, 60 * MINUTE)
-  const [u] = await sql`select id::text, username, email from users where email = ${mail}::citext and suspended_at is null`
-  if (u) {
-    const t = token()
-    await sql.begin(async (tx) => {
-      await tx`delete from email_tokens where user_id = ${u.id} and purpose = 'reset'`
-      await tx`insert into email_tokens (token_hash, user_id, purpose, expires_at) values (${hash(t)}, ${u.id}, 'reset', now() + interval '1 hour')`
-    })
+  await later(async () => {
+    const [u] = await sql`select id::text, username, email from users where email = ${mail}::citext and suspended_at is null`
+    if (!u) return
+    const t = await issue(u.id, 'reset')
     await send(mails.reset(u.email, u.username, await siteLink(pages.reset(t))))
     await audit(c, u.id, 'auth.reset_requested')
-  }
+  })
   return c.json({ ok: true, message: 'If that email belongs to an account, a reset link is on its way.' }, 202)
 })
 
@@ -433,10 +469,46 @@ auth.post('/auth/reset', async (c) => {
   return c.body(null, 204)
 })
 
+auth.post('/auth/invite', async (c) => {
+  limit(`invite:ip:${clientIp(c) ?? 'unknown'}`, 30, 60 * MINUTE)
+  const t = str((await body(c)).token, 'token', { max: 256 })
+  const [u] = await sql`
+    select u.username::text, u.email::text, u.name from email_tokens e join users u on u.id = e.user_id
+    where e.token_hash = ${hash(t)} and e.purpose = 'invite' and e.expires_at > now() and u.suspended_at is null`
+  if (!u) throw bad('That invite is not valid any more. Ask an admin to send it again.', 'token')
+  return c.json({ username: u.username, email: u.email, name: u.name === u.username ? '' : u.name })
+})
+
+auth.post('/auth/invite/accept', async (c) => {
+  limit(`invite:ip:${clientIp(c) ?? 'unknown'}`, 30, 60 * MINUTE)
+  const b = await body(c)
+  const t = str(b.token, 'token', { max: 256 })
+  const uname = b.username === undefined ? null : username(b.username)
+  const name = b.name === undefined ? null : str(b.name, 'name', { max: 64, optional: true })
+  const pwHash = await Bun.password.hash(password(b.password))
+  const u = await sql.begin(async (tx) => {
+    const [row] = await tx`delete from email_tokens where token_hash = ${hash(t)} and purpose = 'invite' returning user_id::text, expires_at > now() as fresh`
+    if (!row?.fresh) return null
+    if (uname) {
+      const [taken] = await tx`select 1 from users where username = ${uname}::citext and id <> ${row.user_id}`
+      if (taken) throw new ApiError(409, 'conflict', 'That username is taken.', 'username')
+    }
+    const [done] = await tx`update users set password_hash = ${pwHash}, email_verified_at = coalesce(email_verified_at, now()), username = coalesce(${uname}::citext, username),
+      name = coalesce(nullif(${name}::text, ''), ${uname}::text, name), updated_at = now() where id = ${row.user_id} and suspended_at is null returning id::text, username::text`
+    return done ? (done as { id: string; username: string }) : null
+  })
+  if (!u) throw bad('That invite is not valid any more. Ask an admin to send it again.', 'token')
+  await audit(c, u.id, 'account.joined', u.username)
+  await signedIn(c, u.id, 'password')
+  return c.json({ twoFactor: false, user: await meView(u.id) })
+})
+
 auth.post('/auth/verify-email', async (c) => {
   limit(`verify:ip:${clientIp(c) ?? 'unknown'}`, 30, 60 * MINUTE)
   const b = await body(c)
   const t = str(b.token, 'token', { max: 256 })
+  const signup = await confirmSignup(c, t, b.password)
+  if (signup) return c.json(signup)
   const result = await sql.begin(async (tx) => {
     const [row] = await tx`delete from email_tokens where token_hash = ${hash(t)} and purpose in ('verify', 'change') returning user_id::text, purpose, new_email, expires_at > now() as fresh`
     if (!row?.fresh) return { error: 'invalid' as const }
@@ -462,12 +534,9 @@ auth.post('/auth/resend-verification', async (c) => {
   limit(`resend-verification:ip:${clientIp(c) ?? 'unknown'}`, 10, 60 * MINUTE)
   const [row] = await sql`select email::text, email_verified_at is not null as verified from users where id = ${u.id}`
   if (!row || row.verified) return c.body(null, 204)
-  const t = token()
-  await sql.begin(async (tx) => {
-    await tx`delete from email_tokens where user_id = ${u.id} and purpose = 'verify'`
-    await tx`insert into email_tokens (token_hash, user_id, purpose, expires_at) values (${hash(t)}, ${u.id}, 'verify', now() + interval '48 hours')`
-  })
-  await send(mails.verify(row.email, u.username, await siteLink(pages.verify(t))))
+  const t = await issue(u.id, 'verify')
+  const r = await send(mails.verify(row.email, u.username, await siteLink(pages.verify(t))))
+  if (!r.sent) throw new ApiError(502, r.code, 'The email could not be sent. Ask an admin to check the mail settings.')
   await audit(c, u.id, 'account.verification_resent')
   return c.body(null, 204)
 })

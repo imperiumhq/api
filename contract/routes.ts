@@ -25,6 +25,8 @@ export const auth = [
   r('POST', '/auth/setup', 'public'),
   r('POST', '/auth/forgot', 'public'),
   r('POST', '/auth/reset', 'public'),
+  r('POST', '/auth/invite', 'public'),
+  r('POST', '/auth/invite/accept', 'public'),
   r('POST', '/auth/verify-email', 'public'),
   r('POST', '/auth/resend-verification', 'self'),
   r('POST', '/auth/logout', 'self'),
