@@ -64,6 +64,16 @@ describe('POST /reinstall', () => {
     expect(s.status).toBe('installing')
   })
 
+  test('is refused when the node refuses it, and the server is left as it was', async () => {
+    const w = await world()
+    reply('POST /api/servers/.*/reinstall', () => {
+      throw new ApiError(409, 'daemon_error', 'stop the server before reinstalling it')
+    })
+    expect((await api('POST', '/servers/smp00001/reinstall', { cookie: w.cookie })).status).toBe(409)
+    expect((await sql`select status from servers`)[0].status).toBeNull()
+    expect(await sql`select 1 from server_work`).toHaveLength(0)
+  })
+
   test('needs settings.reinstall', async () => {
     const w = await world()
     const m = await member(w.server.id, ['startup.read'])
