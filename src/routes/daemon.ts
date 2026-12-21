@@ -263,7 +263,7 @@ link.post('/daemon/activity', async (c) => {
   const events = batch(await body(c), 'events', 500)
   const known = await serversOn(node.id, events.map((e) => String(pick(e, 'server', 'serverUuid', 'server_uuid') ?? '')))
   const users = [...new Set(events.map((e) => pick(e, 'user', 'userUuid', 'user_uuid')).filter((u): u is string => typeof u === 'string' && UUID.test(u)))]
-  const ids = users.length ? new Map<string, string>((await sql`select uuid::text, id::text from users where uuid::text = any(${users.map((u) => u.toLowerCase())})`).map((r: any) => [r.uuid, r.id])) : new Map<string, string>()
+  const ids = users.length ? new Map<string, string>((await sql`select uuid::text, id::text from users where uuid = any(${users.map((u) => u.toLowerCase())}::uuid[])`).map((r: any) => [r.uuid, r.id])) : new Map<string, string>()
   let stored = 0
   const rejected: string[] = []
   await sql.begin(async (tx) => {
@@ -292,24 +292,37 @@ link.post('/daemon/usage', async (c) => {
   const known = await serversOn(node.id, samples.map((s) => String(pick(s, 'server', 'serverUuid', 'server_uuid') ?? '')))
   let stored = 0
   const rejected = new Set<string>()
-  await sql.begin(async (tx) => {
-    for (const x of samples) {
-      const uuid = String(pick(x, 'server', 'serverUuid', 'server_uuid') ?? '').toLowerCase()
-      const s = known.get(uuid)
-      if (!s) {
-        rejected.add(uuid)
-        continue
-      }
-      const at = when(pick(x, 'at', 't', 'timestamp'))
-      at.setUTCSeconds(0, 0)
-      await tx`insert into usage_samples (server_id, at, cpu_pct, cpu_peak, mem_mib, disk_mib, rx_bytes, tx_bytes, players)
-        values (${s.id}, ${at}, ${num(pick(x, 'cpuPct', 'cpu_pct', 'cpu'))}, ${num(pick(x, 'cpuPeak', 'cpu_peak'))}, ${whole(pick(x, 'memMiB', 'mem_mib', 'mem'))}, ${whole(pick(x, 'diskMiB', 'disk_mib', 'disk'))},
-          ${whole(pick(x, 'rxBytes', 'rx_bytes', 'rx'))}, ${whole(pick(x, 'txBytes', 'tx_bytes', 'tx'))}, ${whole(x.players)})
-        on conflict (server_id, at) do update set cpu_pct = excluded.cpu_pct, cpu_peak = greatest(usage_samples.cpu_peak, excluded.cpu_peak), mem_mib = excluded.mem_mib,
-          disk_mib = excluded.disk_mib, rx_bytes = excluded.rx_bytes, tx_bytes = excluded.tx_bytes, players = excluded.players`
-      stored++
+  const rows = new Map<string, { server_id: string; at: string; cpu_pct: number | null; cpu_peak: number | null; mem_mib: number | null; disk_mib: number | null; rx_bytes: number | null; tx_bytes: number | null; players: number | null }>()
+  for (const x of samples) {
+    const uuid = String(pick(x, 'server', 'serverUuid', 'server_uuid') ?? '').toLowerCase()
+    const s = known.get(uuid)
+    if (!s) {
+      rejected.add(uuid)
+      continue
     }
-  })
+    const at = when(pick(x, 'at', 't', 'timestamp'))
+    at.setUTCSeconds(0, 0)
+    const key = `${s.id}:${at.getTime()}`
+    const peaks = [rows.get(key)?.cpu_peak ?? null, num(pick(x, 'cpuPeak', 'cpu_peak'))].filter((v) => v !== null)
+    rows.set(key, {
+      server_id: s.id,
+      at: at.toISOString(),
+      cpu_pct: num(pick(x, 'cpuPct', 'cpu_pct', 'cpu')),
+      cpu_peak: peaks.length ? Math.max(...peaks) : null,
+      mem_mib: whole(pick(x, 'memMiB', 'mem_mib', 'mem')),
+      disk_mib: whole(pick(x, 'diskMiB', 'disk_mib', 'disk')),
+      rx_bytes: whole(pick(x, 'rxBytes', 'rx_bytes', 'rx')),
+      tx_bytes: whole(pick(x, 'txBytes', 'tx_bytes', 'tx')),
+      players: whole(x.players),
+    })
+    stored++
+  }
+  if (rows.size)
+    await sql`insert into usage_samples (server_id, at, cpu_pct, cpu_peak, mem_mib, disk_mib, rx_bytes, tx_bytes, players)
+      select server_id, at, cpu_pct, cpu_peak, mem_mib, disk_mib, rx_bytes, tx_bytes, players
+      from jsonb_to_recordset(${JSON.stringify([...rows.values()])}::text::jsonb) as x (server_id bigint, at timestamptz, cpu_pct real, cpu_peak real, mem_mib int, disk_mib int, rx_bytes bigint, tx_bytes bigint, players int)
+      on conflict (server_id, at) do update set cpu_pct = excluded.cpu_pct, cpu_peak = greatest(usage_samples.cpu_peak, excluded.cpu_peak), mem_mib = excluded.mem_mib,
+        disk_mib = excluded.disk_mib, rx_bytes = excluded.rx_bytes, tx_bytes = excluded.tx_bytes, players = excluded.players`
   if (!stored && rejected.size) throw forbidden('None of those servers are on this node.')
   return c.json({ stored, rejected: [...rejected] })
 })

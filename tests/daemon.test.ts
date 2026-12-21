@@ -197,6 +197,9 @@ test('usage samples upsert per minute and other nodes servers are refused', asyn
   expect(rows).toHaveLength(1)
   expect(rows[0]).toMatchObject({ cpu_pct: 20, cpu_peak: 40, mem_mib: 2100, players: 4 })
   expect(new Date(rows[0].at).toISOString()).toBe('2026-12-01T10:00:00.000Z')
+  const twice = { samples: [{ server: w.server.uuid, at: '2026-12-01T10:01:05Z', cpuPct: 5, cpuPeak: 70 }, { server: w.server.uuid, at: '2026-12-01T10:01:50Z', cpuPct: 6, cpuPeak: 10 }] }
+  expect((await api('POST', '/daemon/usage', { headers: h, body: twice })).data).toEqual({ stored: 2, rejected: [] })
+  expect(await sql`select cpu_pct, cpu_peak from usage_samples where at = '2026-12-01T10:01:00Z'`).toEqual([{ cpu_pct: 6, cpu_peak: 70 }])
   const other = await sql`insert into nodes (name, fqdn, memory_mib, disk_mib) values ('Other', 'o.example.com', 1, 1) returning id::text`
   const oh = await linked(other[0].id)
   const r = await api('POST', '/daemon/usage', { headers: oh, body })
