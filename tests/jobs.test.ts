@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test'
-import { hash, token } from '../src/lib/crypto'
+import { hash, seal, token } from '../src/lib/crypto'
 import { sql } from '../src/lib/db'
 import { ApiError } from '../src/lib/http'
-import { advanceSchedules, deleteExpired, liftExpiredBans, pruneUsage, runJobs } from '../src/jobs'
+import { advanceSchedules, deleteExpired, liftExpiredBans, pruneUsage, runJobs, syncNodes } from '../src/jobs'
 import { calls, reply, user, world } from './helpers'
 
 async function ban(serverId: string, identifier: string, expires: string | null) {
@@ -108,5 +108,44 @@ describe('schedules', () => {
 test('runJobs runs every job and reports each result', async () => {
   await world()
   const out = await runJobs()
-  expect(Object.keys(out).sort()).toEqual(['advanceSchedules', 'deleteExpired', 'liftExpiredBans', 'pluginJobs', 'pluginRevocations', 'pruneAudit', 'pruneUsage'])
+  expect(Object.keys(out).sort()).toEqual(['advanceSchedules', 'deleteExpired', 'liftExpiredBans', 'pluginJobs', 'pluginRevocations', 'pruneAudit', 'pruneUsage', 'syncNodes'])
+})
+
+describe('node sync', () => {
+  const link = async (nodeId: string) => sql`update nodes set token_enc = ${await seal('secret')} where id = ${nodeId}`
+
+  test('marks answering nodes seen and finishes installs the daemon is done with', async () => {
+    const w = await world()
+    await link(w.node)
+    await sql`update servers set status = 'installing' where id = ${w.server.id}`
+    reply('GET /api/system', { version: 'v0.5.0-beta.2', servers: 1, container_runtime: true })
+    reply('GET /api/servers', [{ uuid: w.server.uuid, state: 'offline', install_error: null }])
+    expect(await syncNodes()).toEqual({ online: 1, installed: 1 })
+    const [v] = await sql`select daemon_version from nodes where id = ${w.node}`
+    expect(v.daemon_version).toBe('v0.5.0-beta.2')
+    const [s] = await sql`select status, installed_at from servers where id = ${w.server.id}`
+    expect(s.status).toBeNull()
+    expect(s.installed_at).not.toBeNull()
+    const [n] = await sql`select last_seen_at from nodes where id = ${w.node}`
+    expect(n.last_seen_at).not.toBeNull()
+    expect(await syncNodes()).toEqual({ online: 1, installed: 0 })
+  })
+
+  test('leaves installs running and records failed ones', async () => {
+    const w = await world()
+    await link(w.node)
+    await sql`update servers set status = 'installing' where id = ${w.server.id}`
+    reply('GET /api/servers', [{ uuid: w.server.uuid, state: 'installing', install_error: null }])
+    expect(await syncNodes()).toEqual({ online: 1, installed: 0 })
+    reply('GET /api/servers', [{ uuid: w.server.uuid, state: 'offline', install_error: 'exit 1' }])
+    expect(await syncNodes()).toEqual({ online: 1, installed: 1 })
+    const [s] = await sql`select status from servers where id = ${w.server.id}`
+    expect(s.status).toBe('install_failed')
+  })
+
+  test('skips nodes that never linked', async () => {
+    await world()
+    expect(await syncNodes()).toEqual({ online: 0, installed: 0 })
+    expect(calls).toHaveLength(0)
+  })
 })
