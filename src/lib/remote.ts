@@ -80,7 +80,9 @@ export async function publicHost(raw: string, field = 'host'): Promise<string[]>
   return ips
 }
 
-export async function publicUrl(raw: string, field = 'url'): Promise<URL> {
+export const publicUrl = async (raw: string, field = 'url'): Promise<URL> => (await publicTarget(raw, field)).url
+
+export async function publicTarget(raw: string, field = 'url'): Promise<{ url: URL; ips: string[] }> {
   let u: URL
   try {
     u = new URL(raw.trim())
@@ -89,6 +91,5 @@ export async function publicUrl(raw: string, field = 'url'): Promise<URL> {
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') throw bad('Only http and https links can be imported.', field)
   if (u.username || u.password) throw bad('Leave the username and password out of the link.', field)
-  await publicHost(u.hostname, field)
-  return u
+  return { url: u, ips: await publicHost(u.hostname, field) }
 }
