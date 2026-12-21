@@ -1,5 +1,4 @@
 import { Hono, type Context } from 'hono'
-import { timingSafeEqual } from 'node:crypto'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { COOKIE, cookieSecure, me } from '../lib/auth'
 import { hash, open, token } from '../lib/crypto'
@@ -8,7 +7,8 @@ import { ApiError, bad, body, bool, conflict, forbidden, notFound, str } from '.
 import { claimInvite } from '../lib/invites'
 import { enterprise } from '../lib/license'
 import { issue } from '../lib/account-mail'
-import { later, mails, pages, panelLink, panelUrl, send, siteLink } from '../lib/mail'
+import { later, mails, pages, send, siteLink } from '../lib/mail'
+import { authorizeUrl, endTrip, isOauth, OAUTH_MINUTES, oauthConfig, oauthNames, redeem, startTrip, type OauthName, type Profile } from '../lib/oauth'
 import { mailReady } from '../lib/settings'
 import { authenticationOptions, verifyAuthentication } from '../lib/passkeys'
 import { DEMO_USERNAME, isDemo } from '../demo/mode'
@@ -131,116 +131,30 @@ auth.post('/auth/passkey', async (c) => {
   return c.json({ twoFactor: false, user: await meView(userId) })
 })
 
-type Profile = { subject: string; handle: string; email: string | null }
-type Provider = { authorize: string; token: string; scope: string; profile: (accessToken: string) => Promise<Profile> }
-
-async function getJson(url: string, accessToken: string) {
-  const res = await fetch(url, { headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json', 'user-agent': 'Imperium-Panel' }, signal: AbortSignal.timeout(15_000) })
-  if (!res.ok) throw new Error(`profile ${res.status}`)
-  return (await res.json()) as any
-}
-
-export const oauthProviders: Record<string, Provider> = {
-  discord: {
-    authorize: 'https://discord.com/oauth2/authorize',
-    token: 'https://discord.com/api/oauth2/token',
-    scope: 'identify email',
-    async profile(t) {
-      const r = await getJson('https://discord.com/api/users/@me', t)
-      return { subject: String(r.id), handle: String(r.username ?? ''), email: r.verified && r.email ? String(r.email) : null }
-    },
-  },
-  github: {
-    authorize: 'https://github.com/login/oauth/authorize',
-    token: 'https://github.com/login/oauth/access_token',
-    scope: 'read:user user:email',
-    async profile(t) {
-      const r = await getJson('https://api.github.com/user', t)
-      let mail: string | null = null
-      try {
-        const list = (await getJson('https://api.github.com/user/emails', t)) as { email: string; primary: boolean; verified: boolean }[]
-        mail = list.find((e) => e.primary && e.verified)?.email ?? null
-      } catch {}
-      return { subject: String(r.id), handle: String(r.login ?? ''), email: mail }
-    },
-  },
-  google: {
-    authorize: 'https://accounts.google.com/o/oauth2/v2/auth',
-    token: 'https://oauth2.googleapis.com/token',
-    scope: 'openid email profile',
-    async profile(t) {
-      const r = await getJson('https://openidconnect.googleapis.com/v1/userinfo', t)
-      return { subject: String(r.sub), handle: String(r.email ?? r.name ?? ''), email: r.email_verified && r.email ? String(r.email) : null }
-    },
-  },
-}
-
-async function oauthConfig(provider: string): Promise<{ clientId: string; secret: string } | null> {
-  const [row] = await sql`select value from panel_settings where key = 'oauth'`
-  let all = row?.value
-  if (typeof all === 'string') {
-    try {
-      all = JSON.parse(all)
-    } catch {
-      all = null
-    }
-  }
-  const v = all && typeof all === 'object' && Object.hasOwn(all, provider) ? all[provider] : undefined
-  if (v && v.enabled === false) return null
-  if (v?.clientId && v?.secret_enc) {
-    try {
-      return { clientId: String(v.clientId), secret: await open(new Uint8Array(Buffer.from(String(v.secret_enc), 'base64'))) }
-    } catch {
-      return null
-    }
-  }
-  const P = provider.toUpperCase()
-  const id = process.env[`${P}_CLIENT_ID`]
-  const secret = process.env[`${P}_CLIENT_SECRET`]
-  return id && secret ? { clientId: id, secret } : null
-}
-
-const callbackUrl = (provider: string) => `${(process.env.API_URL ?? panelUrl()).replace(/\/+$/, '')}/api/auth/oauth/${provider}/callback`
 const OAUTH_COOKIE = 'imperium_oauth'
 
-function oauthProvider(c: Context) {
+function oauthName(c: Context): OauthName {
   const name = c.req.param('provider') ?? ''
-  const p = oauthProviders[name]
-  if (!p || !Object.hasOwn(oauthProviders, name)) throw notFound('That sign-in method')
-  return { name, p }
+  if (!isOauth(name)) throw notFound('That sign-in method')
+  return name
+}
+
+const linker = (c: Context) => {
+  const a = c.get('auth')
+  return a?.via === 'session' && !a.user.suspended ? a.user : undefined
 }
 
 auth.get('/auth/oauth/:provider', async (c) => {
-  const { name, p } = oauthProvider(c)
+  const name = oauthName(c)
+  limit(`oauth:ip:${clientIp(c) ?? 'unknown'}`, 30, 15 * MINUTE)
   const cfg = await oauthConfig(name)
-  if (!cfg) return c.redirect(panelLink('/login?error=oauth_unavailable'))
-  const state = token(24)
-  setCookie(c, OAUTH_COOKIE, `${name}.${state}`, { httpOnly: true, sameSite: 'Lax', secure: cookieSecure(c), path: '/api/auth/oauth', maxAge: 600 })
-  const q = new URLSearchParams({ client_id: cfg.clientId, redirect_uri: callbackUrl(name), response_type: 'code', scope: p.scope, state })
-  if (name === 'google') q.set('prompt', 'select_account')
-  return c.redirect(`${p.authorize}?${q}`)
+  const current = linker(c)
+  if (!cfg) return c.redirect(await siteLink(`${current ? '/account/connections' : '/login'}?error=oauth_unavailable`))
+  if (current && c.req.header('sec-fetch-site') === 'cross-site') return c.redirect(await siteLink('/account/connections?error=oauth_state'))
+  const { trip, cookie } = await startTrip(name, current?.id ?? null)
+  setCookie(c, OAUTH_COOKIE, cookie, { httpOnly: true, sameSite: 'Lax', secure: cookieSecure(c), path: '/api/auth/oauth', maxAge: OAUTH_MINUTES * 60 })
+  return c.redirect(await authorizeUrl(cfg, trip))
 })
-
-function same(a: string, b: string) {
-  const x = Buffer.from(a)
-  const y = Buffer.from(b)
-  return x.length === y.length && timingSafeEqual(x, y)
-}
-
-async function exchange(name: string, p: Provider, cfg: { clientId: string; secret: string }, code: string): Promise<Profile> {
-  const res = await fetch(p.token, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json', 'user-agent': 'Imperium-Panel' },
-    body: new URLSearchParams({ client_id: cfg.clientId, client_secret: cfg.secret, code, grant_type: 'authorization_code', redirect_uri: callbackUrl(name) }),
-    signal: AbortSignal.timeout(15_000),
-  })
-  if (!res.ok) throw new Error(`token ${res.status}`)
-  const t = (await res.json()) as { access_token?: string }
-  if (!t.access_token) throw new Error('no access token')
-  const profile = await p.profile(t.access_token)
-  if (!profile.subject || profile.subject === 'undefined') throw new Error('no subject')
-  return profile
-}
 
 export async function freeUsername(handle: string) {
   let base = handle.split('@')[0]!.replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 24)
@@ -254,34 +168,37 @@ export async function freeUsername(handle: string) {
 }
 
 auth.get('/auth/oauth/:provider/callback', async (c) => {
-  const { name, p } = oauthProvider(c)
-  const viewer = c.get('auth')
-  const current = viewer?.via === 'session' && !viewer.user.suspended ? viewer.user : undefined
-  const back = (error: string) => c.redirect(panelLink(current ? `/account/connections?error=${error}` : `/login?error=${error}`))
+  const name = oauthName(c)
+  const viewer = linker(c)
+  let linking = !!viewer
+  const back = async (error: string) => c.redirect(await siteLink(linking ? `/account/connections?error=${error}` : `/login?error=${error}`))
   const saved = getCookie(c, OAUTH_COOKIE) ?? ''
   deleteCookie(c, OAUTH_COOKIE, { path: '/api/auth/oauth' })
-  const state = c.req.query('state') ?? ''
-  if (!state || !same(saved, `${name}.${state}`)) return back('oauth_state')
-  if (c.req.query('error')) return back('oauth_denied')
+  const trip = await endTrip(saved, name, c.req.query('state') ?? '')
+  if (!trip) return back('oauth_state')
+  if (trip.user && trip.user !== viewer?.id) return back('oauth_state')
+  const current = trip.user ? viewer : undefined
+  linking = !!current
   const code = c.req.query('code')
-  if (!code) return back('oauth_denied')
+  if (c.req.query('error') || !code) return back('oauth_denied')
   const cfg = await oauthConfig(name)
   if (!cfg) return back('oauth_unavailable')
   let profile: Profile
   try {
-    profile = await exchange(name, p, cfg, code)
+    profile = await redeem(cfg, trip, code)
   } catch {
     return back('oauth_failed')
   }
   const handle = profile.handle.slice(0, 128)
   const [link] = await sql`select l.user_id::text, u.suspended_at from oauth_links l join users u on u.id = l.user_id where l.provider = ${name} and l.subject = ${profile.subject}`
   if (current) {
-    if (link) return link.user_id === current.id ? c.redirect(panelLink(`/account/connections?linked=${name}`)) : back('oauth_taken')
+    if (link) return link.user_id === current.id ? c.redirect(await siteLink(`/account/connections?linked=${name}`)) : back('oauth_taken')
     const [has] = await sql`select 1 from oauth_links where user_id = ${current.id} and provider = ${name}`
     if (has) return back('oauth_already_linked')
-    await sql`insert into oauth_links (user_id, provider, subject, handle) values (${current.id}, ${name}, ${profile.subject}, ${handle})`
+    const made = await sql`insert into oauth_links (user_id, provider, subject, handle) values (${current.id}, ${name}, ${profile.subject}, ${handle}) on conflict do nothing returning id`
+    if (!made.length) return back('oauth_taken')
     await audit(c, current.id, 'account.connection_added', name, { handle })
-    return c.redirect(panelLink(`/account/connections?linked=${name}`))
+    return c.redirect(await siteLink(`/account/connections?linked=${name}`))
   }
   let userId: string
   if (link) {
@@ -289,16 +206,23 @@ auth.get('/auth/oauth/:provider/callback', async (c) => {
     userId = link.user_id
     await sql`update oauth_links set handle = ${handle} where provider = ${name} and subject = ${profile.subject}`
   } else {
+    const mail = profile.email?.toLowerCase() ?? null
+    const [known] = mail
+      ? await sql`select (password_hash is null and email_verified_at is null and not exists (select 1 from oauth_links where user_id = u.id) and not exists (select 1 from passkeys where user_id = u.id)) as invited from users u where email = ${mail}::citext`
+      : []
+    if (known) return back(known.invited ? 'oauth_invited' : 'oauth_email_taken')
     if ((await registration()) !== 'open') return back('oauth_not_linked')
-    if (!profile.email) return back('oauth_no_email')
-    const [taken] = await sql`select 1 from users where email = ${profile.email.toLowerCase()}::citext`
-    if (taken) return back('oauth_email_taken')
+    if (!mail) return back('oauth_no_email')
     const uname = await freeUsername(profile.handle)
-    userId = await sql.begin(async (tx) => {
-      const [u] = await tx`insert into users (username, email, name, email_verified_at) values (${uname}, ${profile.email!.toLowerCase()}, ${profile.handle.slice(0, 64)}, now()) returning id::text`
+    const made = await sql.begin(async (tx) => {
+      const [u] = await tx`insert into users (username, email, name, email_verified_at) values (${uname}, ${mail}, ${profile.handle.split('@')[0]!.slice(0, 64)}, now()) on conflict do nothing returning id::text`
+      if (!u) return null
       await tx`insert into oauth_links (user_id, provider, subject, handle) values (${u.id}, ${name}, ${profile.subject}, ${handle})`
+      await tx`delete from signups where email = ${mail}::citext`
       return u.id as string
     })
+    if (!made) return back('oauth_failed')
+    userId = made
     await audit(c, userId, 'account.registered', uname, { method: name })
     emit('user.created', { user: userId, username: uname })
   }
@@ -309,12 +233,12 @@ auth.get('/auth/oauth/:provider/callback', async (c) => {
     if (e instanceof ApiError && e.code === 'sso_required') return back('sso_required')
     throw e
   }
-  return c.redirect(panelLink(twoFactor ? pages.twoFactor : '/'))
+  return c.redirect(await siteLink(twoFactor ? pages.twoFactor : '/'))
 })
 
 auth.get('/auth/methods', async (c) => {
-  const oauth: ('discord' | 'github' | 'google')[] = []
-  for (const p of ['discord', 'github', 'google'] as const) if (await oauthConfig(p)) oauth.push(p)
+  const oauth: OauthName[] = []
+  for (const p of oauthNames) if (await oauthConfig(p)) oauth.push(p)
   return c.json({ password: true, passkey: true, oauth, sso: await enterprise.ssoMethods(), registration: await registration(), setup: !isDemo() && (await unclaimed()) })
 })
 

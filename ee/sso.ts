@@ -6,7 +6,8 @@ import { hash, token } from '../src/lib/crypto'
 import { sql, type Sql } from '../src/lib/db'
 import { ApiError, bad, body } from '../src/lib/http'
 import { enterpriseRequired, features, hasFeature } from '../src/lib/license'
-import { pages, panelLink, panelUrl } from '../src/lib/mail'
+import { pages, siteLink } from '../src/lib/mail'
+import { apiUrl } from '../src/lib/oauth'
 import { clientIp, limit } from '../src/lib/ratelimit'
 import { log } from '../src/lib/servers'
 import { setting, settingView, updateSettings } from '../src/lib/settings'
@@ -23,8 +24,10 @@ type Config = { oidc: OidcConfig; saml: SamlConfig }
 
 const COOKIE = 'imperium_sso'
 const MINUTE = 60_000
-const apiBase = () => (process.env.API_URL ?? panelUrl()).replace(/\/+$/, '')
-const callbacks = () => ({ oidc: `${apiBase()}/api/auth/sso/oidc/callback`, saml: `${apiBase()}/api/auth/sso/saml/callback`, metadata: `${apiBase()}/api/auth/sso/saml/metadata` })
+async function callbacks() {
+  const base = await apiUrl()
+  return { oidc: `${base}/api/auth/sso/oidc/callback`, saml: `${base}/api/auth/sso/saml/callback`, metadata: `${base}/api/auth/sso/saml/metadata` }
+}
 const label = (p: Provider, name: string) => name || (p === 'oidc' ? 'single sign-on' : 'SAML single sign-on')
 
 const secure = (u: string) => {
@@ -53,7 +56,7 @@ async function anyLicensed() {
 async function settingsView(): Promise<SsoSettings> {
   const v = await settingView<Omit<SsoSettings, 'callbacks'>>('sso')
   const fix = <T extends { defaultRole: unknown }>(x: T) => ({ ...x, defaultRole: (x.defaultRole as string) || null })
-  return { oidc: fix(v.oidc), saml: fix(v.saml), callbacks: callbacks() } as SsoSettings
+  return { oidc: fix(v.oidc), saml: fix(v.saml), callbacks: await callbacks() } as SsoSettings
 }
 
 sso.get('/admin/sso', async (c) => {
@@ -114,12 +117,12 @@ function provider(c: Context): Provider {
   return p
 }
 
-const toLogin = (c: Context, error: string) => c.redirect(panelLink(`/login?error=${error}`), 303)
+const toLogin = async (c: Context, error: string) => c.redirect(await siteLink(`/login?error=${error}`), 303)
 
 sso.get('/auth/sso/saml/metadata', async (c) => {
   if (!(await hasFeature('saml'))) throw enterpriseRequired('saml')
   const cfg = (await config()).saml
-  const xml = saml(cfg, apiBase()).generateServiceProviderMetadata(null, null)
+  const xml = saml(cfg, await apiUrl()).generateServiceProviderMetadata(null, null)
   return c.body(xml, 200, { 'content-type': 'application/samlmetadata+xml; charset=utf-8' })
 })
 
@@ -136,9 +139,9 @@ sso.get('/auth/sso/:provider', async (c) => {
       const verifier = token(48)
       await sql`insert into sso_requests (id, provider, value, expires_at) values (${`oidc:${hash(state)}`}, 'oidc', ${JSON.stringify({ nonce, verifier })}, now() + interval '10 minutes')`
       setCookie(c, COOKIE, state, { httpOnly: true, sameSite: 'Lax', secure: cookieSecure(c), path: '/api/auth/sso', maxAge: 600 })
-      return c.redirect(await authorizeUrl(cfg as OidcConfig, callbacks().oidc, { state, nonce, verifier, loginHint: hint }))
+      return c.redirect(await authorizeUrl(cfg as OidcConfig, (await callbacks()).oidc, { state, nonce, verifier, loginHint: hint }))
     }
-    return c.redirect(await saml(cfg as SamlConfig, apiBase()).getAuthorizeUrlAsync('', undefined, {}))
+    return c.redirect(await saml(cfg as SamlConfig, await apiUrl()).getAuthorizeUrlAsync('', undefined, {}))
   } catch {
     return toLogin(c, 'sso_failed')
   }
@@ -159,7 +162,7 @@ async function oidcCallback(c: Context) {
   const { nonce, verifier } = JSON.parse(req.value) as { nonce: string; verifier: string }
   let profile: Profile
   try {
-    profile = await redeem(cfg, callbacks().oidc, code, verifier, nonce)
+    profile = await redeem(cfg, (await callbacks()).oidc, code, verifier, nonce)
   } catch {
     return toLogin(c, 'sso_failed')
   }
@@ -184,7 +187,7 @@ sso.post('/auth/sso/:provider/callback', async (c) => {
   if (!response || response.length > 1_000_000 || weakSaml(response)) return toLogin(c, 'sso_failed')
   let profile: Profile
   try {
-    const r = await saml(cfg, apiBase()).validatePostResponseAsync({ SAMLResponse: response })
+    const r = await saml(cfg, await apiUrl()).validatePostResponseAsync({ SAMLResponse: response })
     if (!r.profile || r.loggedOut) return toLogin(c, 'sso_failed')
     profile = samlProfile(r.profile as unknown as Record<string, unknown>)
     if (!profile.subject) return toLogin(c, 'sso_failed')
@@ -240,7 +243,7 @@ async function finish(c: Context, p: Provider, cfg: OidcConfig | SamlConfig, pro
   }
   await sql`update sso_links set used_at = now() where provider = ${p} and subject = ${subject}`
   const twoFactor = await signedIn(c, userId, `sso:${p}`)
-  return c.redirect(panelLink(twoFactor ? pages.twoFactor : '/'), 303)
+  return c.redirect(await siteLink(twoFactor ? pages.twoFactor : '/'), 303)
 }
 
 export async function loginBlocked(userId: string, method: string) {

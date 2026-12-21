@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { hash, seal } from '../src/lib/crypto'
 import { sql } from '../src/lib/db'
 import { outbox } from '../src/lib/mail'
+import { challengeOf } from '../src/lib/oauth'
 import { resetLimits } from '../src/lib/ratelimit'
 import { codeAt, newSecret, stepAt, totp, unbase32, verifyTotp } from '../src/lib/totp'
 import { api, signIn, user } from './helpers'
@@ -524,7 +525,9 @@ describe('oauth', () => {
     expect(loc.searchParams.get('client_id')).toBe('client-123')
     expect(loc.searchParams.get('redirect_uri')).toBe('http://localhost:5191/api/auth/oauth/discord/callback')
     expect(state.length).toBeGreaterThan(20)
-    expect(cookie).toBe(`imperium_oauth=discord.${state}`)
+    expect(cookie).not.toContain(state)
+    expect(loc.searchParams.get('code_challenge_method')).toBe('S256')
+    expect(loc.searchParams.get('code_challenge')).toMatch(/^[A-Za-z0-9_-]{43}$/)
     expect(r.headers.get('location')).not.toContain('very-secret')
   })
 
@@ -552,7 +555,8 @@ describe('oauth', () => {
     const u = await user({ username: 'alex', password: 'correct horse' })
     const session = await signIn(u.id)
     const seen = fake({ id: '4242', username: 'alexd', email: 'a@d.com', verified: true })
-    const { state, cookie } = await begin(session)
+    const { state, cookie, r: started } = await begin(session)
+    const challenge = new URL(started.headers.get('location')!).searchParams.get('code_challenge')!
     const r = await api('GET', `/auth/oauth/discord/callback?code=the-code&state=${state}`, { cookie: `${session}; ${cookie}` })
     expect(r.status).toBe(302)
     expect(r.headers.get('location')).toBe('http://localhost:5191/#/account/connections?linked=discord')
@@ -563,6 +567,7 @@ describe('oauth', () => {
     expect(form.get('code')).toBe('the-code')
     expect(form.get('client_secret')).toBe('very-secret')
     expect(form.get('grant_type')).toBe('authorization_code')
+    expect(challengeOf(form.get('code_verifier')!)).toBe(challenge)
     const list = await api('GET', '/me/connections', { cookie: session })
     expect(list.data).toEqual([expect.objectContaining({ provider: 'discord', handle: 'alexd' })])
   })
@@ -603,6 +608,32 @@ describe('oauth', () => {
     const r = await api('GET', `/auth/oauth/discord/callback?code=c&state=${state}`, { cookie: `${session}; ${cookie}` })
     expect(r.headers.get('location')).toContain('error=oauth_taken')
     expect((await sql`select user_id::text from oauth_links`).map((r: any) => r.user_id)).toEqual([other.id])
+  })
+
+  test('a link started by one person can not end on another', async () => {
+    await configure()
+    const alex = await signIn((await user({ username: 'alex' })).id)
+    const bea = await signIn((await user({ username: 'bea' })).id)
+    const seen = fake({ id: '4242', username: 'alexd' })
+    const { state, cookie } = await begin(alex)
+    for (const who of [`${bea}; ${cookie}`, cookie]) expect((await api('GET', `/auth/oauth/discord/callback?code=c&state=${state}`, { cookie: who })).headers.get('location')).toContain('error=oauth_state')
+    expect(seen).toHaveLength(0)
+    const forced = await api('GET', '/auth/oauth/discord', { cookie: alex, headers: { 'sec-fetch-site': 'cross-site' } })
+    expect(forced.headers.get('location')).toContain('error=oauth_state')
+  })
+
+  test('an address that has an account is never joined to it by itself', async () => {
+    await configure()
+    await setRegistration('open')
+    await user({ username: 'stranger', password: 'correct horse' })
+    await sql`insert into users (username, email) values ('guest', 'guest@example.com')`
+    for (const [email, code] of [['Stranger@example.com', 'oauth_email_taken'], ['guest@example.com', 'oauth_invited']] as const) {
+      fake({ id: '777', username: 'stranger', email, verified: true })
+      const { state, cookie } = await begin()
+      const r = await api('GET', `/auth/oauth/discord/callback?code=c&state=${state}`, { cookie })
+      expect(r.headers.get('location')).toContain(`error=${code}`)
+    }
+    expect((await sql`select 1 from oauth_links`)).toHaveLength(0)
   })
 
   test('unknown accounts need open registration', async () => {
