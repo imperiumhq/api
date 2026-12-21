@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { admin as requireAdmin } from '../../lib/auth'
 import { hash, token } from '../../lib/crypto'
-import { sql } from '../../lib/db'
+import { allOf, sql } from '../../lib/db'
 import { bad, body, bool, conflict, forbidden, notFound, str } from '../../lib/http'
 import { mails, panelLink, rendered } from '../../lib/mail'
 import { mailReady, panelUrl, sendMail } from '../../lib/settings'
@@ -39,10 +39,14 @@ const select = (id: string | null, cursor: string | null, q: string | null, stat
     (select count(*)::int from servers s where s.owner_id = u.id) as servers,
     (select max(seen_at) from sessions se where se.user_id = u.id) as seen_at
   from users u
-  where (${id}::bigint is null or u.id = ${id}::bigint)
-    and (${cursor}::bigint is null or u.id < ${cursor}::bigint)
-    and (${q}::text is null or u.username::text ilike ${q} or u.email::text ilike ${q} or u.name ilike ${q})
-    and (${status}::text is null or (${status} = 'suspended' and u.suspended_at is not null) or (${status} = 'admin' and u.admin) or (${status} = 'active' and u.suspended_at is null))
+  where ${allOf([
+    id && sql`u.id = ${id}::bigint`,
+    cursor && sql`u.id < ${cursor}::bigint`,
+    q && sql`(u.username::text ilike ${q} or u.email::text ilike ${q} or u.name ilike ${q})`,
+    status === 'suspended' && sql`u.suspended_at is not null`,
+    status === 'admin' && sql`u.admin`,
+    status === 'active' && sql`u.suspended_at is null`,
+  ])}
   order by u.id desc limit ${limit}`
 
 async function one(id: string) {
