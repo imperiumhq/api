@@ -9,6 +9,10 @@ export type Provider = { id: string; actions: string[]; inputs: Record<string, A
 
 export async function providerFor(c: Context, server: string): Promise<Provider | null> {
   if ((c.env as Record<symbol, unknown> | undefined)?.[SKIP_PROVIDER]) return null
+  return providerOn(server)
+}
+
+export async function providerOn(server: string): Promise<Provider | null> {
   const list = playerProviders()
   if (!list.length) return null
   const f = await serverFacts(server)

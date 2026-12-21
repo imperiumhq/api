@@ -363,14 +363,21 @@ players.post('/servers/:id/bans', async (c) => {
 
 players.delete('/servers/:id/bans/:ban', async (c) => {
   const a = await access(c, 'players.ban')
-  const g = gameFor(a)
+  const pv = await providerFor(c, a.server.short_id)
+  const g = pv?.actions.includes('unban') ? null : gameFor(a)
   const id = c.req.param('ban')
   if (!/^\d{1,18}$/.test(id)) throw notFound('Ban')
   const [ban] = await sql`select id::text, player_id::text, identifier, name, lifted_at from game_bans where id = ${id} and server_id = ${a.server.id}`
   if (!ban) throw notFound('Ban')
   if (ban.lifted_at) throw conflict('That ban was already lifted.')
-  const command = unbanIdCommand(g, ban.identifier)
-  await send(a, [command])
+  let command: string
+  if (g) {
+    command = unbanIdCommand(g, ban.identifier)
+    await send(a, [command])
+  } else {
+    const [p] = ban.player_id ? await sql`select identifiers from game_players where id = ${ban.player_id}` : []
+    command = (await providerAction(pv!, c.get('auth')!, a.server.short_id, { action: 'unban', player: { name: ban.name, gameId: ban.identifier, identifiers: p?.identifiers ?? {} } })).command
+  }
   await sql.begin(async (tx) => {
     await tx`update game_bans set lifted_at = now(), lifted_by = ${a.user.id} where id = ${id}`
     await tx`insert into game_actions (server_id, player_id, action, by_user, detail, command) values (${a.server.id}, ${ban.player_id}, 'unban', ${a.user.id}, ${{ identifier: ban.identifier, name: ban.name }}, ${command})`
