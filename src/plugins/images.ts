@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto'
 import { ApiError, notFound } from '../lib/http'
 import { limit } from '../lib/ratelimit'
+import { settingHosts, usesHosts } from './hosts'
 import type { PluginRow } from './registry'
 import { domainAllowed, type PluginManifest } from './sdk/manifest'
 import { network } from './supervisor'
@@ -57,7 +58,7 @@ export function sniff(b: Uint8Array): (typeof IMAGE_TYPES)[number] | null {
   return null
 }
 
-const allowedHost = (row: PluginRow, host: string) => domainAllowed(host, (row.manifest as PluginManifest).images ?? [])
+const allowedHost = (row: PluginRow, host: string) => domainAllowed(host, [...((row.manifest as PluginManifest).images ?? []), ...settingHosts(row, 'images')])
 
 export function imageUrl(row: PluginRow, raw: unknown): URL {
   if (typeof raw !== 'string' || !raw || raw.length > 2048) throw new ApiError(422, 'invalid', 'url must be an https address up to 2048 characters.', 'url')
@@ -169,6 +170,6 @@ export async function fetchImage(row: PluginRow, start: URL): Promise<Cached> {
 }
 
 export function needImages(row: PluginRow | null) {
-  if (!row || row.kind !== 'plugin' || !(row.manifest as PluginManifest).images?.length) throw notFound('Plugin images')
+  if (!row || row.kind !== 'plugin' || (!(row.manifest as PluginManifest).images?.length && !usesHosts(row.manifest, 'images'))) throw notFound('Plugin images')
   return row
 }

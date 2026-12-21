@@ -1,5 +1,6 @@
 import { ApiError } from '../lib/http'
 import type { PluginRow } from './registry'
+import { liveHosts } from './hosts'
 import { domainAllowed, type PluginManifest } from './sdk/manifest'
 import { network } from './supervisor'
 
@@ -16,10 +17,10 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308])
 
 const deny = (message: string) => new ApiError(403, 'plugin_permission', message)
 
-export function hopAllowed(row: Pick<PluginRow, 'trusted' | 'granted' | 'manifest'>, host: string, seen: readonly string[]) {
+export function hopAllowed(row: Pick<PluginRow, 'trusted' | 'granted' | 'manifest'>, host: string, seen: readonly string[], extra: readonly string[] = []) {
   if (row.trusted) return true
   if (!row.granted.includes('network')) return false
-  const allow = (row.manifest as PluginManifest).network ?? []
+  const allow = [...((row.manifest as PluginManifest).network ?? []), ...extra]
   if (domainAllowed(host, allow)) return true
   const h = host.toLowerCase()
   return seen.some((origin) => domainAllowed(origin, allow) && (ASSET_CDNS[origin] ?? []).includes(h))
@@ -36,8 +37,10 @@ export function parseHop(raw: string, field = 'url') {
   return u
 }
 
-export async function checkHop(row: Pick<PluginRow, 'trusted' | 'granted' | 'manifest'>, u: URL, seen: readonly string[]) {
-  if (!hopAllowed(row, u.hostname, seen)) throw deny(`${u.hostname} is not in this plugin's network list.`)
+export async function checkHop(row: Pick<PluginRow, 'id' | 'trusted' | 'granted' | 'manifest'>, u: URL, seen: readonly string[]) {
+  const given = hopAllowed(row, u.hostname, seen)
+  if (!given && !hopAllowed(row, u.hostname, seen, await liveHosts(row, 'network'))) throw deny(`${u.hostname} is not in this plugin's network list.`)
+  if (!given && u.protocol !== 'https:') throw deny(`Plugins can only reach ${u.hostname} over https.`)
   try {
     await network.check(u.toString())
   } catch {

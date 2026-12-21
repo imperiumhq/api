@@ -5,6 +5,7 @@ import { ApiError, bad, body, bool, forbidden, notFound, str } from '../../lib/h
 import { dropRole } from '../../plugins/db'
 import { install, Refused } from '../../plugins/install'
 import { checkRevocations, guard, revocationStatus, setVerifiedOnly, turnOff, verificationView, verifiedOnly, verifiedOnlyForced } from '../../plugins/verify'
+import { hostViews } from '../../plugins/hosts'
 import { adminSettings, adminView, applySettings, getPlugin } from '../../plugins/registry'
 import { LIMITS } from '../../plugins/sdk/zip'
 import { removePackage } from '../../plugins/store'
@@ -172,6 +173,15 @@ plugins.put('/admin/plugins/:id/settings', async (c) => {
   const b = await body(c)
   const input = b.settings !== undefined && b.settings && typeof b.settings === 'object' && !Array.isArray(b.settings) ? (b.settings as Record<string, unknown>) : b
   const next = await applySettings(row, input)
+  const had = new Set(hostViews(row).map((h) => h.host))
+  for (const h of hostViews({ ...row, settings: next.settings })) {
+    if (had.has(h.host)) continue
+    try {
+      await network.check(`https://${h.host}/`)
+    } catch {
+      throw bad(`${h.host} is not a public address the panel can reach.`, h.key)
+    }
+  }
   await sql`update plugins set settings = ${next.settings}, secrets_enc = ${next.secrets}, updated_at = now() where id = ${row.id}`
   const after = (await getPlugin(row.id))!
   await audit(c, 'plugins.settings', row.id, adminSettings(row), adminSettings(after))

@@ -2,6 +2,7 @@ import { open, seal } from '../lib/crypto'
 import { sql, type Sql } from '../lib/db'
 import { bad } from '../lib/http'
 import { checkSetting, settingScope, type Manifest, type PluginManifest, type SettingDef } from './sdk/manifest'
+import { hostViews } from './hosts'
 import type { FileInfo } from './store'
 import { versionKey } from './store'
 import { verificationView } from './verify'
@@ -100,6 +101,14 @@ export const assetUrl = (row: Pick<PluginRow, 'id' | 'package_hash'>, path: stri
 
 const asset = (row: PluginRow, path: string | undefined) => (path && row.files[path] ? { url: assetUrl(row, path), integrity: row.files[path]!.sri } : null)
 
+function manifestHosts(p: PluginManifest) {
+  let home: string[] = []
+  try {
+    if (p.homepage) home = [new URL(p.homepage).hostname.toLowerCase()]
+  } catch {}
+  return [...new Set([...p.network, ...(p.images ?? []), ...home])]
+}
+
 export function clientView(row: PluginRow) {
   const m = row.manifest
   const base = { id: row.id, name: m.name, version: row.version, kind: row.kind, description: m.description ?? '', author: m.author ?? null, icon: asset(row, m.icon), signature: row.signature, verification: verificationView(row) }
@@ -111,7 +120,7 @@ export function clientView(row: PluginRow) {
     }
   }
   const p = m as PluginManifest
-  return { ...base, trusted: row.trusted, permissions: row.granted, client: asset(row, p.client), settings: publicSettings(row), games: p.games ?? null, match: p.match ?? null }
+  return { ...base, trusted: row.trusted, permissions: row.granted, client: asset(row, p.client), settings: publicSettings(row), hosts: manifestHosts(p), games: p.games ?? null, match: p.match ?? null }
 }
 
 export function adminView(row: PluginRow, runtime: { state: string; isolation: string | null; logs: string[] }) {
@@ -125,6 +134,7 @@ export function adminView(row: PluginRow, runtime: { state: string; isolation: s
     permissions: row.granted,
     network: m.kind === 'plugin' ? m.network : [],
     images: m.kind === 'plugin' ? (m.images ?? []) : [],
+    extraHosts: hostViews(row),
     settingsSchema: settingDefs(m),
     serverSettingsSchema: serverSettingDefs(m),
     settings: adminSettings(row),
