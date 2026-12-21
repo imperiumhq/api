@@ -11,7 +11,7 @@ const applied = await migrate(sql)
 if (applied.length) console.log(`applied ${applied.join(', ')}`)
 
 const port = Number(process.env.PORT ?? 3080)
-Bun.serve({ port, ...serving(createApp()) })
+Bun.serve({ port, ...serving(createApp()), idleTimeout: 45 })
 if (isDemo()) await startDemo()
 else if (process.env.NODE_ENV !== 'test') {
   startJobs(Number(process.env.JOB_INTERVAL_MS ?? 60_000))
