@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { hash, seal, token } from '../src/lib/crypto'
 import { sql } from '../src/lib/db'
 import { ApiError } from '../src/lib/http'
-import { advanceSchedules, deleteExpired, liftExpiredBans, pruneUsage, runJobs, syncNodes } from '../src/jobs'
+import { advanceSchedules, deleteExpired, jobs, liftExpiredBans, pruneUsage, runJobs, syncNodes } from '../src/jobs'
 import { calls, reply, user, world } from './helpers'
 
 async function ban(serverId: string, identifier: string, expires: string | null) {
@@ -108,7 +108,7 @@ describe('schedules', () => {
 test('runJobs runs every job and reports each result', async () => {
   await world()
   const out = await runJobs()
-  expect(Object.keys(out).sort()).toEqual(['advanceSchedules', 'backups', 'databases', 'deleteExpired', 'liftExpiredBans', 'pluginJobs', 'pluginRevocations', 'pluginSchedules', 'pruneAudit', 'pruneUsage', 'serverWork', 'syncNodes', 'updates'])
+  expect(Object.keys(out).sort()).toEqual(Object.keys(jobs).sort())
 })
 
 describe('node sync', () => {

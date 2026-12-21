@@ -3,6 +3,7 @@ import { CronError, nextRun } from './lib/cron'
 import { sql, type Sql } from './lib/db'
 import { adminGame, unbanIdCommand } from './lib/gamecmd'
 import { enterprise } from './lib/license'
+import { accountJobs } from './lib/account-jobs'
 import { databaseJobs } from './lib/databases'
 import { adoptScheduled, clearRemovals, newRound, pruneBackups, resumeBackups } from './lib/backups'
 import { ONLINE } from './lib/nodes'
@@ -243,7 +244,7 @@ export async function updates(db: Sql = sql) {
   return updateJobs(db)
 }
 
-export const jobs = { syncNodes, serverWork, schedules, broadcasts, stale, usage, dns, updates, backups, databases, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations, importJobs }
+export const jobs = { syncNodes, serverWork, schedules, broadcasts, stale, usage, dns, updates, backups, databases, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations, importJobs, accountJobs }
 
 type Job = (db: Sql) => Promise<unknown>
 type Name = keyof typeof jobs
