@@ -1,8 +1,7 @@
-import type { Auth } from '../lib/auth'
 import { open, seal } from '../lib/crypto'
 import { sql, type Sql } from '../lib/db'
 import { bad } from '../lib/http'
-import { checkSetting, type Manifest, type PluginManifest, type SettingDef } from './sdk/manifest'
+import { checkSetting, settingScope, type Manifest, type PluginManifest, type SettingDef } from './sdk/manifest'
 import type { FileInfo } from './store'
 import { versionKey } from './store'
 import { verificationView } from './verify'
@@ -43,7 +42,9 @@ export async function allPlugins(db: Sql = sql): Promise<PluginRow[]> {
   return (await db`select id, version, kind, manifest, files, enabled, trusted, granted, settings, secrets_enc, package_hash, signature, signed_by, signed_at, verified_at, signature_json, revoked_reason, default_theme, disabled_reason, installed_by::text, enabled_by::text, installed_at, updated_at, enabled_at from plugins order by kind, id`) as PluginRow[]
 }
 
-export const settingDefs = (m: Manifest): SettingDef[] => (m.kind === 'plugin' ? m.settings : [])
+export const settingDefs = (m: Manifest): SettingDef[] => (m.kind === 'plugin' ? m.settings.filter((d) => settingScope(d) === 'panel') : [])
+
+export const serverSettingDefs = (m: Manifest): SettingDef[] => (m.kind === 'plugin' ? m.settings.filter((d) => settingScope(d) === 'server') : [])
 
 export function publicSettings(row: PluginRow) {
   const out: Record<string, unknown> = {}
@@ -109,7 +110,8 @@ export function clientView(row: PluginRow) {
       theme: { tweaks: m.tweaks, tokens: m.tokens, css: asset(row, m.css), logo: asset(row, m.logo), fonts: m.fonts.map((f) => ({ family: f.family, weight: f.weight ?? null, style: f.style ?? null, ...asset(row, f.file)! })) },
     }
   }
-  return { ...base, trusted: row.trusted, permissions: row.granted, client: asset(row, (m as PluginManifest).client), settings: publicSettings(row) }
+  const p = m as PluginManifest
+  return { ...base, trusted: row.trusted, permissions: row.granted, client: asset(row, p.client), settings: publicSettings(row), games: p.games ?? null, match: p.match ?? null }
 }
 
 export function adminView(row: PluginRow, runtime: { state: string; isolation: string | null; logs: string[] }) {
@@ -123,6 +125,7 @@ export function adminView(row: PluginRow, runtime: { state: string; isolation: s
     permissions: row.granted,
     network: m.kind === 'plugin' ? m.network : [],
     settingsSchema: settingDefs(m),
+    serverSettingsSchema: serverSettingDefs(m),
     settings: adminSettings(row),
     packageHash: row.package_hash,
     signature: row.signature,
@@ -133,11 +136,4 @@ export function adminView(row: PluginRow, runtime: { state: string; isolation: s
     enabledAt: row.enabled_at ? row.enabled_at.toISOString() : null,
     runtime,
   }
-}
-
-export async function identityOf(userId: string | null, db: Sql = sql): Promise<Auth | null> {
-  if (!userId) return null
-  const [r] = await db`select id::text, uuid::text, username, email, name, admin, suspended_at is not null as suspended, admin_role_id::text as admin_role_id from users where id = ${userId}`
-  if (!r || !r.admin || r.suspended) return null
-  return { user: { id: r.id, uuid: r.uuid, username: r.username, email: r.email, name: r.name, admin: r.admin, suspended: r.suspended, adminRoleId: r.admin_role_id ?? null }, via: 'session' }
 }

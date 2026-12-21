@@ -1,3 +1,4 @@
+import { inScope, scoped, serverFacts, type ServerFacts } from './scope'
 import type { PanelEvent } from './sdk/manifest'
 import { deliver, runningPlugins } from './supervisor'
 
@@ -19,9 +20,18 @@ const inflight = new Set<Promise<unknown>>()
 
 export function emit<E extends PanelEvent>(event: E, payload: Omit<EventPayloads[E], 'at'>) {
   const full = { ...payload, at: new Date().toISOString() }
+  const ref = (payload as { server?: unknown }).server
+  let facts: Promise<ServerFacts | null> | null = null
   for (const p of runningPlugins()) {
     if (!p.granted.includes('events') || !p.granted.includes(needs[event]) || !p.events.includes(event)) continue
-    const job = deliver(p.id, event, full).catch(() => false)
+    const job = (async () => {
+      if (typeof ref === 'string' && scoped(p.manifest)) {
+        facts ??= serverFacts(ref).catch(() => null)
+        const f = await facts
+        if (!f || !inScope(p.manifest, f)) return false
+      }
+      return deliver(p.id, event, full)
+    })().catch(() => false)
     inflight.add(job)
     void job.finally(() => inflight.delete(job))
   }
