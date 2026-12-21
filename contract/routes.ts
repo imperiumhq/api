@@ -252,6 +252,7 @@ export const admin = [
   r('PUT', '/admin/database-hosts', 'admin.resources'),
   r('GET', '/admin/backup-destinations', 'admin.resources'),
   r('PUT', '/admin/backup-destinations', 'admin.resources'),
+  r('POST', '/admin/backup-destinations/:destination/test', 'admin.resources', 'both', 'POST /api/backups/test'),
   r('GET', '/admin/mounts', 'admin.resources'),
   r('PUT', '/admin/mounts', 'admin.resources'),
   r('GET', '/admin/audit', 'admin.audit'),

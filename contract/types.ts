@@ -89,6 +89,7 @@ export type CustomDomain = { id: Id; domain: string; kind: 'game' | 'web'; port:
 export type DnsRecord = { type: 'A' | 'AAAA' | 'CNAME' | 'TXT' | 'SRV'; name: string; value: string; optional?: boolean }
 
 export type Backup = { id: Id; name: string; bytes: number | null; ok: boolean | null; locked: boolean; error: string | null; createdAt: Time; completedAt: Time | null }
+export type StorageTest = { ok: boolean; node: string | null; checks: { name: 'multipart' | 'write' | 'read' | 'delete'; ok: boolean; error: string | null }[]; message: string }
 export type ScheduleStep = { action: 'command' | 'power' | 'backup' | 'delete_files' | 'wait' | 'announce'; payload: string; delaySecs: number; continueOnFailure: boolean }
 export type Schedule = { id: Id; name: string; cron: string; timezone: string; enabled: boolean; onlyWhenOnline: boolean; lastRunAt: Time | null; nextRunAt: Time | null; steps: ScheduleStep[] }
 

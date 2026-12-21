@@ -1,9 +1,11 @@
 import { Hono } from 'hono'
 import { admin as requireAdmin } from '../../lib/auth'
-import { open, seal } from '../../lib/crypto'
+import { seal } from '../../lib/crypto'
 import { sql } from '../../lib/db'
-import { bad, body, bool, conflict, int, str } from '../../lib/http'
-import { audit, isObj, list, optId } from './common'
+import { bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
+import { checkConfig, destination, endpointOf, isSecret, secretFields, unseal, type Config } from '../../lib/storage'
+import { testStorage } from '../../lib/storage-test'
+import { audit, idParam, isObj, list, optId } from './common'
 
 export const resources = new Hono()
 
@@ -69,27 +71,22 @@ resources.put('/admin/database-hosts', async (c) => {
 })
 
 const KINDS = ['local', 's3', 'b2'] as const
-const secretKey = /(secret|password|token|applicationkey|privatekey)/i
+
+const shown = (c: Config) => Object.fromEntries(Object.entries(c).map(([k, v]) => [k, isSecret(k) ? { set: v !== '' && v !== null } : v]))
 
 async function destinations() {
-  const rows = await sql`select d.id::text, d.name, d.kind, d.config_enc, d.is_default, (select count(*)::int from backups b where b.destination_id = d.id) as backups from backup_destinations d order by d.id`
+  const rows = await sql`select d.id::text, d.name, d.kind, d.config_enc, d.is_default, (select count(*)::int from backups b where b.destination_id = d.id) as backups,
+    (select count(*)::int from backups b where b.destination_id = d.id and b.object is not null) as held,
+    array(select n.id::text from nodes n where n.backup_destination_id = d.id order by n.id) as nodes from backup_destinations d order by d.id`
   const out = []
   for (const d of rows) {
-    let config: Record<string, unknown> = {}
-    if (d.config_enc) {
-      try {
-        const parsed = JSON.parse(await open(new Uint8Array(d.config_enc)))
-        if (isObj(parsed)) for (const [k, v] of Object.entries(parsed)) config[k] = secretKey.test(k) ? { set: v !== '' && v !== null } : v
-      } catch {
-        config = {}
-      }
-    }
-    out.push({ id: d.id as string, name: d.name as string, kind: d.kind as string, isDefault: d.is_default as boolean, config, backups: d.backups as number, raw: d.config_enc as Uint8Array | null })
+    const raw = await unseal(d.config_enc)
+    out.push({ id: d.id as string, name: d.name as string, kind: d.kind as string, isDefault: d.is_default as boolean, config: shown(raw), backups: d.backups as number, nodes: [...d.nodes] as string[], held: d.held as number, raw })
   }
   return out
 }
 
-const destRow = ({ raw: _raw, ...d }: Awaited<ReturnType<typeof destinations>>[number]) => d
+const destRow = ({ raw: _raw, held: _held, ...d }: Awaited<ReturnType<typeof destinations>>[number]) => d
 
 resources.get('/admin/backup-destinations', async (c) => c.json((await destinations()).map(destRow)))
 
@@ -111,7 +108,8 @@ resources.put('/admin/backup-destinations', async (c) => {
       }
       if (kind !== 'local' && !config.bucket && !(x.id && config.bucket === undefined)) throw bad('Cloud destinations need a bucket.', `${f}.config.bucket`)
     } else if (kind !== 'local' && !x.id) throw bad('Cloud destinations need a config with a bucket and keys.', `${f}.config`)
-    return { id: optId(x.id, `${f}.id`), name: str(x.name, `${f}.name`, { min: 1, max: 64 }), kind, config, isDefault: x.isDefault === undefined ? false : bool(x.isDefault, `${f}.isDefault`) }
+    const nodes = x.nodes === undefined ? undefined : list(x.nodes, `${f}.nodes`).map((n) => optId(n, `${f}.nodes`)).filter((n): n is string => !!n)
+    return { id: optId(x.id, `${f}.id`), name: str(x.name, `${f}.name`, { min: 1, max: 64 }), kind, config, nodes, isDefault: x.isDefault === undefined ? false : bool(x.isDefault, `${f}.isDefault`) }
   })
   known(input.map((d) => d.id), current, 'Destination')
   const defaults = input.filter((d) => d.isDefault).length
@@ -119,31 +117,47 @@ resources.put('/admin/backup-destinations', async (c) => {
   if (input.length && !defaults) input[0].isDefault = true
   const keep = input.map((d) => d.id).filter(Boolean) as string[]
   const gone = current.filter((d) => !keep.includes(d.id))
+  const busy = gone.find((d) => d.held > 0)
+  if (busy) throw conflict(`${busy.name} still holds ${busy.held} backup${busy.held === 1 ? '' : 's'}. Delete them first.`)
+  const chosen = input.flatMap((d) => d.nodes ?? [])
+  if (new Set(chosen).size !== chosen.length) throw bad('A node can only use one storage.', 'destinations')
+  await nodesExist(chosen, 'destinations')
+  const next = input.map((d, i) => {
+    const prev = d.id ? current.find((x) => x.id === d.id) : undefined
+    const old = prev?.raw ?? {}
+    const kept = (k: string) => old[k] ?? (secretFields.includes(k as never) ? secretFields.map((s) => old[s]).find((v) => typeof v === 'string' && v) : undefined)
+    const merged: Config = d.config ? Object.fromEntries(Object.entries(d.config).map(([k, v]) => [k, isObj(v) && v.set === true ? kept(k) : v])) : old
+    checkConfig(d.kind, merged, `destinations.${i}.config`)
+    const place = (kind: string, x: Config) => [x.bucket, endpointOf(kind, String(x.endpoint ?? ''), String(x.region ?? ''))].join(' ')
+    if (prev?.held && (d.kind === 'local' || place(prev.kind, old) !== place(d.kind, merged)))
+      throw conflict(`${prev.name} holds ${prev.held} backup${prev.held === 1 ? '' : 's'}, so its bucket and endpoint can't change. Add a new storage for the other bucket.`)
+    return { ...d, merged }
+  })
   await sql.begin(async (tx) => {
     if (gone.length) await tx`delete from backup_destinations where id::text = any(${gone.map((d) => d.id)})`
     await tx`update backup_destinations set is_default = false where is_default`
-    for (const d of input) {
-      const prev = d.id ? current.find((x) => x.id === d.id) : undefined
-      let merged: Record<string, unknown> = {}
-      if (prev?.raw) {
-        try {
-          merged = JSON.parse(await open(new Uint8Array(prev.raw)))
-        } catch {
-          merged = {}
-        }
-      }
-      if (d.config) {
-        const next: Record<string, unknown> = {}
-        for (const [k, v] of Object.entries(d.config)) next[k] = isObj(v) && v.set === true ? merged[k] : v
-        merged = next
-      }
-      const enc = Object.keys(merged).length ? await seal(JSON.stringify(merged)) : null
+    for (const d of next) {
+      const enc = Object.keys(d.merged).length ? await seal(JSON.stringify(d.merged)) : null
       if (d.id) await tx`update backup_destinations set name = ${d.name}, kind = ${d.kind}, config_enc = ${enc}, is_default = ${d.isDefault} where id = ${d.id}`
-      else await tx`insert into backup_destinations (name, kind, config_enc, is_default) values (${d.name}, ${d.kind}, ${enc}, ${d.isDefault})`
+      else d.id = (await tx`insert into backup_destinations (name, kind, config_enc, is_default) values (${d.name}, ${d.kind}, ${enc}, ${d.isDefault}) returning id::text`)[0].id
+      if (!d.nodes) continue
+      await tx`update nodes set backup_destination_id = null where backup_destination_id = ${d.id}`
+      if (d.nodes.length) await tx`update nodes set backup_destination_id = ${d.id} where id::text = any(${d.nodes})`
     }
-    await audit(c, 'backup_destinations.replace', '', current.map(destRow), input.map((d) => ({ id: d.id, name: d.name, kind: d.kind, isDefault: d.isDefault, config: d.config ? Object.keys(d.config) : 'unchanged' })), tx)
+    await audit(c, 'backup_destinations.replace', '', current.map(destRow), input.map((d) => ({ id: d.id, name: d.name, kind: d.kind, isDefault: d.isDefault, nodes: d.nodes ?? 'unchanged', config: d.config ? Object.keys(d.config) : 'unchanged' })), tx)
   })
   return c.json((await destinations()).map(destRow))
+})
+
+resources.post('/admin/backup-destinations/:destination/test', async (c) => {
+  requireAdmin(c)
+  const d = await destination(idParam(c, 'destination', 'Storage'))
+  if (!d) throw notFound('Storage')
+  if (d.kind === 'local') throw bad('Backups on the node disk need no test.')
+  if (!d.bucket) throw bad('Add the bucket, the endpoint and an access key first, then save.')
+  const result = await testStorage(d, optId((await body(c)).node, 'node'))
+  await audit(c, 'backup_destinations.test', d.name, null, { ok: result.ok, node: result.node })
+  return c.json(result)
 })
 
 const mountRows = async () => {
