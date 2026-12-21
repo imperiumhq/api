@@ -137,9 +137,9 @@ test('admins create users with a password or an invite', async () => {
   const inv = await api('POST', '/admin/users', { cookie: a.cookie, body: { username: 'guest', email: 'guest@example.com' } })
   expect(inv.data.user.status).toBe('invited')
   expect(inv.data.invite.sent).toBe(false)
-  expect(inv.data.invite.url).toContain('/#/reset?token=')
+  expect(inv.data.invite.url).toContain('/#/invite?account=')
   const [t] = await sql`select purpose from email_tokens e join users u on u.id = e.user_id where u.username = 'guest'`
-  expect(t.purpose).toBe('reset')
+  expect(t.purpose).toBe('invite')
   expect((await api('POST', '/admin/users', { cookie: a.cookie, body: { username: 'newbie', email: 'x@example.com' } })).status).toBe(409)
   expect((await api('POST', '/admin/users', { cookie: a.cookie, body: { username: 'other', email: 'new@example.com' } })).status).toBe(409)
   expect((await api('POST', '/admin/users', { cookie: a.cookie, body: { username: 'bad name!', email: 'b@example.com' } })).data.error.field).toBe('username')

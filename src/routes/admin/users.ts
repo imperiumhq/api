@@ -1,66 +1,30 @@
 import { Hono } from 'hono'
 import { admin as requireAdmin } from '../../lib/auth'
-import { hash, token } from '../../lib/crypto'
-import { allOf, sql } from '../../lib/db'
-import { bad, body, bool, conflict, forbidden, notFound, str } from '../../lib/http'
-import { mails, panelLink, rendered } from '../../lib/mail'
-import { mailReady, panelUrl, sendMail } from '../../lib/settings'
-import { audit, idParam, iso, like, optId, pageOf, paging } from './common'
+import { sql, type Sql } from '../../lib/db'
+import { ApiError, bad, body, bool, conflict, forbidden, str } from '../../lib/http'
+import { issue, mailInvite } from '../../lib/account-mail'
+import { later, mails, send } from '../../lib/mail'
+import { deleteServers } from '../../lib/removal'
+import { audit, idParam, like, optId, pageOf, paging } from './common'
 import { emit } from '../../plugins/events'
+import { password as newPassword } from '../account'
+import { userAccess } from './user-access'
+import { mayServers, mayTakeOver, one, select, staffOnly, userRow } from './user-view'
 
 export const users = new Hono()
 
-const userRow = (r: any) => ({
-  id: r.id,
-  uuid: r.uuid,
-  username: r.username,
-  email: r.email,
-  name: r.name,
-  admin: r.admin,
-  adminRole: r.role_id ? { id: r.role_id, name: r.role_name } : null,
-  status: r.suspended_at ? 'suspended' : r.invited ? 'invited' : 'active',
-  suspendedAt: iso(r.suspended_at),
-  suspendedReason: r.suspended_reason,
-  twoFactor: !!r.totp_enabled_at,
-  passkeys: r.passkeys,
-  emailVerified: !!r.email_verified_at,
-  oauth: r.oauth ?? [],
-  servers: r.servers,
-  lastSeenAt: iso(r.seen_at),
-  createdAt: iso(r.created_at),
-})
-
-const select = (id: string | null, cursor: string | null, q: string | null, status: string | null, limit: number) => sql`
-  select u.id::text, u.uuid::text, u.username::text, u.email::text, u.name, u.admin, u.suspended_at, u.suspended_reason, u.totp_enabled_at, u.email_verified_at, u.created_at,
-    u.admin_role_id::text as role_id, (select ar.name::text from admin_roles ar where ar.id = u.admin_role_id) as role_name,
-    (u.password_hash is null and u.email_verified_at is null and not exists (select 1 from oauth_links o where o.user_id = u.id) and not exists (select 1 from passkeys p where p.user_id = u.id)) as invited,
-    (select count(*)::int from passkeys p where p.user_id = u.id) as passkeys,
-    (select coalesce(array_agg(o.provider), '{}') from oauth_links o where o.user_id = u.id) as oauth,
-    (select count(*)::int from servers s where s.owner_id = u.id) as servers,
-    (select max(seen_at) from sessions se where se.user_id = u.id) as seen_at
-  from users u
-  where ${allOf([
-    id && sql`u.id = ${id}::bigint`,
-    cursor && sql`u.id < ${cursor}::bigint`,
-    q && sql`(u.username::text ilike ${q} or u.email::text ilike ${q} or u.name ilike ${q})`,
-    status === 'suspended' && sql`u.suspended_at is not null`,
-    status === 'admin' && sql`u.admin`,
-    status === 'active' && sql`u.suspended_at is null`,
-  ])}
-  order by u.id desc limit ${limit}`
-
-async function one(id: string) {
-  const [r] = await select(id, null, null, null, 1)
-  if (!r) throw notFound('User')
-  return userRow(r)
-}
-
-function staffOnly(actor: { admin: boolean }, target?: { admin: boolean; adminRole: unknown }) {
-  if (!actor.admin && target && (target.admin || target.adminRole)) throw forbidden('Only full admins can change admins and staff.')
-}
+users.route('/', userAccess)
 
 const USERNAME = /^[a-zA-Z0-9_.-]{2,32}$/
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+const extId = (v: unknown) => (v === null || v === '' ? null : str(v, 'externalId', { max: 191 }))
+
+async function extFree(id: string | null, except: string | null) {
+  if (id === null) return
+  const [t] = await sql`select username::text from users where external_id = ${id} and (${except}::bigint is null or id <> ${except}::bigint)`
+  if (t) throw new ApiError(409, 'conflict', `${t.username} already has that external id.`, 'externalId')
+}
 
 users.get('/admin/users', async (c) => {
   const { limit, cursor } = paging(c, 500)
@@ -80,32 +44,23 @@ users.post('/admin/users', async (c) => {
   const name = str(b.name, 'name', { max: 100, optional: true }) || username
   const isAdmin = b.admin === undefined ? false : bool(b.admin, 'admin')
   if (isAdmin && !actor.admin) throw forbidden('Only full admins can make admins.')
-  const password = b.password === undefined || b.password === null || b.password === '' ? null : str(b.password, 'password', { min: 8, max: 256 })
+  const password = b.password === undefined || b.password === null || b.password === '' ? null : newPassword(b.password)
+  const externalId = b.externalId === undefined ? null : extId(b.externalId)
+  await extFree(externalId, null)
   const taken = await sql`select username::text, email::text from users where username = ${username} or email = ${email}`
   if (taken.some((t: { username: string }) => t.username.toLowerCase() === username.toLowerCase())) throw conflict('That username is taken.')
   if (taken.length) throw conflict('Someone already uses that email address.')
   const pw = password ? await Bun.password.hash(password) : null
-  const invite = password ? null : token()
-  const id = await sql.begin(async (tx) => {
-    const [u] = await tx`insert into users (username, email, name, password_hash, admin, email_verified_at) values (${username}, ${email}, ${name}, ${pw}, ${isAdmin}, ${password ? new Date() : null}) returning id::text`
-    if (invite) await tx`insert into email_tokens (token_hash, user_id, purpose, expires_at) values (${hash(invite)}, ${u.id}, 'reset', now() + interval '7 days')`
+  const made = await sql.begin(async (tx) => {
+    const [u] = await tx`insert into users (username, email, name, password_hash, admin, email_verified_at, external_id) values (${username}, ${email}, ${name}, ${pw}, ${isAdmin}, ${password ? new Date() : null}, ${externalId}) returning id::text`
+    const invite = password ? null : await issue(u.id, 'invite', tx as unknown as Sql)
     await audit(c, 'users.create', username, null, { username, email, name, admin: isAdmin, invited: !password }, tx)
-    return u.id as string
+    return { id: u.id as string, invite }
   })
-  emit('user.created', { user: id, username })
-  let inviteInfo: { sent: boolean; url?: string } | null = null
-  if (invite) {
-    const url = panelLink(`/reset?token=${encodeURIComponent(invite)}`, await panelUrl(new URL(c.req.url).origin))
-    if (await mailReady()) {
-      try {
-        await sendMail(await rendered(mails.accountInvite(email, name, url)))
-        inviteInfo = { sent: true }
-      } catch {
-        inviteInfo = { sent: false, url }
-      }
-    } else inviteInfo = { sent: false, url }
-  }
-  return c.json({ user: await one(id), invite: inviteInfo }, 201)
+  emit('user.created', { user: made.id, username })
+  if (!made.invite) return c.json({ user: await one(made.id), invite: null }, 201)
+  const r = await mailInvite({ id: made.id, username, name, email }, made.invite, new URL(c.req.url).origin)
+  return c.json({ user: await one(made.id), invite: r.sent ? { sent: true } : { sent: false, url: r.url, reason: r.reason } }, 201)
 })
 
 users.patch('/admin/users/:user', async (c) => {
@@ -123,6 +78,7 @@ users.patch('/admin/users/:user', async (c) => {
     if (!EMAIL.test(email)) throw bad('That email address does not look right.', 'email')
     const [t] = await sql`select 1 from users where email = ${email} and id <> ${id}`
     if (t) throw conflict('Someone already uses that email address.')
+    if (!self && email !== before.email.toLowerCase()) await mayTakeOver(c, actor, before)
   }
   let username: string | undefined
   if (b.username !== undefined) {
@@ -131,6 +87,12 @@ users.patch('/admin/users/:user', async (c) => {
     const [t] = await sql`select 1 from users where username = ${username} and id <> ${id}`
     if (t) throw conflict('That username is taken.')
   }
+  const externalId = b.externalId === undefined ? undefined : extId(b.externalId)
+  if (externalId !== undefined) await extFree(externalId, id)
+  const note = b.note === undefined ? undefined : str(b.note, 'note', { max: 2000, optional: true })
+  const verified = b.emailVerified === undefined ? undefined : bool(b.emailVerified, 'emailVerified')
+  if (verified && before.status === 'invited') throw conflict(`${before.username} has not accepted the invite yet. Accepting it confirms the address.`)
+  if (verified === false) throw bad('An address can only be marked as confirmed.', 'emailVerified')
   const isAdmin = b.admin === undefined ? undefined : bool(b.admin, 'admin')
   if (self && isAdmin === false) throw forbidden('You cannot remove your own admin access. Ask another admin.')
   const suspend = b.suspended === undefined ? undefined : bool(b.suspended, 'suspended')
@@ -145,24 +107,29 @@ users.patch('/admin/users/:user', async (c) => {
       name = coalesce(${name ?? null}, name),
       email = coalesce(${email ?? null}::citext, email),
       email_verified_at = case when ${email ?? null}::citext is not null and ${email ?? null}::citext <> email then null else email_verified_at end,
+      external_id = case when ${externalId !== undefined} then ${externalId ?? null}::text else external_id end,
+      note = coalesce(${note ?? null}::text, note),
       username = coalesce(${username ?? null}::citext, username),
       admin = coalesce(${isAdmin ?? null}::boolean, admin),
       suspended_at = case when ${suspend ?? null}::boolean is null then suspended_at when ${suspend ?? null}::boolean then coalesce(suspended_at, now()) else null end,
       suspended_reason = case when ${suspend ?? null}::boolean is null then suspended_reason when ${suspend ?? null}::boolean then ${reason} else null end,
       updated_at = now()
       where id = ${id}`
+    if (verified) await tx`update users set email_verified_at = coalesce(email_verified_at, now()) where id = ${id}`
+    if (email && email !== before.email.toLowerCase()) await tx`delete from email_tokens where user_id = ${id}`
     if (suspend) await tx`delete from sessions where user_id = ${id}`
-    const [a] = await tx`select username::text, email::text, name, admin, suspended_at is not null as suspended, suspended_reason from users where id = ${id}`
+    const [a] = await tx`select username::text, email::text, name, admin, suspended_at is not null as suspended, suspended_reason, email_verified_at is not null as verified, external_id, note from users where id = ${id}`
     const action = suspend ? 'users.suspend' : suspend === false && before.status === 'suspended' ? 'users.unsuspend' : 'users.update'
     await audit(
       c,
       action,
       before.username,
-      { username: before.username, email: before.email, name: before.name, admin: before.admin, suspended: before.status === 'suspended', suspendedReason: before.suspendedReason },
-      { username: a.username, email: a.email, name: a.name, admin: a.admin, suspended: a.suspended, suspendedReason: a.suspended_reason },
+      { username: before.username, email: before.email, name: before.name, admin: before.admin, suspended: before.status === 'suspended', suspendedReason: before.suspendedReason, emailVerified: before.emailVerified, externalId: before.externalId, note: before.note },
+      { username: a.username, email: a.email, name: a.name, admin: a.admin, suspended: a.suspended, suspendedReason: a.suspended_reason, emailVerified: a.verified, externalId: a.external_id, note: a.note },
       tx,
     )
   })
+  if (email && email !== before.email.toLowerCase() && before.status !== 'invited') void later(() => send(mails.emailMoved(before.email, before.username)))
   return c.json(await one(id))
 })
 
@@ -174,12 +141,23 @@ users.delete('/admin/users/:user', async (c) => {
   staffOnly(actor, before)
   const b = await body(c)
   const transferTo = optId(b.transferTo ?? c.req.query('transferTo'), 'transferTo')
+  const wipe = b.deleteServers === undefined ? false : bool(b.deleteServers, 'deleteServers')
+  if (wipe && transferTo) throw bad('Hand the servers to someone or delete them, not both.', 'transferTo')
   if (transferTo === id) throw bad('Pick someone else to take over the servers.', 'transferTo')
   if (transferTo) {
-    const [t] = await sql`select id from users where id = ${transferTo}`
+    const [t] = await sql`select admin, admin_role_id::text as role from users where id = ${transferTo} and suspended_at is null`
     if (!t) throw bad('The user to hand the servers to was not found.', 'transferTo')
   }
-  if (before.servers > 0 && !transferTo) throw conflict(`${before.username} owns ${before.servers} server${before.servers === 1 ? '' : 's'}. Pick someone to hand them to with transferTo, or delete the servers first.`)
+  if (before.servers > 0 && !transferTo && !wipe) throw conflict(`${before.username} owns ${before.servers} server${before.servers === 1 ? '' : 's'}. Pick someone to hand them to, or say that the servers go too.`)
+  if (before.servers > 0 && !(await mayServers(c, actor))) throw forbidden(`${before.username} owns servers, and your role can not hand them over or delete them. Ask someone who manages servers.`)
+  const gone: string[] = []
+  if (wipe)
+    for (;;) {
+      const [s] = await sql`select s.id::text, s.short_id, s.name from servers s where s.owner_id = ${id} and (s.parent_id is null or not exists (select 1 from servers p where p.id = s.parent_id and p.owner_id = ${id})) order by s.id limit 1`
+      if (!s) break
+      await deleteServers(s.id, { force: true, write: (tx) => audit(c, 'servers.delete', s.short_id, { name: s.name, owner: before.username }, { withAccount: true }, tx) })
+      gone.push(s.name)
+    }
   await sql.begin(async (tx) => {
     let moved = 0
     if (transferTo) {
@@ -188,7 +166,7 @@ users.delete('/admin/users/:user', async (c) => {
       await tx`delete from server_members m using servers s where m.server_id = s.id and s.owner_id = ${transferTo} and m.user_id = ${transferTo}`
     }
     await tx`delete from users where id = ${id}`
-    await audit(c, 'users.delete', before.username, { username: before.username, email: before.email, admin: before.admin, servers: before.servers }, transferTo ? { transferTo, moved } : null, tx)
+    await audit(c, 'users.delete', before.username, { username: before.username, email: before.email, admin: before.admin, servers: before.servers }, transferTo ? { transferTo, moved } : gone.length ? { deletedServers: gone } : null, tx)
   })
   return c.body(null, 204)
 })
