@@ -12,7 +12,11 @@ export interface Daemon {
 type Node = { id: string; api_url: string | null; token_enc: Uint8Array | null; maintenance: boolean }
 
 let override: ((nodeId: string) => Daemon) | undefined
-export const useDaemon = (fn: typeof override) => (override = fn)
+export function useDaemon(fn: typeof override) {
+  const was = override
+  override = fn
+  return was
+}
 
 class HttpDaemon implements Daemon {
   constructor(private url: string, private token: string) {}

@@ -14,12 +14,16 @@ const fake = (node: string): Daemon => ({
   },
 })
 
-useDaemon(fake)
+const was = useDaemon(fake)
 beforeEach(() => {
   asked.length = 0
   forgetLive()
+  useDaemon(fake)
 })
-afterAll(() => useDaemon(undefined))
+afterAll(() => {
+  useDaemon(was)
+  forgetLive()
+})
 
 describe('reading what a node says', () => {
   test('keeps the state and turns bytes into MiB', () => {
