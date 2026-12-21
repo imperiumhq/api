@@ -13,6 +13,7 @@ import { claim, ensureFree, recentWork } from '../../lib/work'
 import { daemonFor } from '../../daemon/client'
 import { adminView, changeVariables, variables } from '../settings/startup'
 import { forgetPublicServers } from './branding'
+import { hook } from '../../lib/webhooks'
 import { audit, iso, like, optId, pageOf, paging } from './common'
 import { serverTools } from './server-tools'
 
@@ -239,6 +240,7 @@ servers.post('/admin/servers/:id/suspend', async (c) => {
     await tx`insert into activity (server_id, actor_id, actor_kind, event, subject, properties) values (${s.id}, ${c.get('auth')?.user.id ?? null}, 'user', ${suspend ? 'server.suspended' : 'server.unsuspended'}, '', ${reason ? { reason } : {}})`
     await audit(c, suspend ? 'servers.suspend' : 'servers.unsuspend', s.short_id, { status: s.status }, { status: suspend ? 'suspended' : s.suspended_from, reason: reason || null }, tx)
   })
+  hook(suspend ? 'server.suspended' : 'server.unsuspended', { server: s.short_id, uuid: s.uuid, name: s.name, reason: reason || null, at: new Date().toISOString() })
   if (suspend && !(await nodeCan(s.node_id, 'suspend'))) {
     try {
       await (await daemonFor(s.node_id)).call('POST', `/api/servers/${s.uuid}/power`, { action: 'kill' })

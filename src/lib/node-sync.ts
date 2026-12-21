@@ -9,6 +9,7 @@ import { clearNodeRemovals } from './removal'
 import { deliverSchedules, readRuns } from './schedules'
 import { deliverSpecs, queueSpecs } from './spec'
 import { saveSamples, traffic, type Sample } from './usage'
+import { hook } from './webhooks'
 
 type Stats = { cpu_absolute?: unknown; memory_bytes?: unknown; disk_bytes?: unknown; uptime_ms?: unknown; network?: { rx_bytes?: unknown; tx_bytes?: unknown } }
 export type NodeServer = { uuid?: string; state?: string; install_error?: string | null; stats?: Stats; install?: string | null }
@@ -121,6 +122,7 @@ async function wentAway(db: Sql, id: string) {
     const [n] = await tx`update nodes set offline_since = coalesce(offline_since, now()) where id = ${id} returning name, maintenance, last_seen_at is not null as seen, offline_told_at, offline_since < now() - make_interval(mins => ${OFFLINE_ALERT_MINS}) as due, (select count(*)::int from servers where node_id = nodes.id) as servers`
     if (!n || !n.due || n.offline_told_at || n.maintenance || !n.seen) return
     await tx`update nodes set offline_told_at = now() where id = ${id}`
+    hook('node.offline', { node: id, name: n.name, servers: n.servers, at: new Date().toISOString() })
     await tellAdmins(tx as unknown as Sql, `${n.name} is offline`, `The panel has not reached it for ${OFFLINE_ALERT_MINS} minutes.${n.servers ? ` ${n.servers} server${n.servers === 1 ? ' is' : 's are'} on it.` : ''}`)
   })
 }
@@ -130,6 +132,7 @@ async function cameBack(db: Sql, id: string) {
     const [n] = await tx`select name, offline_told_at from nodes where id = ${id} and offline_since is not null for update`
     if (!n) return
     await tx`update nodes set offline_since = null, offline_told_at = null where id = ${id}`
+    if (n.offline_told_at) hook('node.online', { node: id, name: n.name, at: new Date().toISOString() })
     if (n.offline_told_at) await tellAdmins(tx as unknown as Sql, `${n.name} is back`, 'The panel reaches it again. Changes that were waiting are being sent now.')
   })
 }

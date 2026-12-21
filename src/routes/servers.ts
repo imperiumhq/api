@@ -7,6 +7,7 @@ import { imageList } from '../lib/eggs'
 import { offered } from '../lib/games'
 import { ApiError, bad, body, bool, conflict, forbidden, int, notFound, str } from '../lib/http'
 import { holdPerson, ownSlots } from '../lib/limits'
+import { hook } from '../lib/webhooks'
 import { noteStates } from '../lib/live'
 import { findPrompt, promptsFor } from '../lib/prompts'
 import { coveredPrompts } from '../plugins/quiet'
@@ -244,6 +245,7 @@ servers.post('/servers', async (c) => {
     return s as { id: string; uuid: string; short_id: string }
   })
   await log({ server: { id: created.id }, user: { id: u.id } }, 'server.create', name, { node: node.name, template: t.name, ...(port ? { port } : {}), ...(sub ? { subdomain: `${sub.name}.${sub.zone}` } : {}) })
+  hook('server.created', { server: created.short_id, uuid: created.uuid, name, owner: ownerId, node: node.name, at: new Date().toISOString() })
   if (sub) void publishFor(created.id).catch(() => {})
   const [row] = await cardRows(ownerId, { serverId: created.id })
   return c.json(toCard(row, u.id), 201)

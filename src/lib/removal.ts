@@ -4,6 +4,7 @@ import { sql, type Sql } from './db'
 import { queueDnsRemovals } from './subdomains'
 import { ApiError, conflict } from './http'
 import { retryMins } from './spec'
+import { hook } from './webhooks'
 
 type Gone = { id: string; uuid: string; node_id: string; name: string }
 
@@ -46,6 +47,7 @@ export async function deleteServers(serverId: string, opts: { force?: boolean; w
     await tx`delete from servers where id = ${serverId}`
     await opts.write?.(db)
   })
+  for (const s of family) hook('server.deleted', { uuid: s.uuid, name: s.name, at: new Date().toISOString() })
   void clearRemovals().catch(() => {})
   return { deleted: family.length, waiting: left.length }
 }
