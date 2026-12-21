@@ -155,7 +155,7 @@ test('enrol tokens are stored hashed and come with an install command', async ()
   try {
     const r = await api('POST', '/admin/nodes/enrol-token', { cookie: a.cookie, body: {} })
     expect(r.status).toBe(201)
-    expect(r.data.command).toBe(`curl -fsSL rcon.sh | sudo sh -s -- --token=${r.data.token} --panel=https://panel.example.com`)
+    expect(r.data.command).toBe(`curl -fsSL https://rcon.sh | sudo sh -s -- --token=${r.data.token} --panel=https://panel.example.com`)
     const [t] = await sql`select token_hash, expires_at from node_enrol_tokens`
     expect(t.token_hash).not.toBe(r.data.token)
     const mins = (new Date(t.expires_at).getTime() - Date.now()) / 60000

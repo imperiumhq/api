@@ -162,7 +162,7 @@ nodes.post('/admin/nodes/enrol-token', async (c) => {
   const { token: t, expiresAt } = await newEnrolToken(nodeId, actor.id)
   await audit(c, 'nodes.enrol_token', name || 'new node', null, { node: nodeId, expiresAt: iso(expiresAt) })
   const panel = await panelUrl(new URL(c.req.url).origin)
-  return c.json({ token: t, expiresAt: iso(expiresAt), node: nodeId, panelOpen: openPanel(panel), command: `curl -fsSL rcon.sh | sudo sh -s -- --token=${t} --panel=${panel}` }, 201)
+  return c.json({ token: t, expiresAt: iso(expiresAt), node: nodeId, panelOpen: openPanel(panel), command: `curl -fsSL https://rcon.sh | sudo sh -s -- --token=${t} --panel=${panel}` }, 201)
 })
 
 nodes.get('/admin/nodes/:node', async (c) => {

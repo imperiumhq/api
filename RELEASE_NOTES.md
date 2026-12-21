@@ -5,7 +5,7 @@ The first installable beta of the Imperium API. It is a beta: expect rough edges
 ## Install
 
 ```sh
-curl -fsSL rcon.sh | sh
+curl -fsSL https://rcon.sh | sh
 ```
 
 The installer runs the API from `ghcr.io/imperiumhq/api:0.5.0-beta.1` next to Postgres 17, the panel and Caddy. See https://imperiumpanel.com/docs/install.
