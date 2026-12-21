@@ -1,4 +1,4 @@
-import type { SQL, Subprocess } from 'bun'
+import type { SQL } from 'bun'
 import { join } from 'node:path'
 import type { Auth } from '../lib/auth'
 import { token } from '../lib/crypto'
@@ -10,6 +10,7 @@ import { nextRun, normalise as normaliseCron, validTimezone } from '../lib/cron'
 import { isPanelMethod, panelCall, permissionFor } from './panel'
 import { serviceIdentity } from './identity'
 import { getPlugin, revealSettings, type PluginRow } from './registry'
+import { connectRunner, runInSandbox, runnerSocket, type Child } from './runner/client'
 import { inScope, scopedServer, serverFacts } from './scope'
 import { serverKvDelete, serverKvGet, serverKvList, serverKvSet, serverSettings } from './server-data'
 import type { PluginManifest } from './sdk/manifest'
@@ -23,11 +24,13 @@ type Ctx = ({ kind: 'user'; auth: Auth } | { kind: 'plugin' }) & { provider?: bo
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
 
+type Isolation = 'runner' | 'sandbox' | 'process'
+
 type Proc = {
   id: string
   row: PluginRow
-  child: Subprocess<'pipe', 'pipe', 'pipe'>
-  isolation: 'sandbox' | 'process'
+  child: Child
+  isolation: Isolation
   state: 'starting' | 'running' | 'stopping'
   hello: Hello | null
   ready: Promise<void>
@@ -76,9 +79,10 @@ export function bwrapAvailable() {
   return bwrapOk
 }
 
-export function isolationFor(trusted: boolean): 'sandbox' | 'process' | null {
+export function isolationFor(trusted: boolean): Isolation | null {
   const mode = process.env.PLUGIN_SANDBOX ?? 'auto'
   if (mode === 'off') return 'process'
+  if (runnerSocket() && !trusted) return 'runner'
   if (bwrapAvailable()) return 'sandbox'
   if (mode === 'bwrap') return null
   return trusted ? 'process' : null
@@ -96,10 +100,10 @@ export const pluginLogs = (id: string) => [...(logs.get(id) ?? [])]
 
 export function runtimeState(id: string) {
   const p = procs.get(id)
-  return { state: p ? p.state : restarts.has(id) ? 'restarting' : 'stopped', isolation: p?.isolation ?? null, logs: pluginLogs(id).slice(-50) }
+  return { state: p ? p.state : restarts.has(id) ? 'restarting' : 'stopped', isolation: p ? (p.isolation === 'process' ? 'process' : 'sandbox') : null, logs: pluginLogs(id).slice(-50) }
 }
 
-function command(row: PluginRow, isolation: 'sandbox' | 'process') {
+function command(row: PluginRow, isolation: Isolation) {
   const m = row.manifest as PluginManifest
   const dir = packageDir(row.id, row.package_hash)
   const env: Record<string, string> = {
@@ -124,6 +128,15 @@ function command(row: PluginRow, isolation: 'sandbox' | 'process') {
   if (row.trusted) for (const f of ['/etc/resolv.conf', '/etc/hosts', '/etc/nsswitch.conf', '/etc/ssl', '/etc/pki', '/etc/ca-certificates']) cmd.push('--ro-bind-try', f, f)
   cmd.push('--chdir', '/imperium/plugin', bun, '/imperium/runtime/runtime.ts', `/imperium/plugin/${m.server}`)
   return { cmd, env: {}, cwd: '/' }
+}
+
+async function spawnPlugin(row: PluginRow, isolation: Isolation): Promise<Child> {
+  if (isolation === 'runner') {
+    const link = await connectRunner()
+    return runInSandbox(link, { id: row.id, version: row.version, entry: (row.manifest as PluginManifest).server!, dir: packageDir(row.id, row.package_hash) })
+  }
+  const { cmd, env, cwd } = command(row, isolation)
+  return Bun.spawn(cmd, { env, cwd, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' })
 }
 
 function send(p: Proc, m: HostMessage) {
@@ -433,14 +446,22 @@ export async function start(id: string): Promise<void> {
   if (!row || !row.enabled || row.kind !== 'plugin' || !(row.manifest as PluginManifest).server) return
   await guard(row)
   const isolation = isolationFor(row.trusted)
-  if (!isolation) throw new ApiError(503, 'sandbox_unavailable', 'This server has no working bubblewrap (bwrap), so sandboxed plugin code cannot run safely. Install bubblewrap, mark the plugin trusted, or set PLUGIN_SANDBOX=off.')
+  if (!isolation) throw new ApiError(503, 'sandbox_unavailable', 'This panel has no plugin sandbox, so sandboxed plugin code cannot run safely. Run the installer again to add one, or install bubblewrap (bwrap) if you run the API yourself.')
   let db: SQL | null = null
   if (row.granted.includes('storage')) {
     const r = await ensureRole(id)
     db = connect(r.role, r.password)
   }
-  const { cmd, env, cwd } = command(row, isolation)
-  const child = Bun.spawn(cmd, { env, cwd, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' })
+  const child = await spawnPlugin(row, isolation).catch((e) => {
+    void db?.close().catch(() => {})
+    throw e
+  })
+  const other = procs.get(id)
+  if (other) {
+    child.kill(9)
+    void db?.close().catch(() => {})
+    return other.ready
+  }
   let markReady!: () => void
   let failReady!: (e: Error) => void
   const ready = new Promise<void>((res, rej) => {
@@ -450,7 +471,7 @@ export async function start(id: string): Promise<void> {
   ready.catch(() => {})
   const p: Proc = { id, row, child, isolation, state: 'starting', hello: null, ready, markReady, failReady, pending: new Map(), seq: 0, ctxs: new Map(), db }
   procs.set(id, p)
-  note(id, `starting ${row.version} (${isolation === 'sandbox' ? 'sandboxed' : 'plain process'}${row.trusted ? ', trusted' : ''})`)
+  note(id, `starting ${row.version} (${isolation === 'process' ? 'plain process' : 'sandboxed'}${row.trusted ? ', trusted' : ''})`)
   const helloTimer = setTimeout(() => {
     if (!p.hello) {
       note(id, 'did not say hello in time')
@@ -507,11 +528,23 @@ async function crashed(id: string, code: number | null) {
     return
   }
   const wait = Math.min(restartBase() * 2 ** (recent.length - 1), 60_000)
+  startLater(id, wait)
+}
+
+const RUNNER_RETRY = 10_000
+
+const sandboxDown = (e: unknown) => e instanceof ApiError && e.code === 'sandbox_unavailable' && !!runnerSocket()
+
+function startLater(id: string, wait: number) {
+  clearTimeout(restarts.get(id))
   restarts.set(
     id,
     setTimeout(() => {
       restarts.delete(id)
-      start(id).catch((e) => note(id, `restart failed: ${e instanceof Error ? e.message : e}`))
+      start(id).catch((e) => {
+        note(id, `restart failed: ${e instanceof Error ? e.message : e}`)
+        if (sandboxDown(e) && !procs.has(id)) startLater(id, RUNNER_RETRY)
+      })
     }, wait),
   )
 }
@@ -560,7 +593,10 @@ export async function startAll() {
   const rows = await sql`select id, kind, manifest->>'server' as server from plugins where enabled`
   for (const r of rows) {
     const run = r.kind === 'plugin' && r.server ? start(r.id) : getPlugin(r.id).then((row) => row && guard(row))
-    await run.catch((e) => note(r.id, `could not start: ${e instanceof Error ? e.message : e}`))
+    await run.catch((e) => {
+      note(r.id, `could not start: ${e instanceof Error ? e.message : e}`)
+      if (sandboxDown(e)) startLater(r.id, RUNNER_RETRY)
+    })
   }
 }
 
