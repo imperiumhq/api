@@ -165,6 +165,7 @@ export const automation = [
   s('POST', '/schedules', 'schedules.write', 'both', 'POST /api/servers/{uuid}/schedules'),
   s('PUT', '/schedules/:schedule', 'schedules.write', 'both', 'PUT /api/servers/{uuid}/schedules/{id}'),
   s('DELETE', '/schedules/:schedule', 'schedules.write', 'both', 'DELETE /api/servers/{uuid}/schedules/{id}'),
+  s('GET', '/schedules/:schedule/runs', 'schedules.read'),
   s('POST', '/schedules/:schedule/run', 'schedules.run', 'daemon', 'POST /api/servers/{uuid}/schedules/{id}/run'),
 ]
 
@@ -298,7 +299,10 @@ export const daemonLink = [
   r('POST', '/daemon/activity', 'public', 'panel'),
   r('POST', '/daemon/usage', 'public', 'panel'),
   r('POST', '/daemon/crashes', 'public', 'panel'),
+  r('POST', '/daemon/state', 'public', 'panel'),
+  r('POST', '/daemon/schedules', 'public', 'panel'),
   r('POST', '/daemon/sftp/auth', 'public', 'panel'),
+  r('POST', '/daemon/sftp/check', 'public', 'panel'),
   r('POST', '/daemon/servers/:uuid/transfer', 'public', 'panel'),
 ]
 

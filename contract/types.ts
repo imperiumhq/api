@@ -111,7 +111,8 @@ export type Backup = {
 }
 export type StorageTest = { ok: boolean; node: string | null; checks: { name: 'multipart' | 'write' | 'read' | 'delete'; ok: boolean; error: string | null }[]; message: string }
 export type ScheduleStep = { action: 'command' | 'power' | 'backup' | 'delete_files' | 'wait' | 'announce'; payload: string; delaySecs: number; continueOnFailure: boolean }
-export type Schedule = { id: Id; name: string; cron: string; timezone: string; enabled: boolean; onlyWhenOnline: boolean; lastRunAt: Time | null; nextRunAt: Time | null; steps: ScheduleStep[] }
+export type Schedule = { id: Id; name: string; cron: string; timezone: string; enabled: boolean; onlyWhenOnline: boolean; lastRunAt: Time | null; nextRunAt: Time | null; lastOk: boolean | null; lastError: string | null; waiting: { since: Time; reason: string | null } | null; steps: ScheduleStep[] }
+export type ScheduleRun = { id: Id; startedAt: Time; finishedAt: Time | null; ok: boolean; skipped: boolean; error: string | null }
 
 export type Member = { id: Id; user: { id: Id; username: string; email: string }; permissions: string[]; createdAt: Time }
 export type Invite = { email: string; permissions: string[]; expiresAt: Time }
