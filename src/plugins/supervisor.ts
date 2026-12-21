@@ -593,14 +593,13 @@ function startLater(id: string, wait: number) {
 }
 
 export async function disable(id: string, reason: string) {
-  const [row] = await sql`update plugins set enabled = false, disabled_reason = ${reason}, updated_at = now() where id = ${id} and enabled returning manifest`
-  await stop(id)
-  if (!row) return
-  const name = (row.manifest as { name?: string }).name ?? id
   await sql.begin(async (tx) => {
+    const [row] = await tx`update plugins set enabled = false, disabled_reason = ${reason}, updated_at = now() where id = ${id} and enabled returning manifest`
+    if (!row) return
+    const name = (row.manifest as { name?: string }).name ?? id
     await tx`insert into notifications (user_id, kind, title, body) select id, 'plugin', ${`${name} was turned off`}, ${`${reason} Check its logs under Admin, Plugins before turning it back on.`} from users where admin and suspended_at is null`
     await tx`insert into audit_log (actor_id, action, target, before, after) values (null, 'plugins.auto_disable', ${id}, ${{ enabled: true }}, ${{ enabled: false, reason }})`
-  })
+  }).finally(() => stop(id))
 }
 
 export async function stop(id: string) {
