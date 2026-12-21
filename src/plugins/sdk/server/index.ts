@@ -48,6 +48,12 @@ export type Files = {
   pull(server: string, opts: PullOptions): Promise<PullResult>
 }
 
+export type QueryProtocol = 'minecraft' | 'bedrock' | 'source' | 'cfx' | 'tcp'
+
+export type GameQuery = { protocol: QueryProtocol; port: number; online: boolean; name?: string | null; map?: string | null; version?: string | null; players?: number | null; max?: number | null; list?: { name: string; id?: string; ping?: number; time?: number }[]; ping?: number } & Record<string, unknown>
+
+export type RconResult = { output: string; truncated: boolean; protocol: 'source' | 'webrcon' | 'telnet' | 'battleye' }
+
 export type Panel = {
   call<T = unknown>(method: PanelMethod, params?: Record<string, unknown>): Promise<T>
   capabilities(): Promise<Capabilities>
@@ -61,6 +67,7 @@ export type Panel = {
     reinstall(server: string): Promise<{ status: 'installing' }>
   }
   console: { send(server: string, command: string): Promise<unknown>; logs(server: string, lines?: number): Promise<{ lines: string[] }> }
+  game: { query(server: string, opts?: { protocol?: QueryProtocol; port?: number }): Promise<GameQuery>; rcon(server: string, opts: { command: string }): Promise<RconResult> }
   files: Files
   players: { list(server: string): Promise<unknown>; get(server: string, player: string): Promise<unknown>; action(server: string, player: string, action: Record<string, unknown>): Promise<unknown> }
   users: { list(query?: { q?: string; limit?: number }): Promise<unknown> }

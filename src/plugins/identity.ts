@@ -10,6 +10,7 @@ const CORE: Record<string, string[]> = {
   'servers.reinstall': ['settings.reinstall'],
   'console.read': ['console.read'],
   'console.write': ['console.send'],
+  'game.rcon': ['console.send'],
   'files.read': ['files.read', 'files.read-content'],
   'files.write': ['files.write', 'files.delete', 'files.archive'],
   'players.read': ['players.read'],

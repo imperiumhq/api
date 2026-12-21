@@ -67,6 +67,8 @@ export const PANEL_METHODS = {
   'files.compress': 'files.write',
   'files.decompress': 'files.write',
   'files.pull': 'files.write',
+  'game.query': 'servers.read',
+  'game.rcon': 'game.rcon',
   'players.list': 'players.read',
   'players.get': 'players.read',
   'players.lists': 'players.read',

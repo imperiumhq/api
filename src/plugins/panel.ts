@@ -6,6 +6,7 @@ import { isService } from './identity'
 import type { PluginRow } from './registry'
 import { inScope, scoped, scopedServer, serverFactsMany } from './scope'
 import { LIMITS, PANEL_METHODS, WAIT_STATES, type PanelMethod, type WaitState } from './sdk/server/protocol'
+import { gameRcon } from './game'
 import { parseHop, resolveDownload } from './redirects'
 
 let app: Hono | undefined
@@ -72,6 +73,7 @@ const routes: Partial<Record<PanelMethod, (p: P) => Call>> = {
     if (!file.startsWith(prefix)) throw bad('dir must be a folder that holds the archive.', 'dir')
     return { method: 'POST', path: `/servers/${server(p)}/files/decompress`, body: { root, file: file.slice(prefix.length) } }
   },
+  'game.query': (p) => ({ method: 'GET', path: `/servers/${server(p)}/query${qs({ protocol: opt(p.protocol), port: opt(p.port) })}` }),
   'players.list': (p) => ({ method: 'GET', path: `/servers/${server(p)}/players` }),
   'players.get': (p) => ({ method: 'GET', path: `/servers/${server(p)}/players/${player(p)}` }),
   'players.lists': (p) => ({ method: 'GET', path: `/servers/${server(p)}/players/lists` }),
@@ -227,6 +229,8 @@ export async function panelCall(row: PluginRow, method: PanelMethod, params: P, 
       return pull(row, p, auth)
     case 'files.writeBytes':
       return writeBytes(p, auth)
+    case 'game.rcon':
+      return gameRcon(row, facts, p, auth)
   }
   return request(routes[method]!(p), auth)
 }

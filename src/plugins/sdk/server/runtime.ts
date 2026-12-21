@@ -106,6 +106,7 @@ function makeContext(ctx: string, user: PluginUser | null): Context {
         reinstall: (server) => panel('servers.reinstall', { server }),
       },
       console: { send: (server, command) => panel('console.send', { server, command }), logs: (server, lines = 100) => panel('console.logs', { server, lines }) },
+      game: { query: (server, opts = {}) => panel('game.query', { server, ...opts }), rcon: (server, opts) => panel('game.rcon', { server, command: opts?.command }) },
       files: {
         list: (server, path = '/') => panel('files.list', { server, path }),
         read: (server, path) => panel('files.read', { server, path }),
