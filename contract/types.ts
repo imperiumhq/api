@@ -33,9 +33,10 @@ export type PersonLimits = Record<LimitKey, number>
 export type PersonUsage = Record<LimitKey, number>
 export type MyLimits = { canCreate: boolean; staff: boolean; limits: PersonLimits; used: PersonUsage }
 export type UserLimits = { defaults: PersonLimits; own: Record<LimitKey, number | null>; used: PersonUsage; staff: boolean }
-export type NotificationPref = { event: 'backup' | 'crash' | 'invite' | 'update' | 'login' | 'node'; email: boolean; push: boolean; discord: boolean }
+export type NoticeKind = 'backup' | 'crash' | 'invite' | 'update' | 'login' | 'node' | 'plugin'
+export type NotificationPref = { event: NoticeKind; email: boolean; push: boolean; discord: boolean }
 export type QuietHours = { from: string; to: string; tz: string }
-export type NotificationSettings = { prefs: NotificationPref[]; webhookUrl: string | null; quietHours: QuietHours | null; weeklySummary: boolean }
+export type NotificationSettings = { prefs: NotificationPref[]; email: { ready: boolean; reason: 'off' | 'unverified' | null }; discord: { set: boolean; error: string | null }; quietHours: QuietHours | null }
 
 export type ServerCard = {
   id: Id
