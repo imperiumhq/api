@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import { crashInput, crashText } from '../src/lib/crashes'
+import { nodeSays } from '../src/lib/node-says'
 import { hostFacts, installEnd } from '../src/lib/node-sync'
 import { rightsOf, splitName } from '../src/lib/sftp'
 import { forgetCounters, traffic } from '../src/lib/usage'
@@ -57,4 +58,19 @@ test('sftp rights follow the permissions', () => {
   expect(rightsOf({ ...p, admin: true, suspended_at: new Date() })).toBeNull()
   expect(splitName('mod.helper.smp00001')).toEqual({ name: 'mod.helper', short: 'smp00001' })
   for (const bad of ['', 'x', '.x', 'x.', 5]) expect(splitName(bad)).toBeNull()
+})
+
+test('what a node says about a server is passed on, older nodes say nothing', () => {
+  expect(nodeSays({ state: 'offline' })).toBeNull()
+  expect(nodeSays(null)).toBeNull()
+  expect(nodeSays({ status: 'docker_down', status_detail: 'Docker is not running', start_error: null, disk: { limit_bytes: 0, used_bytes: 5242880, trash_bytes: 0, over: false }, pending_restart: ['threads', 5], unmet: [{ what: 'oom_killer', reason: 'cgroup v2' }] })).toEqual({
+    status: 'docker_down',
+    detail: 'Docker is not running',
+    startError: null,
+    work: null,
+    disk: { limitMiB: null, usedMiB: 5, trashMiB: 0, over: false },
+    pendingRestart: ['threads'],
+    unmet: [{ what: 'oom_killer', reason: 'cgroup v2' }],
+  })
+  expect(nodeSays({ status: 'ready', work: { action: 'start', step: 'pull', percent: 40 } })!.work).toEqual({ action: 'start', step: 'pull', percent: 40, text: null })
 })

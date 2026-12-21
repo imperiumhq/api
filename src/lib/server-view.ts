@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import type { Permission } from '../../contract/permissions'
-import type { LivePower, Power, ServerCard, ServerStatus, Stats } from '../../contract/types'
+import { nodeSays } from './node-says'
+import type { LivePower, NodeSays, Power, ServerCard, ServerStatus, Stats } from '../../contract/types'
 import { daemonFor, type Method } from '../daemon/client'
 import { sql } from './db'
 import { ApiError, bad, forbidden } from './http'
@@ -111,13 +112,13 @@ export async function livePower(rows: { uuid: string; node_id: string }[]): Prom
   return new Map(rows.map((r) => [r.uuid, liveOf(snaps, r.node_id, r.uuid).power]))
 }
 
-export async function liveOne(server: { uuid: string; node_id: string }): Promise<LivePower> {
+export async function liveOne(server: { uuid: string; node_id: string }): Promise<{ power: LivePower; says: NodeSays | null }> {
   try {
-    const s = await (await daemonFor(server.node_id)).call<{ state?: unknown } | null>('GET', `/api/servers/${server.uuid}`, undefined, undefined, LIVE_TIMEOUT_MS)
+    const s = await (await daemonFor(server.node_id)).call<Record<string, unknown> | null>('GET', `/api/servers/${server.uuid}`, undefined, undefined, LIVE_TIMEOUT_MS)
     if (typeof s?.state === 'string') noteStates(server.node_id, [{ uuid: server.uuid, state: s.state }])
-    return powerOf(s?.state)
+    return { power: powerOf(s?.state), says: nodeSays(s) }
   } catch {
-    return 'unknown'
+    return { power: 'unknown', says: null }
   }
 }
 

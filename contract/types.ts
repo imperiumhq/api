@@ -7,6 +7,15 @@ export type Page<T> = { items: T[]; next: string | null }
 export type ApiError = { error: { code: string; message: string; field?: string } }
 
 export type Power = 'running' | 'starting' | 'stopping' | 'offline'
+export type NodeSays = {
+  status: 'ready' | 'node_starting' | 'docker_down' | 'installing' | 'install_failed' | 'install_interrupted' | 'suspended' | 'moving' | 'restoring' | null
+  detail: string | null
+  startError: string | null
+  work: { action: string; step: string; percent: number | null; text: string | null } | null
+  disk: { limitMiB: number | null; usedMiB: number; trashMiB: number; over: boolean } | null
+  pendingRestart: string[]
+  unmet: { what: string; reason: string }[]
+}
 export type LivePower = Power | 'crashed' | 'unknown'
 export type ServerStatus = 'installing' | 'install_failed' | 'reinstall_failed' | 'suspended' | 'restoring' | 'transferring' | null
 
@@ -91,6 +100,7 @@ export type Server = ServerCard & {
   children: { id: Id; name: string }[]
   task: ServerTask | null
   sync: { waiting: boolean; since: Time | null; error: string | null }
+  nodeSays: NodeSays | null
   maintenance: boolean
   suspended: { at: Time | null; reason: string } | null
 }
@@ -156,7 +166,7 @@ export type LocationChoice = { id: Id; short: string; name: string; country: str
 export type SftpDetails = { host: string; port: number; username: string; fingerprint: string | null; ready: boolean; message: string | null }
 
 export type LiveCounts = Record<LivePower, number>
-export type LiveRow = { id: Id; status: ServerStatus; power: LivePower; players: number; cpuPct: number; memMiB: number; diskMiB: number }
+export type LiveRow = { id: Id; status: ServerStatus; power: LivePower; players: number | null; cpuPct: number; memMiB: number; diskMiB: number }
 export type AdminLive = { at: Time; total: number; newest: Id | null; silent: Id[]; servers: LiveRow[] }
 export type Problem = { id: string; tone: 'bad' | 'warn'; kind: 'crash' | 'node' | 'backup' | 'disk' | 'update' | 'ports' | 'mail'; title: string; body: string; at: Time | null; to: string }
 

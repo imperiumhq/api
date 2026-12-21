@@ -21,7 +21,7 @@ export type Every = Awaited<ReturnType<typeof everyServer>>
 
 export function liveRow(r: Known, snaps: Map<string, Snapshot>, players: Map<string, number>): LiveRow {
   const l = liveOf(snaps, r.node, r.uuid)
-  return { id: r.id, status: r.status, power: l.power, players: l.power === 'running' ? (players.get(r.pk) ?? 0) : 0, cpuPct: l.cpuPct, memMiB: l.memMiB, diskMiB: l.diskMiB }
+  return { id: r.id, status: r.status, power: l.power, players: l.power === 'running' ? (players.get(r.pk) ?? null) : l.power === 'unknown' ? null : 0, cpuPct: l.cpuPct, memMiB: l.memMiB, diskMiB: l.diskMiB }
 }
 
 export const silentNodes = (e: Every) => [...new Set(e.rows.map((r) => r.node))].filter((n) => !e.snaps.get(n)?.ok)
@@ -33,7 +33,7 @@ export function tally(rows: LiveRow[]) {
   let players = 0
   for (const r of rows) {
     if (r.status === null) counts[r.power]++
-    players += r.players
+    players += r.players ?? 0
   }
   return { counts, players }
 }

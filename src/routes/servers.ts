@@ -258,7 +258,7 @@ servers.get('/servers/:id', async (c) => {
     currentWork(a.server.id),
   ])
   const out: Server = {
-    ...toCard(row, a.user.id, live ?? 'unknown', used?.get(a.server.id)),
+    ...toCard(row, a.user.id, live?.power ?? 'unknown', used?.get(a.server.id)),
     uuid: a.server.uuid,
     description: x.description,
     limits: { memoryMiB: x.memory_mib, swapMiB: x.swap_mib, diskMiB: x.disk_mib, cpuPct: x.cpu_pct, databases: x.database_limit, backups: x.backup_limit, ports: x.port_limit },
@@ -270,6 +270,7 @@ servers.get('/servers/:id', async (c) => {
     children: children.map((k: { short_id: string; name: string }) => ({ id: k.short_id, name: k.name })),
     task,
     sync: { waiting: !!x.spec_dirty_at, since: x.spec_dirty_at ? new Date(x.spec_dirty_at).toISOString() : null, error: x.spec_error },
+    nodeSays: live?.says ?? null,
     maintenance: x.maintenance,
     suspended: a.server.status === 'suspended' ? { at: x.suspended_at ? new Date(x.suspended_at).toISOString() : null, reason: x.suspend_reason } : null,
   }

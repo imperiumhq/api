@@ -5,6 +5,7 @@ import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../l
 import { imageList } from '../../lib/eggs'
 import { lastPlayers, liveOf, snapshots } from '../../lib/live'
 import { nodeCan } from '../../lib/node-features'
+import { liveOne } from '../../lib/server-view'
 import { fits } from '../../lib/nodes'
 import { queueSpec, sendSpec } from '../../lib/spec'
 import { claim, currentWork, ensureFree } from '../../lib/work'
@@ -85,14 +86,14 @@ servers.get('/admin/servers', async (c) => {
 
 servers.get('/admin/servers/:id', async (c) => {
   const s = await find(c)
-  const [snaps, players, task, moves] = await Promise.all([
-    snapshots([s.node_id]),
+  const [now, players, task, moves] = await Promise.all([
+    liveOne(s),
     lastPlayers([s.id]),
     currentWork(s.id),
     sql`select t.id::text, f.name as "from", n.name as "to", t.started_at, t.finished_at, t.ok, t.error from server_transfers t join nodes f on f.id = t.from_node join nodes n on n.id = t.to_node where t.server_id = ${s.id} order by t.id desc limit 10`,
   ])
-  const l = liveOf(snaps, s.node_id, s.uuid)
-  return c.json({ ...serverRow(s), live: { ...l, players: l.power === 'running' ? (players.get(s.id) ?? null) : l.power === 'unknown' ? null : 0 }, task, transfers: moves.map((m: any) => ({ id: m.id, from: m.from, to: m.to, startedAt: iso(m.started_at), finishedAt: iso(m.finished_at), ok: m.ok, error: m.error })) })
+  const l = { ...liveOf(await snapshots([s.node_id]), s.node_id, s.uuid), power: now.power }
+  return c.json({ ...serverRow(s), live: { ...l, players: l.power === 'running' ? (players.get(s.id) ?? null) : l.power === 'unknown' ? null : 0 }, nodeSays: now.says, task, transfers: moves.map((m: any) => ({ id: m.id, from: m.from, to: m.to, startedAt: iso(m.started_at), finishedAt: iso(m.finished_at), ok: m.ok, error: m.error })) })
 })
 
 const limitKeys = { memoryMiB: 'memory_mib', swapMiB: 'swap_mib', diskMiB: 'disk_mib', cpuPct: 'cpu_pct', databases: 'database_limit', backups: 'backup_limit', ports: 'port_limit' } as const
