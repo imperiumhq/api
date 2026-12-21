@@ -12,9 +12,10 @@ import { serviceIdentity } from './identity'
 import { getPlugin, revealSettings, type PluginRow } from './registry'
 import { inScope, scopedServer, serverFacts } from './scope'
 import { serverKvDelete, serverKvGet, serverKvList, serverKvSet, serverSettings } from './server-data'
-import { domainAllowed, type PluginManifest } from './sdk/manifest'
+import type { PluginManifest } from './sdk/manifest'
 import { decode, encode, lines, jobProblem, PANEL_METHODS, parseEvery, PROTOCOL, type PanelMethod, type ChildCall, type ChildMessage, type Hello, type HostCall, type HostMessage, type PluginUser, type RouteRequest, type RouteResponse, type RpcError } from './sdk/server/protocol'
 import { packageDir } from './store'
+import { checkHop, MAX_HOPS, nextHop } from './redirects'
 import { guard } from './verify'
 
 type Ctx = { kind: 'user'; auth: Auth } | { kind: 'plugin' }
@@ -203,9 +204,6 @@ export async function pluginFetch(row: PluginRow, params: Record<string, unknown
     throw new ApiError(422, 'invalid', 'fetch needs a full https address.')
   }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new ApiError(422, 'invalid', 'fetch only supports http and https.')
-  const allow = (row.manifest as PluginManifest).network ?? []
-  if (!row.trusted && !domainAllowed(u.hostname, allow)) throw deny(`${u.hostname} is not in this plugin's network list.`)
-  await network.check(u.toString())
   const method = typeof params.method === 'string' ? params.method.toUpperCase() : 'GET'
   if (!FETCH_METHODS.includes(method)) throw new ApiError(422, 'invalid', `${method} is not an allowed method.`)
   const headers: Record<string, string> = {}
@@ -213,11 +211,31 @@ export async function pluginFetch(row: PluginRow, params: Record<string, unknown
     for (const [k, v] of Object.entries(params.headers as Record<string, unknown>)) if (typeof v === 'string' && !DROP_HEADERS.includes(k.toLowerCase()) && Object.keys(headers).length < 50) headers[k] = v.slice(0, 8192)
   const body = typeof params.body === 'string' && params.body ? new Uint8Array(Buffer.from(params.body, 'base64')) : undefined
   if (body && body.length > MAX_REQUEST) throw new ApiError(422, 'invalid', 'Request bodies must be under 1 MB.')
+  const follow = (method === 'GET' || method === 'HEAD') && params.redirect !== 'manual'
+  const seen: string[] = []
   let res: Response
-  try {
-    res = await network.fetch(u.toString(), { method, headers: { 'user-agent': `imperium-plugin/${row.id}`, ...headers }, body: method === 'GET' || method === 'HEAD' ? undefined : body, redirect: 'manual', signal: AbortSignal.timeout(15_000) })
-  } catch {
-    throw new ApiError(502, 'fetch_failed', `Could not reach ${u.hostname}.`)
+  for (let hop = 0; ; hop++) {
+    await checkHop(row, u, seen)
+    const origin = seen[0]
+    seen.push(u.hostname.toLowerCase())
+    const send = origin && origin !== u.hostname.toLowerCase() ? Object.fromEntries(Object.entries(headers).filter(([k]) => k.toLowerCase() !== 'authorization')) : headers
+    try {
+      res = await network.fetch(u.toString(), { method, headers: { 'user-agent': `imperium-plugin/${row.id}`, ...send }, body: method === 'GET' || method === 'HEAD' ? undefined : body, redirect: 'manual', signal: AbortSignal.timeout(15_000) })
+    } catch {
+      throw new ApiError(502, 'fetch_failed', `Could not reach ${u.hostname}.`)
+    }
+    const next = follow ? nextHop(res, u) : null
+    if (!next) break
+    await res.body?.cancel().catch(() => {})
+    if (hop + 1 >= MAX_HOPS) throw new ApiError(502, 'fetch_failed', `${raw.slice(0, 200)} redirected more than ${MAX_HOPS} times.`)
+    let to: URL
+    try {
+      to = new URL(next)
+    } catch {
+      throw new ApiError(502, 'fetch_failed', 'The redirect is not an address.')
+    }
+    if (to.username || to.password || (to.protocol !== 'https:' && !(to.protocol === 'http:' && u.protocol === 'http:'))) throw new ApiError(502, 'fetch_failed', `${u.hostname} redirected to an address that is not https.`)
+    u = to
   }
   const buf = new Uint8Array(await res.arrayBuffer())
   if (buf.length > MAX_RESPONSE) throw new ApiError(502, 'fetch_failed', 'The response was over 5 MB.')
@@ -225,7 +243,7 @@ export async function pluginFetch(row: PluginRow, params: Record<string, unknown
   res.headers.forEach((v, k) => {
     if (k !== 'set-cookie') out[k] = v
   })
-  return { status: res.status, headers: out, body: b64(buf) }
+  return { status: res.status, headers: out, body: b64(buf), url: u.toString() }
 }
 
 async function childCall(p: Proc, m: ChildCall): Promise<unknown> {

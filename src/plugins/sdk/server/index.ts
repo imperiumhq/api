@@ -28,6 +28,10 @@ export type ArchiveFormat = 'zip' | 'tar' | 'tar.gz' | 'tar.zst' | 'tar.xz' | 't
 
 export type PullOptions = { url: string; dir?: string; name?: string; sha256?: string; sha512?: string }
 
+export type PullResult = { path: string | null; bytes: number | null; verified: boolean; url: string; redirects: number }
+
+export type FetchInit = { method?: string; headers?: Record<string, string>; body?: string | Uint8Array; redirect?: 'follow' | 'manual' }
+
 export type Files = {
   list(server: string, path?: string): Promise<{ directory: string; items: FileEntry[] }>
   read(server: string, path: string): Promise<unknown>
@@ -41,7 +45,7 @@ export type Files = {
   delete(server: string, paths: string | string[], opts?: { trash?: boolean }): Promise<{ ok: true }>
   compress(server: string, paths: string | string[], opts?: { dir?: string; format?: ArchiveFormat; name?: string }): Promise<{ path: string | null }>
   decompress(server: string, path: string, opts?: { dir?: string }): Promise<{ entries: number | null }>
-  pull(server: string, opts: PullOptions): Promise<{ path: string | null; bytes: number | null; verified: boolean }>
+  pull(server: string, opts: PullOptions): Promise<PullResult>
 }
 
 export type Panel = {
@@ -84,7 +88,7 @@ export type Context = {
   settings: Settings
   server: ServerData
   panel: Panel
-  fetch(url: string, init?: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array }): Promise<Response>
+  fetch(url: string, init?: FetchInit): Promise<Response>
   log: Log
 }
 

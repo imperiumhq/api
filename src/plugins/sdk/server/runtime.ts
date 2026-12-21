@@ -1,4 +1,4 @@
-import { Router, type Context, type Handler, type Job, type PluginDefinition, type RouteContext } from './index'
+import { Router, type Context, type FetchInit, type Handler, type Job, type PluginDefinition, type RouteContext } from './index'
 import { decode, encode, jobProblem, lines, PROTOCOL, type ChildMessage, type ChildMethod, type HostCall, type HostMessage, type LogLevel, type PanelMethod, type PluginUser, type RouteRequest, type RouteResponse } from './protocol'
 
 const id = process.env.IMPERIUM_PLUGIN_ID ?? ''
@@ -56,9 +56,11 @@ function call<T>(method: ChildMethod, params: Record<string, unknown>, ctx?: str
 }
 
 function hostFetch(ctx: string) {
-  return async (url: string, init: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array } = {}) => {
-    const r = await call<{ status: number; headers: Record<string, string>; body: string }>('fetch', { url: String(url), method: init.method ?? 'GET', headers: init.headers ?? {}, body: init.body === undefined ? null : b64(init.body) }, ctx)
-    return new Response(r.status === 204 || r.status === 304 ? null : unb64(r.body), { status: r.status, headers: r.headers })
+  return async (url: string, init: FetchInit = {}) => {
+    const r = await call<{ status: number; headers: Record<string, string>; body: string; url?: string }>('fetch', { url: String(url), method: init.method ?? 'GET', headers: init.headers ?? {}, body: init.body === undefined ? null : b64(init.body), ...(init.redirect === 'manual' ? { redirect: 'manual' } : {}) }, ctx)
+    const res = new Response(r.status === 204 || r.status === 304 ? null : unb64(r.body), { status: r.status, headers: r.headers })
+    Object.defineProperty(res, 'url', { value: r.url ?? String(url) })
+    return res
   }
 }
 
