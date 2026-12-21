@@ -14,8 +14,10 @@ LABEL org.opencontainers.image.title="Imperium API" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}"
-RUN addgroup -S -g 10001 imperium && adduser -S -D -H -u 10001 -G imperium imperium \
- && mkdir -p /data && chown 10001:10001 /data
+RUN apk add --no-cache setpriv tini \
+ && addgroup -S -g 10001 imperium && adduser -S -D -H -u 10001 -G imperium imperium \
+ && mkdir -p /data /run/imperium /app && chown 10001:10001 /data \
+ && chown 0:10001 /run/imperium /app && chmod 0750 /run/imperium /app
 WORKDIR /app
 ENV NODE_ENV=production PORT=3080 DATA_DIR=/data HOME=/tmp BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
 COPY --from=deps /app/node_modules ./node_modules
@@ -25,6 +27,8 @@ COPY db ./db
 COPY ee ./ee
 COPY scripts/imperium.ts scripts/seed.ts scripts/healthcheck.ts ./scripts/
 COPY src ./src
+COPY src/plugins/runner /runner/runner
+COPY src/plugins/sdk/server /runner/sdk/server
 USER 10001:10001
 VOLUME /data
 EXPOSE 3080
