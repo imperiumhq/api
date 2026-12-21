@@ -216,3 +216,26 @@ test('outbound requests are refused', async () => {
     globalThis.fetch = real
   }
 })
+
+test('the plugin platform adds no demo writes', async () => {
+  for (const [m, path, body] of [
+    ['PUT', `/servers/${smp}/files/bytes`, { file: 'a.bin', data: 'AA==' }],
+    ['PUT', `/admin/servers/${smp}/variables`, { variables: { SERVER_JARFILE: 'x.jar' } }],
+    ['POST', `/servers/${smp}/files/pull`, { url: 'https://example.com/x.jar' }],
+  ] as const) {
+    const res = await api(m, path, { cookie, body })
+    expect(res.data?.error?.code, `${m} ${path}`).toBe('demo_read_only')
+  }
+  for (const [method, params] of [
+    ['server.settings.set', { server: smp, values: {} }],
+    ['files.writeBytes', { server: smp, path: 'a.bin', data: 'AA==' }],
+    ['files.delete', { server: smp, paths: ['server.properties'] }],
+    ['servers.variables.set', { server: smp, values: { SERVER_JARFILE: 'x.jar' } }],
+    ['servers.reinstall', { server: smp }],
+  ] as const) {
+    const res = await api('POST', '/plugins/acme.player-notes/rpc', { cookie, body: { method, params } })
+    expect(res.status, method).toBeGreaterThanOrEqual(400)
+    expect(['demo_read_only', 'plugin_permission'], method).toContain(res.data?.error?.code)
+  }
+  expect((await api('GET', `/servers/${smp}/plugins`, { cookie })).data).toMatchObject({ server: smp, game: 'minecraft', plugins: ['acme.player-notes'] })
+})
