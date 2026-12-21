@@ -6,6 +6,7 @@ import { issue, mailInvite } from '../../lib/account-mail'
 import { later, mails, send } from '../../lib/mail'
 import { deleteServers } from '../../lib/removal'
 import { audit, idParam, like, optId, pageOf, paging } from './common'
+import { hook } from '../../lib/webhooks'
 import { emit } from '../../plugins/events'
 import { password as newPassword } from '../account'
 import { userAccess } from './user-access'
@@ -168,6 +169,7 @@ users.delete('/admin/users/:user', async (c) => {
     await tx`delete from users where id = ${id}`
     await audit(c, 'users.delete', before.username, { username: before.username, email: before.email, admin: before.admin, servers: before.servers }, transferTo ? { transferTo, moved } : gone.length ? { deletedServers: gone } : null, tx)
   })
+  hook('user.deleted', { user: id, username: before.username, at: new Date().toISOString() })
   return c.body(null, 204)
 })
 
