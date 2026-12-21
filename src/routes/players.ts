@@ -1,11 +1,13 @@
 import { Hono, type Context } from 'hono'
 import { daemonFor } from '../daemon/client'
 import { sql } from '../lib/db'
-import { adminGame, banIdCommand, banIdentifier, clean, permFor, playerCommand, sayCommand, unbanIdCommand, type AdminGame, type CmdPlayer, type Where } from '../lib/gamecmd'
+import { actions as knownActions, adminGame, banIdCommand, banIdentifier, clean, permFor, playerCommand, sayCommand, unbanIdCommand, type AdminGame, type CmdPlayer, type Where } from '../lib/gamecmd'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../lib/http'
 import { allow, raw } from '../lib/server-view'
 import { access, log, type Access } from '../lib/servers'
-import { providerAction, providerFor, providerPlayers } from '../plugins/providers'
+import { playerKey, sameName, takeOver } from '../lib/player-keys'
+import { providerAction, providerFor, providerPlayers, type Provider } from '../plugins/providers'
+import type { ActionValue, ProviderTarget, ProviderWhere } from '../plugins/sdk/server/protocol'
 
 export const players = new Hono()
 
@@ -19,7 +21,9 @@ const protocolOf = (game: string, software: string) => {
   return 'source'
 }
 
-const idOf = (game: string, p: Online) => (game === 'fivem' || game === 'redm' ? p.name : (p.id ?? p.name))
+const isCfx = (game: string) => game === 'fivem' || game === 'redm'
+
+const idOf = (game: string, p: Online) => (isCfx(game) ? (playerKey(p.identifiers) ?? sameName(p.name)) : (p.id ?? p.name))
 
 async function queryOnline(a: Access, c?: Context): Promise<Online[] | null> {
   const pv = c ? await providerFor(c, a.server.short_id) : null
@@ -45,6 +49,7 @@ async function sync(a: Access, c?: Context): Promise<{ live: Map<string, Online>
   const list = await queryOnline(a, c)
   const live = new Map<string, Online>()
   if (!list) return { live, reachable: false }
+  if (isCfx(a.server.game)) await takeOver(a.server.id, list)
   for (const p of list) {
     const gameId = idOf(a.server.game, p).slice(0, 80)
     const identifiers: Record<string, string> = { ...(p.identifiers ?? {}), ...(a.server.game === 'minecraft' && p.id ? { uuid: p.id } : {}) }
@@ -116,7 +121,8 @@ players.get('/servers/:id/players', async (c) => {
     order by p.last_seen desc
     limit 500`) as Row[]
   const items = rows.map((r) => out(r, live.get(r.id))).sort((x, y) => Number(y.online) - Number(x.online))
-  return c.json({ items, reachable })
+  const pv = await providerFor(c, a.server.short_id)
+  return c.json({ items, reachable, ...(pv ? { provider: { id: pv.id, actions: pv.actions.filter(known).map((id) => ({ id, inputs: pv.inputs[id] ?? [] })) } } : {}) })
 })
 
 type ListEntry = { uuid: string; name: string; level?: number }
@@ -236,6 +242,43 @@ async function resolveWhere(a: Access, t: ReturnType<typeof parseTarget>, live: 
   return t
 }
 
+const known = (action: string) => (knownActions as string[]).includes(action)
+
+const targetOf = (p: CmdPlayer): ProviderTarget => ({ name: p.name, gameId: p.gameId, identifiers: p.identifiers })
+
+const whereOf = (w: Where): ProviderWhere => ('player' in w ? { player: targetOf(w.player) } : w)
+
+async function readInputs(a: Access, pv: Provider, action: string, raw: unknown, live: Map<string, Online>) {
+  const fields = pv.inputs[action] ?? []
+  if (raw !== undefined && raw !== null && (typeof raw !== 'object' || Array.isArray(raw))) throw bad('inputs must be an object.', 'inputs')
+  const given = (raw ?? {}) as Record<string, unknown>
+  for (const k of Object.keys(given)) if (!fields.some((f) => f.key === k)) throw bad(`${k} is not something ${action} asks for.`, `inputs.${k}`)
+  const out: Record<string, ActionValue> = {}
+  const shown: Record<string, unknown> = {}
+  for (const f of fields) {
+    const v = given[f.key]
+    const at = `inputs.${f.key}`
+    if (v === undefined || v === null || v === '') {
+      if (f.required) throw bad(`${f.label} is required.`, at)
+      continue
+    }
+    shown[f.key] = v
+    if (f.type === 'text') out[f.key] = clean(str(v, at, { max: 256 }))
+    else if (f.type === 'toggle') out[f.key] = bool(v, at)
+    else if (f.type === 'number') {
+      if (typeof v !== 'number' || !Number.isFinite(v) || (f.min !== undefined && v < f.min) || (f.max !== undefined && v > f.max)) throw bad(`${f.label} must be a number${f.min !== undefined ? ` from ${f.min}` : ''}${f.max !== undefined ? ` up to ${f.max}` : ''}.`, at)
+      out[f.key] = v
+    } else if (f.type === 'select') {
+      if (!f.options?.some((o) => o.value === v)) throw bad(`${f.label} must be one of its choices.`, at)
+      out[f.key] = v as string
+    } else if (f.type === 'player') {
+      const r = await playerRow(a, typeof v === 'string' ? v.replace(/^(player|p):/, '') : undefined)
+      out[f.key] = targetOf(cmdPlayer(r, live.get(r.id)))
+    } else out[f.key] = whereOf((await resolveWhere(a, parseTarget(v), live))!)
+  }
+  return { inputs: out, shown }
+}
+
 players.post('/servers/:id/players/:player/actions', async (c) => {
   const a = await access(c, 'players.read')
   const b = await body(c)
@@ -245,6 +288,7 @@ players.post('/servers/:id/players/:player/actions', async (c) => {
   if (action === 'note') throw bad('Add notes with the notes endpoint.', 'action')
   const pv = await providerFor(c, a.server.short_id)
   const viaProvider = !!pv && pv.actions.includes(action)
+  if (viaProvider && !known(action)) throw new ApiError(422, 'unsupported', `The panel has no player action called ${action}.`)
   const g = viaProvider ? null : gameFor(a)
   const r = await playerRow(a, c.req.param('player'))
   const reason = b.reason === undefined ? '' : str(b.reason, 'reason', { optional: true, max: 256 })
@@ -255,13 +299,17 @@ players.post('/servers/:id/players/:player/actions', async (c) => {
   const live = needLive ? (await sync(a, c)).live : new Map<string, Online>()
   const p = cmdPlayer(r, live.get(r.id))
   let command: string
-  if (viaProvider) command = (await providerAction(pv!, c.get('auth')!, a.server.short_id, { action, player: p, ...(reason ? { reason: clean(reason) } : {}), ...(text ? { text: clean(text) } : {}), ...(duration ? { duration } : {}) })).command
-  else {
+  const detail: Record<string, unknown> = {}
+  if (viaProvider) {
+    const where = await resolveWhere(a, target, live)
+    const { inputs, shown } = await readInputs(a, pv!, action, b.inputs, live)
+    if (Object.keys(shown).length) detail.inputs = shown
+    command = (await providerAction(pv!, c.get('auth')!, a.server.short_id, { action, player: targetOf(p), ...(reason ? { reason: clean(reason) } : {}), ...(text ? { text: clean(text) } : {}), ...(duration ? { duration } : {}), ...(where ? { target: whereOf(where) } : {}), ...(Object.keys(inputs).length ? { inputs } : {}) })).command
+  } else {
     const where = await resolveWhere(a, target, live)
     command = playerCommand(g!, action, p, { reason, text, duration, where })
     await send(a, [command])
   }
-  const detail: Record<string, unknown> = {}
   if (text) detail.text = clean(text)
   if (duration) detail.duration = duration
   if (target) detail.target = b.target
@@ -352,7 +400,7 @@ const broadcastOut = (r: any) => ({ id: r.id, message: r.message, everyMins: r.e
 
 players.get('/servers/:id/broadcasts', async (c) => {
   const a = await access(c, 'players.read')
-  const rows = await sql`select id::text, message, every_mins, enabled from broadcasts where server_id = ${a.server.id} order by id`
+  const rows = await sql`select id::text, message, every_mins, enabled from broadcasts where server_id = ${a.server.id} order by broadcasts.id`
   return c.json(rows.map(broadcastOut))
 })
 

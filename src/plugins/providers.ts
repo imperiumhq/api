@@ -2,10 +2,10 @@ import type { Context } from 'hono'
 import type { Auth } from '../lib/auth'
 import { SKIP_PROVIDER } from './panel'
 import { inScope, scoped, serverFacts } from './scope'
-import type { PlayerActionInput, ProviderPlayer } from './sdk/server/protocol'
+import type { ActionField, PlayerActionInput, ProviderPlayer } from './sdk/server/protocol'
 import { playerProviders, providePlayerAction, providePlayers } from './supervisor'
 
-export type Provider = { id: string; actions: string[] }
+export type Provider = { id: string; actions: string[]; inputs: Record<string, ActionField[]> }
 
 export async function providerFor(c: Context, server: string): Promise<Provider | null> {
   if ((c.env as Record<symbol, unknown> | undefined)?.[SKIP_PROVIDER]) return null
@@ -14,7 +14,7 @@ export async function providerFor(c: Context, server: string): Promise<Provider 
   const f = await serverFacts(server)
   if (!f) return null
   const hit = list.find((p) => scoped(p.manifest) && inScope(p.manifest, f))
-  return hit ? { id: hit.id, actions: hit.actions } : null
+  return hit ? { id: hit.id, actions: hit.actions, inputs: hit.inputs } : null
 }
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
