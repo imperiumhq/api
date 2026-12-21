@@ -25,6 +25,15 @@ def out(**event):
     print(json.dumps(event), flush=True)
 
 
+async def start_tls(reader, writer):
+    if hasattr(writer, "start_tls"):
+        return await writer.start_tls(ctx)
+    old = writer.transport
+    new = await asyncio.get_running_loop().start_tls(old, old.get_protocol(), ctx, server_side=True)
+    writer._transport = new
+    reader._transport = new
+
+
 async def client(reader, writer):
     if o.mode == "silent":
         await asyncio.sleep(3600)
@@ -57,7 +66,7 @@ async def client(reader, writer):
                 await say("250 8BITMIME")
             elif verb == "STARTTLS" and ctx:
                 await say("220 go")
-                await writer.start_tls(ctx)
+                await start_tls(reader, writer)
                 state["tls"] = True
             elif verb == "AUTH":
                 got = base64.b64decode(cmd.split(" ")[2]).decode().split("\0")
