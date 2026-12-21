@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { nextRelease, nodeRelease, openIndex, plainNotes, RELEASE_KEY, type Release } from '../src/lib/releases'
+import { fetchIndex, nextRelease, nodeRelease, openIndex, plainNotes, RELEASE_KEYS, useReleases, type Release } from '../src/lib/releases'
+import shared from './fixtures/release-index.json'
 import { compareVersions, validVersion } from '../src/lib/versions'
 
 const CONTEXT = 'imperium-release-index-v1\n'
@@ -14,7 +15,7 @@ async function seal(k: CryptoKeyPair, value: unknown, context = CONTEXT) {
 
 const raw = (version: string, more: Record<string, unknown> = {}) => ({ version, channel: version.includes('-') ? 'beta' : 'stable', released_at: 1, layout: 1, notes: 'Fixes', images: {}, daemon: {}, ...more })
 const index = (...releases: unknown[]) => ({ schema: 1, issued_at: 100, releases })
-const rel = (version: string, more: Partial<Release> = {}): Release => ({ version, channel: version.includes('-') ? 'beta' : 'stable', releasedAt: 1, minFrom: null, layout: 1, notes: '', ...more })
+const rel = (version: string, more: Partial<Release> = {}): Release => ({ version, channel: version.includes('-') ? 'beta' : 'stable', releasedAt: 1, minFrom: null, layout: 1, notes: '', withdrawn: null, ...more })
 
 describe('versions', () => {
   test('order matches the daemon', () => {
@@ -42,14 +43,14 @@ describe('the signed list', () => {
   test('opens with its key and nothing else', async () => {
     const k = await pair()
     const text = await seal(k, index(raw('1.2.0', { min_from: '1.0.0' })))
-    expect(await openIndex(text, await hexOf(k))).toEqual({ issuedAt: 100, releases: [rel('1.2.0', { minFrom: '1.0.0', notes: 'Fixes' })] })
-    await expect(openIndex(text, await hexOf(await pair()))).rejects.toThrow('not signed')
-    await expect(openIndex(text, RELEASE_KEY)).rejects.toThrow('not signed')
+    expect(await openIndex(text, [await hexOf(k)])).toEqual({ issuedAt: 100, releases: [rel('1.2.0', { minFrom: '1.0.0', notes: 'Fixes' })] })
+    await expect(openIndex(text, [await hexOf(await pair())])).rejects.toThrow('not signed')
+    await expect(openIndex(text, RELEASE_KEYS)).rejects.toThrow('not signed')
   })
 
   test('a changed list and a signature over something else are refused', async () => {
     const k = await pair()
-    const hex = await hexOf(k)
+    const hex = [await hexOf(k)]
     const e = JSON.parse(await seal(k, index(raw('1.2.0'))))
     e.payload = Buffer.from(JSON.stringify(index(raw('9.0.0')))).toString('base64')
     await expect(openIndex(JSON.stringify(e), hex)).rejects.toThrow('not signed')
@@ -57,12 +58,56 @@ describe('the signed list', () => {
     for (const bad of ['', '{}', '[]', '{"payload":1}']) await expect(openIndex(bad, hex)).rejects.toThrow()
   })
 
-  test('odd entries are refused even when signed', async () => {
-    const k = await pair()
-    const hex = await hexOf(k)
-    await expect(openIndex(await seal(k, index(raw('../1'))), hex)).rejects.toThrow('understand')
-    await expect(openIndex(await seal(k, index(raw('1.0.0', { channel: 'canary' }))), hex)).rejects.toThrow('understand')
-    await expect(openIndex(await seal(k, { ...index(), schema: 2 }), hex)).rejects.toThrow('newer format')
+  test('any of the trusted keys will do, and none is not enough', async () => {
+    const [a, b] = [await pair(), await pair()]
+    const text = await seal(b, index(raw('1.2.0')))
+    expect((await openIndex(text, [await hexOf(a), await hexOf(b)])).releases).toHaveLength(1)
+    await expect(openIndex(text, [])).rejects.toThrow('not signed')
+  })
+
+  for (const c of shared.cases)
+    test(`reads the same as the daemon: ${c.name}`, async () => {
+      const got = await openIndex(c.envelope, [shared.key]).then(
+        (i) => i.releases.map((r) => r.version),
+        () => null,
+      )
+      expect(got).toEqual(c.versions as string[] | null)
+    })
+
+  test('versions read the same as in the daemon', () => {
+    for (const v of shared.valid) expect(validVersion(v), v).toBe(true)
+    for (const v of shared.invalid) expect(validVersion(v), v).toBe(false)
+    for (const [a, b] of shared.newer) {
+      expect(compareVersions(a!, b!), `${a} ${b}`).toBe(1)
+      expect(compareVersions(b!, a!), `${b} ${a}`).toBe(-1)
+    }
+  })
+
+  test('a running panel never takes a key or address from its environment', async () => {
+    const before = process.env.NODE_ENV
+    const seen: string[] = []
+    const good = shared.cases[0]!.envelope
+    process.env.IMPERIUM_RELEASE_PUBKEY = shared.key
+    process.env.IMPERIUM_INDEX_URL = 'https://elsewhere.example/index.json'
+    useReleases({
+      fetch: async (u) => {
+        seen.push(u)
+        return new Response(good)
+      },
+    })
+    try {
+      process.env.NODE_ENV = 'production'
+      await expect(fetchIndex('1.0.0')).rejects.toThrow('not signed')
+      process.env.NODE_ENV = 'development'
+      expect((await fetchIndex('1.0.0')).releases).toHaveLength(3)
+    } finally {
+      process.env.NODE_ENV = before
+      delete process.env.IMPERIUM_RELEASE_PUBKEY
+      delete process.env.IMPERIUM_INDEX_URL
+      useReleases()
+    }
+    expect(seen[0]).toStartWith('https://github.com/imperiumhq/daemon/')
+    expect(seen[1]).toBe('https://elsewhere.example/index.json')
   })
 
   test('notes come out as plain text', () => {
@@ -85,6 +130,12 @@ describe('what to offer', () => {
     expect(nextRelease(list, '1.0.0', 'stable')?.version).toBe('1.1.0')
     expect(nextRelease(list, '1.1.0', 'stable')?.version).toBe('2.0.0')
     expect(nextRelease(list, '2.0.0', 'beta')).toBeNull()
+  })
+
+  test('a withdrawn release is never offered', () => {
+    const gone = [rel('1.2.0', { withdrawn: 'It loses backups.' }), rel('1.1.0')]
+    expect(nextRelease(gone, '1.0.0', 'stable')?.version).toBe('1.1.0')
+    expect(nodeRelease(gone, '1.2.0')).toBeNull()
   })
 
   test('nodes go to the version the panel runs', () => {
