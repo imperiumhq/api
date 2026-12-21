@@ -4,7 +4,7 @@ import { api, signIn, user, world } from './helpers'
 
 test('templates list public fields for any signed-in user', async () => {
   const w = await world()
-  await sql`update templates set source = ${{ secret: 'egg' }}, install_script = 'echo hi' where id = ${w.template}`
+  await sql`update templates set source = ${{ secret: 'egg' }}, install_script = 'echo hi', install_image = 'private:1', run_as = '1000', store_repo = 'some/eggs', store_path = 'egg.json', file_denylist = '{hidden.sh}', config_files = ${{ 'secret.yml': {} }} where id = ${w.template}`
   await sql`insert into template_variables (template_id, env, name, default_value, rules, user_viewable, user_editable) values
     (${w.template}, 'MAX_PLAYERS', 'Max players', '20', 'required|integer', true, true),
     (${w.template}, 'HIDDEN', 'Hidden', 'x', '', false, false)`
