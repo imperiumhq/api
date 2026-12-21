@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { sql } from '../src/lib/db'
 import { useResolver, type Resolver } from '../src/lib/dns'
+import { fakeCloudflare, realCloudflare } from './cloudflare-kit'
 import { api, calls, signIn, user, world } from './helpers'
 
 async function member(serverId: string, permissions: string[]) {
@@ -25,9 +26,16 @@ const fake = (map: Partial<Record<keyof Resolver, Record<string, unknown>>>): Re
   return { resolve4: get('resolve4'), resolve6: get('resolve6'), resolveCname: get('resolveCname'), resolveSrv: get('resolveSrv'), resolveTxt: get('resolveTxt') }
 }
 
+beforeEach(() => {
+  process.env.CLOUDFLARE_TOKEN = 'token'
+  fakeCloudflare()
+})
+
 afterEach(() => {
   useResolver()
+  realCloudflare()
   delete process.env.DOMAIN_ZONES
+  delete process.env.CLOUDFLARE_TOKEN
 })
 
 describe('GET /network', () => {
@@ -135,8 +143,8 @@ describe('subdomain', () => {
     expect(r.status).toBe(200)
     expect(r.data.subdomain.address).toBe('survival.imperium.gg')
     expect(r.data.subdomain.records).toEqual([
-      { type: 'A', name: 'survival.imperium.gg', value: '10.0.0.1' },
-      { type: 'SRV', name: '_minecraft._tcp.survival.imperium.gg', value: '0 5 25565 survival.imperium.gg' },
+      { type: 'CNAME', name: 'survival.imperium.gg', value: 'fsn1.example.com' },
+      { type: 'SRV', name: '_minecraft._tcp.survival.imperium.gg', value: '0 5 25565 fsn1.example.com' },
     ])
     const [other] = await sql`insert into servers (owner_id, node_id, template_id, name, game, software, memory_mib, disk_mib, startup, image, short_id) values (${w.owner.id}, ${w.node}, ${w.template}, 'Other', 'rust', 'oxide', 1024, 2048, 'x', 'y', 'oth00001') returning id`
     await sql`update allocations set server_id = ${other.id} where port = 25567`
@@ -144,7 +152,7 @@ describe('subdomain', () => {
     const taken = await api('PUT', '/servers/oth00001/network/subdomain', { cookie: w.cookie, body: { name: 'survival' } })
     expect(taken.status).toBe(409)
     const rust = await api('PUT', '/servers/oth00001/network/subdomain', { cookie: w.cookie, body: { name: 'rusty' } })
-    expect(rust.data.subdomain.records).toEqual([{ type: 'A', name: 'rusty.imperium.gg', value: '10.0.0.1' }])
+    expect(rust.data.subdomain.records).toEqual([{ type: 'CNAME', name: 'rusty.imperium.gg', value: 'fsn1.example.com' }])
     const again = await api('PUT', '/servers/smp00001/network/subdomain', { cookie: w.cookie, body: { name: 'survival' } })
     expect(again.status).toBe(200)
     expect((await api('PUT', '/servers/smp00001/network/subdomain', { cookie: w.cookie, body: { name: null } })).data.subdomain).toBeNull()
@@ -188,18 +196,12 @@ describe('custom domains', () => {
     expect((await api('POST', `/servers/smp00001/network/domains/${b.data.id}/verify`, { cookie: w.cookie })).data.status).toBe('active')
   })
 
-  test('web domains also need the TXT token', async () => {
+  test('web addresses are refused until nodes have a proxy', async () => {
     const w = await setup()
-    const add = await api('POST', '/servers/smp00001/network/domains', { cookie: w.cookie, body: { domain: 'map.example.net', kind: 'web', port: 25565 } })
-    const txt = add.data.records.find((r: any) => r.type === 'TXT')
-    expect(txt.name).toBe('_imperium.map.example.net')
-    expect(txt.value).toMatch(/^imperium-verify=[a-z0-9]+$/)
-    useResolver(fake({ resolve4: { 'map.example.net': ['10.0.0.1'] } }))
-    const fail = await api('POST', `/servers/smp00001/network/domains/${add.data.id}/verify`, { cookie: w.cookie })
-    expect(fail.data.status).toBe('failed')
-    expect(fail.data.error).toContain('TXT')
-    useResolver(fake({ resolve4: { 'map.example.net': ['10.0.0.1'] }, resolveTxt: { '_imperium.map.example.net': [[txt.value.slice(0, 5), txt.value.slice(5)]] } }))
-    expect((await api('POST', `/servers/smp00001/network/domains/${add.data.id}/verify`, { cookie: w.cookie })).data.status).toBe('active')
+    const r = await api('POST', '/servers/smp00001/network/domains', { cookie: w.cookie, body: { domain: 'map.example.net', kind: 'web', port: 25565 } })
+    expect(r.status).toBe(422)
+    expect(r.data.error.field).toBe('kind')
+    expect((await api('GET', '/servers/smp00001/network', { cookie: w.cookie })).data.webDomains).toBe(false)
   })
 
   test('validation, ownership, limit and delete', async () => {
