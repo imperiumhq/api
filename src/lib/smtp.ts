@@ -69,13 +69,17 @@ export async function sendSmtp(cfg: SmtpConfig, m: { to: string; subject: string
       try {
         return { id: (await deliverTo(ips[i]!, cfg, message)).messageId ?? null }
       } catch (e) {
-        const { command, code } = e as { command?: string; code?: string }
-        if (i + 1 >= ips.length || command !== 'CONN' || (code !== 'ESOCKET' && code !== 'ECONNECTION' && code !== 'ECONNREFUSED' && code !== 'ETIMEDOUT')) throw e
+        if (i + 1 >= ips.length || !neverConnected(e)) throw e
       }
     }
   } catch (e) {
     throw new ApiError(502, 'mail_failed', explain(e, cfg))
   }
+}
+
+function neverConnected(e: unknown) {
+  const { command, syscall, message } = e as { command?: string; syscall?: string; message?: string }
+  return command === 'CONN' && (syscall === 'connect' || message === 'Connection timeout')
 }
 
 async function deliverTo(ip: string, cfg: SmtpConfig, message: SendMailOptions): Promise<SentMessageInfo> {
