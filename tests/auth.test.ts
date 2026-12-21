@@ -588,7 +588,7 @@ describe('oauth', () => {
     fake({ id: '4242', username: 'alexd' })
     const { state, cookie } = await begin()
     const r = await api('GET', `/auth/oauth/discord/callback?code=c&state=${state}`, { cookie })
-    expect(r.headers.get('location')).toBe('http://localhost:5191/#/login?twoFactor=1')
+    expect(r.headers.get('location')).toBe('http://localhost:5191/#/2fa')
     expect((await api('GET', '/me', { cookie: cookieValue(r.headers, 'imperium_session')! })).status).toBe(401)
   })
 

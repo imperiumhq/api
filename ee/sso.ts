@@ -6,7 +6,7 @@ import { hash, token } from '../src/lib/crypto'
 import { sql, type Sql } from '../src/lib/db'
 import { ApiError, bad, body } from '../src/lib/http'
 import { enterpriseRequired, features, hasFeature } from '../src/lib/license'
-import { panelLink, panelUrl } from '../src/lib/mail'
+import { pages, panelLink, panelUrl } from '../src/lib/mail'
 import { clientIp, limit } from '../src/lib/ratelimit'
 import { log } from '../src/lib/servers'
 import { setting, settingView, updateSettings } from '../src/lib/settings'
@@ -240,7 +240,7 @@ async function finish(c: Context, p: Provider, cfg: OidcConfig | SamlConfig, pro
   }
   await sql`update sso_links set used_at = now() where provider = ${p} and subject = ${subject}`
   const twoFactor = await signedIn(c, userId, `sso:${p}`)
-  return c.redirect(panelLink(twoFactor ? '/login?twoFactor=1' : '/'), 303)
+  return c.redirect(panelLink(twoFactor ? pages.twoFactor : '/'), 303)
 }
 
 export async function loginBlocked(userId: string, method: string) {

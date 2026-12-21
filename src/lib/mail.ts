@@ -2,7 +2,7 @@ import { sql, type Sql } from './db'
 import { render, type Email } from './email'
 import { ApiError } from './http'
 import { hasFeature } from './license'
-import { mailReady, sendMail, setting } from './settings'
+import { mailReady, panelUrl as savedUrl, sendMail, setting } from './settings'
 
 export type Brand = { name: string; url: string; logo: string; accent: string; label: boolean }
 
@@ -17,6 +17,18 @@ export const outbox: Mail[] = []
 export const panelUrl = () => (process.env.PANEL_URL ?? 'http://localhost:5191').replace(/\/+$/, '')
 
 export const panelLink = (path: string, base = panelUrl()) => `${base.replace(/\/+$/, '')}/#${path.startsWith('/') ? path : `/${path}`}`
+
+export const siteUrl = async (db: Sql = sql) => (await savedUrl(undefined, db)) || panelUrl()
+
+export const siteLink = async (path: string, db: Sql = sql) => panelLink(path, await siteUrl(db))
+
+export const pages = {
+  signup: (invite: string, email: string) => `/signup?invite=${encodeURIComponent(invite)}&email=${encodeURIComponent(email)}`,
+  verify: (token: string) => `/verify?token=${encodeURIComponent(token)}`,
+  reset: (token: string) => `/reset?token=${encodeURIComponent(token)}`,
+  join: (token: string) => `/invite?account=${encodeURIComponent(token)}`,
+  twoFactor: '/2fa',
+}
 
 export const CDN = 'https://cdn.imperiumpanel.com/@v1.2.0/email'
 

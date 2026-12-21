@@ -7,7 +7,7 @@ import { sql } from '../lib/db'
 import { ApiError, bad, body, bool, conflict, forbidden, notFound, str } from '../lib/http'
 import { claimInvite } from '../lib/invites'
 import { enterprise } from '../lib/license'
-import { mails, panelLink, panelUrl, send } from '../lib/mail'
+import { mails, pages, panelLink, panelUrl, send, siteLink } from '../lib/mail'
 import { authenticationOptions, verifyAuthentication } from '../lib/passkeys'
 import { DEMO_USERNAME, isDemo } from '../demo/mode'
 import { clientIp, limit } from '../lib/ratelimit'
@@ -307,7 +307,7 @@ auth.get('/auth/oauth/:provider/callback', async (c) => {
     if (e instanceof ApiError && e.code === 'sso_required') return back('sso_required')
     throw e
   }
-  return c.redirect(panelLink(twoFactor ? '/login?twoFactor=1' : '/'))
+  return c.redirect(panelLink(twoFactor ? pages.twoFactor : '/'))
 })
 
 auth.get('/auth/methods', async (c) => {
@@ -358,7 +358,7 @@ auth.post('/auth/register', async (c) => {
     if (!joined) await tx`insert into email_tokens (token_hash, user_id, purpose, expires_at) values (${hash(t)}, ${u.id}, 'verify', now() + interval '48 hours')`
     return { id: u.id as string, joined }
   })
-  if (!made.joined) await send(mails.verify(mail, uname, panelLink(`/verify-email?token=${t}`), true))
+  if (!made.joined) await send(mails.verify(mail, uname, await siteLink(pages.verify(t)), true))
   emit('user.created', { user: made.id, username: uname })
   await audit(c, made.id, 'account.registered', uname, { method: 'password', ...(made.joined ? { server: made.joined.shortId } : {}) })
   await startSession(c, made.id)
@@ -407,7 +407,7 @@ auth.post('/auth/forgot', async (c) => {
       await tx`delete from email_tokens where user_id = ${u.id} and purpose = 'reset'`
       await tx`insert into email_tokens (token_hash, user_id, purpose, expires_at) values (${hash(t)}, ${u.id}, 'reset', now() + interval '1 hour')`
     })
-    await send(mails.reset(u.email, u.username, panelLink(`/reset?token=${t}`)))
+    await send(mails.reset(u.email, u.username, await siteLink(pages.reset(t))))
     await audit(c, u.id, 'auth.reset_requested')
   }
   return c.json({ ok: true, message: 'If that email belongs to an account, a reset link is on its way.' }, 202)
@@ -467,7 +467,7 @@ auth.post('/auth/resend-verification', async (c) => {
     await tx`delete from email_tokens where user_id = ${u.id} and purpose = 'verify'`
     await tx`insert into email_tokens (token_hash, user_id, purpose, expires_at) values (${hash(t)}, ${u.id}, 'verify', now() + interval '48 hours')`
   })
-  await send(mails.verify(row.email, u.username, panelLink(`/verify-email?token=${t}`)))
+  await send(mails.verify(row.email, u.username, await siteLink(pages.verify(t))))
   await audit(c, u.id, 'account.verification_resent')
   return c.body(null, 204)
 })

@@ -7,7 +7,7 @@ import { hash, open, seal, token } from '../lib/crypto'
 import { sql } from '../lib/db'
 import { ApiError, bad, body, bool, conflict, forbidden, notFound, str } from '../lib/http'
 import { claimInvite } from '../lib/invites'
-import { mails, panelLink, send } from '../lib/mail'
+import { mails, pages, send, siteLink } from '../lib/mail'
 import { registrationOptions, verifyRegistration } from '../lib/passkeys'
 import { clientIp, limit } from '../lib/ratelimit'
 import { myAdminRole } from '../lib/roles'
@@ -181,7 +181,7 @@ account.put('/me/email', async (c) => {
     await tx`delete from email_tokens where user_id = ${user.id} and purpose = 'change'`
     await tx`insert into email_tokens (token_hash, user_id, purpose, new_email, expires_at) values (${hash(t)}, ${user.id}, 'change', ${next}, now() + interval '24 hours')`
   })
-  await send(mails.emailChange(next, user.username, panelLink(`/verify-email?token=${t}`)))
+  await send(mails.emailChange(next, user.username, await siteLink(pages.verify(t))))
   await send(mails.emailChanging(user.email, next))
   await audit(c, user.id, 'account.email_requested', next)
   return c.json({ pending: next }, 202)

@@ -4,7 +4,7 @@ import type { Invite, Member } from '../../../contract/types'
 import { hash, token } from '../../lib/crypto'
 import { sql } from '../../lib/db'
 import { bad, body, conflict, forbidden, notFound, str } from '../../lib/http'
-import { mails, panelLink, send } from '../../lib/mail'
+import { mails, pages, send, siteLink } from '../../lib/mail'
 import { access, log, type Access } from '../../lib/servers'
 import { ip, iso } from './common'
 
@@ -61,7 +61,7 @@ people.post('/servers/:id/people', async (c) => {
     const added = await sql`insert into server_members (server_id, user_id, permissions) values (${a.server.id}, ${u.id}, ${given}) on conflict (server_id, user_id) do nothing returning id::text`
     if (!added.length) throw conflict(`${u.username} already has access to this server.`)
     await sql`insert into notifications (user_id, server_id, kind, title, body) values (${u.id}, ${a.server.id}, 'invite', ${`You were added to ${a.server.name}`}, ${`${a.user.username} gave you access.`})`
-    await send(mails.serverAccess(u.email, a.user.username, a.server.name, panelLink(`/servers/${a.server.short_id}`)))
+    await send(mails.serverAccess(u.email, a.user.username, a.server.name, await siteLink(`/servers/${a.server.short_id}`)))
     await log(a, 'people.add', u.username, { permissions: given }, ip(c))
     const row = (await memberRows(a.server.id)).find((m) => m.id === added[0].id)!
     return c.json({ member: member(row) }, 201)
@@ -71,7 +71,7 @@ people.post('/servers/:id/people', async (c) => {
     await tx`delete from server_invites where server_id = ${a.server.id} and email = ${mail}::citext and accepted_at is null`
     return tx`insert into server_invites (token_hash, server_id, email, permissions, invited_by, expires_at) values (${hash(t)}, ${a.server.id}, ${mail}, ${given}, ${a.user.id}, now() + make_interval(days => ${INVITE_DAYS})) returning email::text, permissions, expires_at`
   })
-  await send(mails.serverInvite(mail, a.user.username, a.server.name, INVITE_DAYS, panelLink(`/register?invite=${t}&email=${encodeURIComponent(mail)}`)))
+  await send(mails.serverInvite(mail, a.user.username, a.server.name, INVITE_DAYS, await siteLink(pages.signup(t, mail))))
   await log(a, 'people.invite', mail, { permissions: given }, ip(c))
   return c.json({ invite: { email: inv.email, permissions: inv.permissions, expiresAt: iso(inv.expires_at)! } satisfies Invite }, 201)
 })
