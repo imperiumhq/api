@@ -3,7 +3,10 @@ import { sql } from '../src/lib/db'
 import { runJob } from '../src/plugins/supervisor'
 import { network } from '../src/plugins/supervisor'
 import { api, calls, reply, signIn, user, world } from './helpers'
-import { manifest, outbound, pkg, upload } from './plugin-kit'
+import { manifest, outbound, pkg, raw, upload } from './plugin-kit'
+import { clearImageCache } from '../src/plugins/images'
+import { resetLimits } from '../src/lib/ratelimit'
+import { validateManifest } from '../src/plugins/sdk/manifest'
 
 const SERVER = `
 const attempt = async (fn) => {
@@ -155,5 +158,69 @@ describe('downloads that follow redirects', () => {
     expect(sentHeaders.at(-1)?.authorization).toBeUndefined()
     expect(await f('https://api.github.com/repos/a/b/zipball', { redirect: 'manual' })).toMatchObject({ ok: true, value: { status: 302, location: 'https://codeload.github.com/a/b/legacy.zip/main' } })
     expect(await f('https://api.github.com/bad')).toMatchObject({ ok: false, code: 'plugin_permission' })
+  })
+})
+
+describe('plugin images from outside hosts', () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 1, 2, 3])
+  const img = (body: Uint8Array | string, type: string) => () => new Response(body, { headers: { 'content-type': type } })
+
+  async function imgSetup() {
+    clearImageCache()
+    resetLimits()
+    web({
+      'cdn.umod.org/a.png': img(png, 'image/png'),
+      'cdn.umod.org/fake.png': img('<svg xmlns="http://www.w3.org/2000/svg"/>', 'image/png'),
+      'cdn.umod.org/b.svg': img('<svg xmlns="http://www.w3.org/2000/svg"/>', 'image/svg+xml'),
+      'cdn.umod.org/big.png': () => new Response(new Uint8Array(6 * 1024 * 1024), { headers: { 'content-type': 'image/png' } }),
+      'cdn.umod.org/away': to('https://evil.example.org/a.png'),
+      'cdn.umod.org/moved': to('https://img.umod.org/a.png'),
+      'img.umod.org/a.png': img(png, 'image/png'),
+    })
+    return setup(['ui.server'], { games: ['rust'], images: ['cdn.umod.org', 'img.umod.org'] }, SERVER)
+  }
+
+  const sign = async (cookie: string, urls: unknown[]) => (await api('POST', '/plugins/acme.notes/rpc', { cookie, body: { method: 'images.sign', params: { urls } } })).data.result.urls as (string | null)[]
+
+  test('signed addresses load without a session, only from listed hosts, as raster images', async () => {
+    const { w } = await imgSetup()
+    const [ok, fake, svg, big, away, moved, other, plain] = await sign(w.cookie, ['https://cdn.umod.org/a.png', 'https://cdn.umod.org/fake.png', 'https://cdn.umod.org/b.svg', 'https://cdn.umod.org/big.png', 'https://cdn.umod.org/away', 'https://cdn.umod.org/moved', 'https://evil.example.org/a.png', 'http://cdn.umod.org/a.png'])
+    expect(other).toBeNull()
+    expect(plain).toBeNull()
+    const res = await raw('GET', ok!.slice(4))
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('image/png')
+    expect(res.headers.get('content-security-policy')).toContain("default-src 'none'")
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff')
+    expect((await raw('GET', fake!.slice(4))).status).toBe(422)
+    expect((await raw('GET', svg!.slice(4))).status).toBe(422)
+    expect((await raw('GET', big!.slice(4))).status).toBe(502)
+    expect((await raw('GET', away!.slice(4))).status).toBe(403)
+    expect((await raw('GET', moved!.slice(4))).status).toBe(200)
+    const before = outbound.length
+    expect((await raw('GET', ok!.slice(4))).status).toBe(200)
+    expect(outbound.length).toBe(before)
+  })
+
+  test('unsigned addresses need a session, tampered ones are refused, and the proxy is rate limited', async () => {
+    const { w } = await imgSetup()
+    const q = (u: string) => `/plugins/acme.notes/img?url=${encodeURIComponent(u)}`
+    expect((await raw('GET', q('https://cdn.umod.org/a.png'))).status).toBe(401)
+    expect((await raw('GET', q('https://cdn.umod.org/a.png'), { cookie: w.cookie })).status).toBe(200)
+    expect((await raw('GET', q('https://evil.example.org/a.png'), { cookie: w.cookie })).status).toBe(403)
+    const [signed] = await sign(w.cookie, ['https://cdn.umod.org/a.png'])
+    expect((await raw('GET', signed!.slice(4).replace('a.png', 'b.svg'))).status).toBe(401)
+    expect((await raw('GET', signed!.slice(4).replace(/exp=\d+/, 'exp=1'))).status).toBe(401)
+    let last = 200
+    for (let i = 0; i < 600 && last === 200; i++) last = (await raw('GET', q('https://cdn.umod.org/a.png'), { cookie: w.cookie })).status
+    expect(last).toBe(429)
+  })
+
+  test('the manifest lists image hosts and the review shows them', () => {
+    const v = (images: unknown) => validateManifest(manifest({ images }))
+    expect(v(['cdn.umod.org', '*.steamstatic.com'])).toMatchObject({ ok: true, manifest: { images: ['cdn.umod.org', '*.steamstatic.com'] } })
+    expect(v(['not a host']).ok).toBe(false)
+    expect(v([]).ok).toBe(false)
+    expect(v(Array.from({ length: 17 }, (_, i) => `h${i}.example.net`)).ok).toBe(false)
   })
 })
