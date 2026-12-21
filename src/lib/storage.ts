@@ -1,6 +1,7 @@
 import { open } from './crypto'
 import { sql, type Sql } from './db'
 import { bad } from './http'
+import { privateAllowed } from './net'
 import type { Bucket } from './s3'
 
 export type Config = Record<string, unknown>
@@ -54,6 +55,7 @@ export function bucketOf(kind: string, c: Config): Bucket | null {
     pathStyle: typeof c.pathStyle === 'boolean' ? c.pathStyle : !aws || bucket.includes('.'),
     keyId,
     secret,
+    allowPrivate: c.privateNetwork === true && privateAllowed(),
   }
 }
 

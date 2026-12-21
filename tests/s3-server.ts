@@ -10,7 +10,7 @@ export function s3Server() {
   const objects = new Map<string, { body: Bytes; etag: string }>()
   const uploads = new Map<string, Upload>()
   const seen: string[] = []
-  const state: { refuse: ((method: string, q: URLSearchParams) => Response | null) | null } = { refuse: null }
+  const state: { refuse: ((method: string, q: URLSearchParams) => Response | null) | null; versions: boolean; etag: ((real: string) => string) | null } = { refuse: null, versions: false, etag: null }
   let next = 0
   const server = Bun.serve({
     port: 0,
@@ -19,7 +19,10 @@ export function s3Server() {
       const u = new URL(req.url)
       const q = u.searchParams
       seen.push(`${req.method} ${[...q.keys()].filter((k) => !k.startsWith('X-Amz')).join(',')}`)
-      if (!q.get('X-Amz-Signature')) return xml('AccessDenied', 403)
+      const signed = /^AWS4-HMAC-SHA256 Credential=.+, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=[0-9a-f]{64}$/.test(req.headers.get('authorization') ?? '')
+      if (!signed && !q.get('X-Amz-Signature')) return xml('AccessDenied', 403)
+      if (req.method === 'POST' && !signed) return xml('NotImplemented', 501)
+      if (q.has('versionId') && !state.versions) return xml('NotImplemented', 501)
       const no = state.refuse?.(req.method, q)
       if (no) return no
       const [, bucket, ...rest] = decodeURIComponent(u.pathname).split('/')
@@ -44,7 +47,7 @@ export function s3Server() {
           return new Response(null, { status: 204 })
         }
         const parts = [...up.parts].sort(([a], [b]) => a - b).map(([, b]) => b)
-        objects.set(up.key, { body: new Uint8Array(Buffer.concat(parts)), etag: `${md5(Buffer.from(parts.map((p) => md5(p)).join(''), 'hex'))}-${parts.length}` })
+        objects.set(up.key, { body: new Uint8Array(Buffer.concat(parts)), etag: (state.etag ?? String)(`${md5(Buffer.from(parts.map((p) => md5(p)).join(''), 'hex'))}-${parts.length}`) })
         uploads.delete(id)
         return new Response('<CompleteMultipartUploadResult></CompleteMultipartUploadResult>')
       }
@@ -59,7 +62,7 @@ export function s3Server() {
         return new Response(null, { status: 204 })
       }
       if (!o) return xml('NoSuchKey', 404)
-      return new Response(o.body, { headers: { etag: `"${o.etag}"` } })
+      return new Response(o.body, { headers: { etag: `"${o.etag}"`, ...(state.versions ? { 'x-amz-version-id': 'v1' } : {}) } })
     },
   })
   return { objects, uploads, seen, state, endpoint: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true), xml }

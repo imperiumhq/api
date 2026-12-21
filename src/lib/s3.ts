@@ -1,6 +1,7 @@
 import { createHash, createHmac } from 'node:crypto'
+import { addressesOf, fetchAt, PrivateAddress, privateAllowed } from './net'
 
-export type Bucket = { endpoint: string; region: string; bucket: string; prefix: string; pathStyle: boolean; keyId: string; secret: string }
+export type Bucket = { endpoint: string; region: string; bucket: string; prefix: string; pathStyle: boolean; keyId: string; secret: string; allowPrivate?: boolean }
 export type Part = { number: number; etag: string; bytes: number }
 export type Fault = { kind: string; status?: number | null; code?: string; message?: string; region?: string }
 
@@ -12,13 +13,44 @@ export class StorageError extends Error {
 
 const enc = (s: string) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
 const hmac = (key: string | Buffer, data: string) => createHmac('sha256', key).update(data).digest()
-const sha = (data: string) => createHash('sha256').update(data).digest('hex')
+const sha = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex')
+
+function place(b: Bucket, key: string) {
+  const base = new URL(b.endpoint)
+  return { protocol: base.protocol, host: b.pathStyle ? base.host : `${b.bucket}.${base.host}`, path: `/${[...(b.pathStyle ? [b.bucket] : []), ...key.split('/')].map(enc).join('/')}` }
+}
+
+const stampOf = (now: Date) => now.toISOString().replace(/[-:]|\.\d{3}/g, '')
+
+const searchOf = (params: Record<string, string>) =>
+  Object.entries(params)
+    .map(([k, v]) => [enc(k), enc(v)] as const)
+    .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('&')
+
+function signature(b: Bucket, stamp: string, scope: string, request: string) {
+  const signing = [stamp.slice(0, 8), b.region, 's3', 'aws4_request'].reduce<string | Buffer>((k, part) => hmac(k, part), `AWS4${b.secret}`)
+  return createHmac('sha256', signing).update(`AWS4-HMAC-SHA256\n${stamp}\n${scope}\n${sha(request)}`).digest('hex')
+}
+
+export function signed(b: Bucket, method: string, key: string, query: Record<string, string> = {}, body: string | Uint8Array = '', now = new Date()) {
+  const { protocol, host, path } = place(b, key)
+  const stamp = stampOf(now)
+  const scope = `${stamp.slice(0, 8)}/${b.region}/s3/aws4_request`
+  const search = searchOf(query)
+  const names = 'host;x-amz-content-sha256;x-amz-date'
+  const content = sha(body)
+  const request = `${method}\n${path}\n${search}\nhost:${host}\nx-amz-content-sha256:${content}\nx-amz-date:${stamp}\n\n${names}\n${content}`
+  return {
+    url: `${protocol}//${host}${path}${search ? `?${search}` : ''}`,
+    headers: { 'x-amz-content-sha256': content, 'x-amz-date': stamp, authorization: `AWS4-HMAC-SHA256 Credential=${b.keyId}/${scope}, SignedHeaders=${names}, Signature=${signature(b, stamp, scope, request)}` },
+  }
+}
 
 export function presign(b: Bucket, method: string, key: string, query: Record<string, string> = {}, seconds = 900, now = new Date()) {
-  const base = new URL(b.endpoint)
-  const host = b.pathStyle ? base.host : `${b.bucket}.${base.host}`
-  const path = `/${[...(b.pathStyle ? [b.bucket] : []), ...key.split('/')].map(enc).join('/')}`
-  const stamp = now.toISOString().replace(/[-:]|\.\d{3}/g, '')
+  const { protocol, host, path } = place(b, key)
+  const stamp = stampOf(now)
   const scope = `${stamp.slice(0, 8)}/${b.region}/s3/aws4_request`
   const params = {
     ...query,
@@ -28,15 +60,9 @@ export function presign(b: Bucket, method: string, key: string, query: Record<st
     'X-Amz-Expires': String(seconds),
     'X-Amz-SignedHeaders': 'host',
   }
-  const search = Object.entries(params)
-    .map(([k, v]) => [enc(k), enc(v)] as const)
-    .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))
-    .map(([k, v]) => `${k}=${v}`)
-    .join('&')
+  const search = searchOf(params)
   const request = `${method}\n${path}\n${search}\nhost:${host}\n\nhost\nUNSIGNED-PAYLOAD`
-  const signing = [stamp.slice(0, 8), b.region, 's3', 'aws4_request'].reduce<string | Buffer>((k, part) => hmac(k, part), `AWS4${b.secret}`)
-  const signature = createHmac('sha256', signing).update(`AWS4-HMAC-SHA256\n${stamp}\n${scope}\n${sha(request)}`).digest('hex')
-  return `${base.protocol}//${host}${path}?${search}&X-Amz-Signature=${signature}`
+  return `${protocol}//${host}${path}?${search}&X-Amz-Signature=${signature(b, stamp, scope, request)}`
 }
 
 const plain = (s: string) => s.replace(/&quot;/g, '"').replace(/&#34;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&apos;/g, "'").replace(/&amp;/g, '&')
@@ -44,6 +70,7 @@ const tag = (xml: string, name: string) => plain(new RegExp(`<${name}>([^<]*)</$
 export const bare = (etag: string) => etag.replace(/^W\//, '').replace(/"/g, '').toLowerCase()
 
 function network(e: unknown): Fault {
+  if (e instanceof PrivateAddress) return { kind: 'private' }
   const x = e as { name?: string; code?: string; message?: string }
   const text = `${x.name ?? ''} ${x.code ?? ''} ${x.message ?? ''}`
   if (/timeout|timedout|abort/i.test(text)) return { kind: 'timeout' }
@@ -53,11 +80,13 @@ function network(e: unknown): Fault {
   return { kind: 'network' }
 }
 
-async function send(b: Bucket, method: string, key: string, query: Record<string, string> = {}, body?: string, timeout = 30_000) {
+async function send(b: Bucket, method: string, key: string, query: Record<string, string> = {}, body?: string | Uint8Array<ArrayBuffer>, timeout = 30_000) {
   let res: Response
   let text = ''
   try {
-    res = await fetch(presign(b, method, key, query), { method, body, redirect: 'manual', signal: AbortSignal.timeout(timeout) })
+    const { url, headers } = signed(b, method, key, query, body)
+    const ips = await addressesOf(new URL(url).hostname, b.allowPrivate === true)
+    res = await fetchAt(url, { method, body, headers: body === undefined ? headers : { ...headers, 'content-type': typeof body === 'string' ? 'application/xml' : 'application/octet-stream' }, redirect: 'manual', signal: AbortSignal.timeout(timeout) }, ips)
     if (method !== 'HEAD') text = await res.text()
   } catch (e) {
     throw new StorageError(network(e))
@@ -99,30 +128,55 @@ export async function abandon(b: Bucket, key: string, uploadId: string) {
   })
 }
 
-export async function look(b: Bucket, key: string) {
+const versioned = (b: Bucket) => !/\.r2\.cloudflarestorage\.com$/i.test(new URL(b.endpoint).hostname)
+
+export const versionOf = (b: Bucket, version: string | null | undefined): Record<string, string> => (version && versioned(b) ? { versionId: version } : {})
+
+const noVersions = (e: unknown) => e instanceof StorageError && (e.fault.status === 501 || e.fault.code === 'NotImplemented' || (e.fault.status === 400 && !e.fault.code))
+
+export async function putPart(b: Bucket, key: string, uploadId: string, number: number, body: Uint8Array<ArrayBuffer>) {
+  await send(b, 'PUT', key, { partNumber: String(number), uploadId }, body)
+}
+
+export async function read(b: Bucket, key: string, version: string | null = null) {
+  return (await send(b, 'GET', key, versionOf(b, version))).text
+}
+
+export type Seen = { bytes: number; etag: string; version: string | null }
+
+export async function look(b: Bucket, key: string, version: string | null = null): Promise<Seen | null> {
+  const query = versionOf(b, version)
   try {
-    const { res } = await send(b, 'HEAD', key)
-    const version = res.headers.get('x-amz-version-id')
-    return { bytes: Number(res.headers.get('content-length') ?? -1), etag: bare(res.headers.get('etag') ?? ''), version: version && version !== 'null' ? version : null }
+    const { res } = await send(b, 'HEAD', key, query)
+    const said = res.headers.get('x-amz-version-id')
+    return { bytes: Number(res.headers.get('content-length') ?? -1), etag: bare(res.headers.get('etag') ?? ''), version: said && said !== 'null' && versioned(b) ? said : null }
   } catch (e) {
+    if (query.versionId && noVersions(e)) {
+      const there = await look(b, key)
+      return there && { ...there, version: null }
+    }
     if (e instanceof StorageError && e.fault.status === 404) return null
     throw e
   }
 }
 
+export function whole(there: Pick<Seen, 'bytes' | 'etag'>, bytes: number, parts: number) {
+  const count = /-(\d+)$/.exec(there.etag)?.[1]
+  return there.bytes === bytes && (count === undefined || Number(count) === parts)
+}
+
 export async function remove(b: Bucket, key: string, version: string | null = null) {
+  const query = versionOf(b, version)
   try {
-    await send(b, 'DELETE', key, version ? { versionId: version } : {})
+    await send(b, 'DELETE', key, query)
   } catch (e) {
     if (e instanceof StorageError && e.fault.status === 404 && e.fault.code !== 'NoSuchBucket') return
-    if (version && e instanceof StorageError && e.fault.status === 403) return remove(b, key)
+    if (query.versionId && (noVersions(e) || (e instanceof StorageError && e.fault.status === 403))) return remove(b, key)
     throw e
   }
 }
 
 export const missing = (e: unknown) => e instanceof StorageError && (e.fault.code === 'NoSuchUpload' || (e.fault.status === 404 && e.fault.code !== 'NoSuchBucket'))
-
-export const wholeEtag = (md5: string[]) => `${createHash('md5').update(Buffer.from(md5.join(''), 'hex')).digest('hex')}-${md5.length}`
 
 const MIB = 1024 * 1024
 export const partSize = (bytes: number) => Math.max(16 * MIB, Math.ceil(bytes / 1000 / MIB) * MIB)
@@ -138,6 +192,7 @@ export function explain(f: Fault, b: Bucket, who = 'The panel') {
   if (f.kind === 'refused') return `${who} reached the machine at ${host(b)}, but nothing answers there. Check the endpoint and its port.`
   if (f.kind === 'timeout') return `${who} got no answer from ${host(b)}. A firewall may be blocking it.`
   if (f.kind === 'tls') return `${who} could not make a secure connection to ${host(b)}. Its certificate is not trusted.`
+  if (f.kind === 'private') return privateAllowed() ? `${host(b)} is on a private network. If this is your own storage, turn on "On a private network" for it.` : `${host(b)} is on a private network, which this panel does not connect to.`
   if (f.kind === 'network') return `${who} lost the connection to ${host(b)}.`
   if (code === 'Damaged') return 'The copy on the node no longer matches its checksum, so it was not sent. Make a new backup.'
   if (f.kind === 'file') return `The node could not read the backup${said ? `: ${said}` : '.'}`
