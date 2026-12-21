@@ -4,6 +4,7 @@ import { sql } from '../../lib/db'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
 import { imageList } from '../../lib/eggs'
 import { lastPlayers, liveOf, snapshots } from '../../lib/live'
+import { nodeCan } from '../../lib/node-features'
 import { fits } from '../../lib/nodes'
 import { queueSpec, sendSpec } from '../../lib/spec'
 import { claim, currentWork, ensureFree } from '../../lib/work'
@@ -225,7 +226,7 @@ servers.post('/admin/servers/:id/suspend', async (c) => {
     await tx`insert into activity (server_id, actor_id, actor_kind, event, subject, properties) values (${s.id}, ${c.get('auth')?.user.id ?? null}, 'user', ${suspend ? 'server.suspended' : 'server.unsuspended'}, '', ${reason ? { reason } : {}})`
     await audit(c, suspend ? 'servers.suspend' : 'servers.unsuspend', s.short_id, { status: s.status }, { status: suspend ? 'suspended' : s.suspended_from, reason: reason || null }, tx)
   })
-  if (suspend) {
+  if (suspend && !(await nodeCan(s.node_id, 'suspend'))) {
     try {
       await (await daemonFor(s.node_id)).call('POST', `/api/servers/${s.uuid}/power`, { action: 'kill' })
     } catch (e) {

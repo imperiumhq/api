@@ -56,6 +56,8 @@ class HttpDaemon implements Daemon {
 function failure(status: number, data: unknown) {
   const d = data as { error?: string; message?: string } | string | null
   const msg = typeof d === 'string' ? d : (d?.error ?? d?.message ?? `The node answered ${status}.`)
+  if (status === 507) return new ApiError(409, 'disk_full', String(msg))
+  if (status === 503) return new ApiError(502, 'docker_down', String(msg))
   return new ApiError(status === 404 ? 404 : status === 409 ? 409 : 502, 'daemon_error', String(msg))
 }
 
