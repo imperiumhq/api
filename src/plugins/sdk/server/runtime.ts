@@ -1,5 +1,5 @@
 import { Router, type Context, type FetchInit, type Handler, type Job, type PluginDefinition, type RouteContext } from './index'
-import { decode, encode, jobProblem, lines, PROTOCOL, type ChildMessage, type ChildMethod, type HostCall, type HostMessage, type LogLevel, type PanelMethod, type PluginUser, type RouteRequest, type RouteResponse } from './protocol'
+import { decode, encode, jobProblem, lines, PROTOCOL, readActionFields, type ActionField, type ChildMessage, type ChildMethod, type HostCall, type HostMessage, type LogLevel, type PanelMethod, type PluginUser, type RouteRequest, type RouteResponse } from './protocol'
 
 const id = process.env.IMPERIUM_PLUGIN_ID ?? ''
 const version = process.env.IMPERIUM_PLUGIN_VERSION ?? ''
@@ -107,15 +107,31 @@ function makeContext(ctx: string, user: PluginUser | null): Context {
         get: (server) => panel('servers.get', { server }),
         power: (server, signal) => panel('servers.power', { server, signal }),
         waitFor: (server, state, timeout = 60_000) => panel('servers.waitFor', { server, state, timeout }),
-        startup: { get: (server) => panel('servers.startup.get', { server }) },
+        startup: {
+          get: (server) => panel('servers.startup.get', { server }),
+          images: (server) => panel('servers.startup.images', { server }),
+          setImage: (server, image) => panel('servers.startup.setImage', { server, image }),
+        },
         variables: { get: (server) => panel('servers.variables.get', { server }), set: (server, values) => panel('servers.variables.set', { server, values }) },
         reinstall: (server) => panel('servers.reinstall', { server }),
+        setSoftware: (server, installed) => panel('servers.setSoftware', { server, software: installed?.software, version: installed?.version }),
+        backups: {
+          create: (server, opts = {}) => panel('servers.backups.create', { server, ...opts }),
+          list: (server) => panel('servers.backups.list', { server }),
+          get: (server, backup) => panel('servers.backups.get', { server, backup }),
+          wait: (server, backup, timeout = 600_000) => panel('servers.backups.wait', { server, backup, timeout }),
+        },
+        content: { export: (server) => panel('servers.content.export', { server }) },
       },
       console: { send: (server, command) => panel('console.send', { server, command }), logs: (server, lines = 100) => panel('console.logs', { server, lines }) },
       game: { query: (server, opts = {}) => panel('game.query', { server, ...opts }), rcon: (server, opts) => panel('game.rcon', { server, command: opts?.command }) },
       files: {
         list: (server, path = '/') => panel('files.list', { server, path }),
         read: (server, path) => panel('files.read', { server, path }),
+        readBytes: async (server, path, opts = {}) => {
+          const r = await panel<{ data: string; offset: number; length: number; size: number; end: boolean }>('files.readBytes', { server, path, ...opts })
+          return { ...r, data: unb64(r.data) }
+        },
         write: (server, path, content) => panel('files.write', { server, path, content }),
         writeBytes: (server, path, data) => panel('files.writeBytes', { server, path, data: typeof data === 'string' ? data : b64(data) }),
         stat: (server, path) => panel('files.stat', { server, path }),
@@ -127,12 +143,18 @@ function makeContext(ctx: string, user: PluginUser | null): Context {
         compress: (server, paths, opts = {}) => panel('files.compress', { server, paths: Array.isArray(paths) ? paths : [paths], ...opts }),
         decompress: (server, path, opts = {}) => panel('files.decompress', { server, path, ...opts }),
         pull: (server, opts) => panel('files.pull', { server, ...opts }),
+        tasks: {
+          start: (server, work) => panel('files.task.start', { server, ...work }),
+          get: (server, task) => panel('files.task.get', { server, task }),
+          wait: (server, task, timeout = 600_000) => panel('files.task.wait', { server, task, timeout }),
+        },
       },
       players: {
         list: (server) => panel('players.list', { server }),
         get: (server, player) => panel('players.get', { server, player }),
         action: (server, player, action) => panel('players.action', { server, player, ...action }),
       },
+      databases: { list: (server) => panel('databases.list', { server }) },
       users: { list: (query = {}) => panel('users.list', query) },
       nodes: { list: () => panel('nodes.list') },
     },
@@ -227,7 +249,21 @@ async function main() {
     process.exit(1)
   }
 
-  const actions = def.players && Array.isArray(def.players.actions) ? def.players.actions.filter((a) => typeof a === 'string' && /^[a-z_]{1,32}$/.test(a)) : []
+  const actions: string[] = []
+  const inputs: Record<string, ActionField[]> = {}
+  for (const a of def.players && Array.isArray(def.players.actions) ? def.players.actions : []) {
+    const name = typeof a === 'string' ? a : a?.id
+    if (typeof name !== 'string' || !/^[a-z_]{1,32}$/.test(name)) continue
+    if (typeof a !== 'string') {
+      const fields = readActionFields(a.inputs ?? [])
+      if (typeof fields === 'string') {
+        send({ t: 'fatal', message: `The player action ${name} is not right: ${fields}.` })
+        process.exit(1)
+      }
+      if (fields.length) inputs[name] = fields
+    }
+    actions.push(name)
+  }
   const handle = async (m: HostCall) => {
     try {
       let value: unknown = null
@@ -279,7 +315,7 @@ async function main() {
     () => process.exit(2),
   )
 
-  send({ t: 'hello', protocol: PROTOCOL, migrations, jobs: [...jobs.values()].map((j) => (j.cron !== undefined ? { id: j.id, cron: j.cron.trim(), ...(j.timezone ? { timezone: j.timezone } : {}) } : { id: j.id, every: String(j.every) })), events: Object.keys(events), routes: router.entries.length > 0, players: def.players && typeof def.players.list === 'function' ? { actions: typeof def.players.action === 'function' ? actions : [] } : null, schedules: typeof def.schedule === 'function' })
+  send({ t: 'hello', protocol: PROTOCOL, migrations, jobs: [...jobs.values()].map((j) => (j.cron !== undefined ? { id: j.id, cron: j.cron.trim(), ...(j.timezone ? { timezone: j.timezone } : {}) } : { id: j.id, every: String(j.every) })), events: Object.keys(events), routes: router.entries.length > 0, players: def.players && typeof def.players.list === 'function' ? { actions: typeof def.players.action === 'function' ? actions : [], ...(Object.keys(inputs).length ? { inputs } : {}) } : null, schedules: typeof def.schedule === 'function' })
   if (def.start) {
     try {
       await def.start(makeContext('start', null))

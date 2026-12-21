@@ -7,6 +7,8 @@ export const PERMISSIONS = [
   'servers.startup',
   'servers.startup.admin',
   'servers.reinstall',
+  'servers.backups',
+  'servers.content',
   'console.read',
   'console.write',
   'game.rcon',
@@ -14,6 +16,8 @@ export const PERMISSIONS = [
   'files.write',
   'players.read',
   'players.manage',
+  'databases.read',
+  'databases.passwords',
   'users.read',
   'nodes.read',
   'storage',
@@ -25,7 +29,7 @@ export const PERMISSIONS = [
 
 export type PluginPermission = (typeof PERMISSIONS)[number]
 
-export const SETTING_TYPES = ['text', 'number', 'toggle', 'select', 'color', 'secret'] as const
+export const SETTING_TYPES = ['text', 'number', 'toggle', 'select', 'color', 'secret', 'host'] as const
 
 export type SettingType = (typeof SETTING_TYPES)[number]
 
@@ -60,6 +64,10 @@ export const TWEAKS: Record<string, readonly string[]> = {
   network: ['mirror', 'lines', 'area'],
 }
 
+export const HOST_USES = ['network', 'images'] as const
+
+export type HostUse = (typeof HOST_USES)[number]
+
 export const SETTING_SCOPES = ['panel', 'server'] as const
 
 export type SettingScope = (typeof SETTING_SCOPES)[number]
@@ -72,6 +80,7 @@ export type SettingDef =
   | (SettingBase & { type: 'toggle'; default?: boolean })
   | (SettingBase & { type: 'select'; default?: string; options: { value: string; label: string }[] })
   | (SettingBase & { type: 'secret' })
+  | (SettingBase & { type: 'host'; for: HostUse[] })
 
 export const settingScope = (d: SettingDef): SettingScope => d.scope ?? 'panel'
 
@@ -392,12 +401,15 @@ export function validateManifest(input: unknown, opts: { files?: Iterable<string
       else if (!network.includes(v)) network.push(v)
     }
     if (network.length && !permissions.includes('network')) fail('network', 'Listing domains in network needs the network permission.')
-    if (permissions.includes('network') && !network.length) fail('network', 'The network permission needs at least one domain in network.')
     const client = file('client', m.client, SCRIPT_EXT, 'a JavaScript module')
     const server = file('server', m.server, SCRIPT_EXT, 'a JavaScript module')
     const serverOnly: PluginPermission[] = ['jobs', 'routes']
     if (!server) for (const p of serverOnly) if (permissions.includes(p)) fail('permissions', `${p} needs a server module.`)
     const settings = validateSettings(m.settings, fail)
+    const hostFor = (use: HostUse) => settings.some((s) => s.type === 'host' && s.for.includes(use))
+    if (permissions.includes('network') && !network.length && !hostFor('network')) fail('network', 'The network permission needs at least one domain in network, or a host setting an admin can fill in.')
+    if (hostFor('network') && !permissions.includes('network')) fail('settings', 'A host setting for the network needs the network permission.')
+    if (permissions.includes('databases.passwords') && !permissions.includes('databases.read')) fail('permissions', 'databases.passwords needs databases.read too.')
     if (permissions.includes('servers.startup.admin') && !permissions.includes('servers.startup')) fail('permissions', 'servers.startup.admin needs servers.startup too.')
     const games = validateGames(m.games, fail)
     const match = validateMatch(m.match, fail)
@@ -595,8 +607,8 @@ function validateSettings(input: unknown, fail: (path: string, message: string) 
     }
     if (!text(s.label, 64)) fail(`${at}.label`, `${at}.label is required and must be at most 64 characters.`)
     if (s.description !== undefined && !text(s.description, 300)) fail(`${at}.description`, `${at}.description must be at most 300 characters.`)
-    const allowedKeys = ['key', 'type', 'label', 'description', 'scope', ...(type === 'secret' ? [] : ['default']), ...(type === 'number' ? ['min', 'max'] : []), ...(type === 'select' ? ['options'] : [])]
-    for (const k of Object.keys(s)) if (!allowedKeys.includes(k)) fail(`${at}.${k}`, type === 'secret' && k === 'default' ? 'Secret settings cannot have a default.' : `${at}.${k} is not a field for a ${type} setting.`)
+    const allowedKeys = ['key', 'type', 'label', 'description', 'scope', ...(type === 'secret' || type === 'host' ? [] : ['default']), ...(type === 'host' ? ['for'] : []), ...(type === 'number' ? ['min', 'max'] : []), ...(type === 'select' ? ['options'] : [])]
+    for (const k of Object.keys(s)) if (!allowedKeys.includes(k)) fail(`${at}.${k}`, type === 'secret' && k === 'default' ? 'Secret settings cannot have a default.' : type === 'host' && k === 'default' ? 'Host settings cannot have a default. List hosts you always need in network or images.' : `${at}.${k} is not a field for a ${type} setting.`)
     if (s.scope !== undefined && !SETTING_SCOPES.includes(s.scope as SettingScope)) fail(`${at}.scope`, `${at}.scope must be panel or server.`)
     const common = { key, label: String(s.label ?? '').trim(), ...(typeof s.description === 'string' ? { description: s.description.trim() } : {}), ...(s.scope === 'server' ? { scope: 'server' as const } : {}) }
     const d = s.default
@@ -637,9 +649,28 @@ function validateSettings(input: unknown, fail: (path: string, message: string) 
       case 'secret':
         out.push({ ...common, type })
         break
+      case 'host': {
+        if (s.scope === 'server') fail(`${at}.scope`, 'Host settings are for the whole panel, because only an admin may let a plugin reach another host.')
+        const uses = s.for === undefined ? ['network'] : s.for
+        if (!Array.isArray(uses) || !uses.length || !uses.every((u) => HOST_USES.includes(u as HostUse))) fail(`${at}.for`, `${at}.for must list ${HOST_USES.join(' or ')}.`)
+        else out.push({ ...common, type, for: [...new Set(uses as HostUse[])] })
+        break
+      }
     }
   }
   return out
+}
+
+export function settingHost(v: unknown): string | null {
+  if (typeof v !== 'string' || !v.trim() || v.length > 1000) return null
+  const raw = v.trim()
+  try {
+    const u = new URL(raw.includes('://') ? raw : `https://${raw}`)
+    const host = u.hostname.toLowerCase().replace(/\.$/, '')
+    return u.protocol === 'https:' && !u.username && !u.password && !u.port && DOMAIN_RE.test(host) ? host : null
+  } catch {
+    return null
+  }
 }
 
 export function checkSetting(def: SettingDef, v: unknown): { ok: true; value: unknown } | { ok: false; message: string } {
@@ -649,6 +680,10 @@ export function checkSetting(def: SettingDef, v: unknown): { ok: true; value: un
     case 'secret':
       if (typeof v !== 'string' || v.length > (def.type === 'secret' ? 4096 : 1000)) return { ok: false, message: `${def.key} must be text up to ${def.type === 'secret' ? 4096 : 1000} characters.` }
       return { ok: true, value: def.type === 'text' ? v.trim() : v }
+    case 'host':
+      if (typeof v === 'string' && !v.trim()) return { ok: true, value: null }
+      if (!settingHost(v)) return { ok: false, message: `${def.key} must be a host like maps.example.com or an https address on it, without a port, user name or password.` }
+      return { ok: true, value: (v as string).trim() }
     case 'color':
       if (typeof v !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(v.trim())) return { ok: false, message: `${def.key} must be a colour like #2563ff.` }
       return { ok: true, value: v.trim().toLowerCase() }

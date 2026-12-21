@@ -1,6 +1,6 @@
-import type { Capabilities, JobSpec, PanelMethod, PlayerActionInput, PluginSchedule, PluginUser, ProviderPlayer, ScheduleInput, ScheduleRun, WaitState } from './protocol'
+import type { ActionField, Capabilities, JobSpec, PanelMethod, PlayerActionInput, PluginSchedule, PluginUser, ProviderPlayer, ScheduleInput, ScheduleRun, WaitState } from './protocol'
 
-export type { PlayerActionInput, PluginSchedule, PluginUser, ProviderPlayer, ProviderTarget, ScheduleInput, ScheduleRun } from './protocol'
+export type { ActionField, ActionInputType, ActionValue, PlayerActionInput, PluginSchedule, PluginUser, ProviderPlayer, ProviderTarget, ProviderWhere, ScheduleInput, ScheduleRun } from './protocol'
 
 export type Db = { query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]> }
 
@@ -32,11 +32,31 @@ export type PullOptions = { url: string; dir?: string; name?: string; sha256?: s
 
 export type PullResult = { path: string | null; bytes: number | null; verified: boolean; url: string; redirects: number }
 
+export type BytesRead = { data: Uint8Array; offset: number; length: number; size: number; end: boolean }
+
+export type FileWork =
+  | ({ kind: 'pull' } & PullOptions)
+  | { kind: 'compress'; paths: string | string[]; dir?: string; format?: ArchiveFormat; name?: string }
+  | { kind: 'decompress'; path: string; dir?: string }
+
+export type FileTask = { id: string; kind: 'pull' | 'compress' | 'decompress'; state: 'running' | 'done' | 'failed'; result: { path?: string | null; bytes?: number | null; verified?: boolean; entries?: number | null } | null; error: string | null }
+
+export type Backup = { id: string; name: string; bytes: number | null; ok: boolean | null; locked: boolean; error: string | null; createdAt: string; completedAt: string | null }
+
+export type StartupImages = { image: string; images: { label: string; image: string }[]; listed: boolean }
+
+export type ServerDatabase = { id: string; name: string; username: string; host: string; port: number; password: string | null }
+
+export type ContentItem = { id: string; kind: string; source: string; projectId: string; versionId: string | null; versionName: string | null; name: string; path: string; world: string | null; enabled: boolean; sort: number; sha512: string | null; files: string[]; dependsOn: string[]; installedAt: string }
+
+export type ContentExport = { server: string; items: ContentItem[]; exportedAt: string; closesAt: string }
+
 export type FetchInit = { method?: string; headers?: Record<string, string>; body?: string | Uint8Array; redirect?: 'follow' | 'manual' }
 
 export type Files = {
   list(server: string, path?: string): Promise<{ directory: string; items: FileEntry[] }>
   read(server: string, path: string): Promise<unknown>
+  readBytes(server: string, path: string, opts?: { offset?: number; length?: number }): Promise<BytesRead>
   write(server: string, path: string, content: string): Promise<unknown>
   writeBytes(server: string, path: string, data: Uint8Array | string): Promise<{ file: string; bytes: number }>
   stat(server: string, path: string): Promise<FileStat | null>
@@ -48,6 +68,11 @@ export type Files = {
   compress(server: string, paths: string | string[], opts?: { dir?: string; format?: ArchiveFormat; name?: string }): Promise<{ path: string | null }>
   decompress(server: string, path: string, opts?: { dir?: string }): Promise<{ entries: number | null }>
   pull(server: string, opts: PullOptions): Promise<PullResult>
+  tasks: {
+    start(server: string, work: FileWork): Promise<FileTask>
+    get(server: string, task: string): Promise<FileTask>
+    wait(server: string, task: string, timeoutMs?: number): Promise<FileTask>
+  }
 }
 
 export type QueryProtocol = 'minecraft' | 'bedrock' | 'source' | 'cfx' | 'tcp'
@@ -64,14 +89,23 @@ export type Panel = {
     get(server: string): Promise<unknown>
     power(server: string, signal: PowerSignal): Promise<unknown>
     waitFor(server: string, state: WaitState, timeoutMs?: number): Promise<{ state: string; reached: boolean }>
-    startup: { get(server: string): Promise<Startup> }
+    startup: { get(server: string): Promise<Startup>; images(server: string): Promise<StartupImages>; setImage(server: string, image: string): Promise<{ image: string; label: string | null }> }
     variables: { get(server: string): Promise<Variable[]>; set(server: string, values: Record<string, string | number | boolean | null>): Promise<Variable[]> }
     reinstall(server: string): Promise<{ status: 'installing' }>
+    setSoftware(server: string, installed: { software: string; version: string }): Promise<{ software: string; version: string }>
+    backups: {
+      create(server: string, opts?: { name?: string; ignored?: string[]; locked?: boolean }): Promise<Backup>
+      list(server: string): Promise<Backup[]>
+      get(server: string, backup: string): Promise<Backup>
+      wait(server: string, backup: string, timeoutMs?: number): Promise<{ backup: Backup; finished: boolean }>
+    }
+    content: { export(server: string): Promise<ContentExport> }
   }
   console: { send(server: string, command: string): Promise<unknown>; logs(server: string, lines?: number): Promise<{ lines: string[] }> }
   game: { query(server: string, opts?: { protocol?: QueryProtocol; port?: number }): Promise<GameQuery>; rcon(server: string, opts: { command: string }): Promise<RconResult> }
   files: Files
   players: { list(server: string): Promise<unknown>; get(server: string, player: string): Promise<unknown>; action(server: string, player: string, action: Record<string, unknown>): Promise<unknown> }
+  databases: { list(server: string): Promise<{ items: ServerDatabase[] }> }
   users: { list(query?: { q?: string; limit?: number }): Promise<unknown> }
   nodes: { list(): Promise<unknown> }
 }
@@ -150,7 +184,7 @@ export type EventHandler = (payload: any, ctx: Context) => unknown | Promise<unk
 
 export type PlayersProvider = {
   list(server: string, ctx: Context): ProviderPlayer[] | Promise<ProviderPlayer[]>
-  actions?: string[]
+  actions?: (string | { id: string; inputs: ActionField[] })[]
   action?(server: string, input: PlayerActionInput, ctx: Context): void | { command?: string } | Promise<void | { command?: string }>
 }
 

@@ -25,9 +25,40 @@ export type ProviderPlayer = { name: string; id?: string; ping?: number; time?: 
 
 export type ProviderTarget = { name: string; gameId: string; identifiers: Record<string, string> }
 
-export type PlayerActionInput = { action: string; player: ProviderTarget; reason?: string; text?: string; duration?: number }
+export type ProviderWhere = { x: number; y?: number; z: number } | { player: ProviderTarget }
 
-export type PlayersHello = { actions: string[] }
+export const INPUT_TYPES = ['text', 'number', 'toggle', 'select', 'player', 'destination'] as const
+
+export type ActionInputType = (typeof INPUT_TYPES)[number]
+
+export type ActionField = { key: string; label: string; type: ActionInputType; required?: boolean; placeholder?: string; min?: number; max?: number; options?: { value: string; label: string }[] }
+
+export type ActionValue = string | number | boolean | ProviderTarget | ProviderWhere
+
+export type PlayerActionInput = { action: string; player: ProviderTarget; reason?: string; text?: string; duration?: number; target?: ProviderWhere; inputs?: Record<string, ActionValue> }
+
+export type PlayersHello = { actions: string[]; inputs?: Record<string, ActionField[]> }
+
+export function readActionFields(raw: unknown): ActionField[] | string {
+  if (!Array.isArray(raw) || raw.length > 8) return 'inputs must be a list of at most 8 fields'
+  const out: ActionField[] = []
+  const short = (v: unknown, max: number): v is string => typeof v === 'string' && !!v.trim() && v.length <= max
+  for (const f of raw as Record<string, unknown>[]) {
+    if (!f || typeof f !== 'object') return 'each input must be an object'
+    if (typeof f.key !== 'string' || !/^[a-z][a-zA-Z0-9_]{0,31}$/.test(f.key) || out.some((x) => x.key === f.key)) return 'each input needs its own key of letters, digits and underscores'
+    if (!short(f.label, 48)) return `${f.key} needs a label up to 48 characters`
+    if (!INPUT_TYPES.includes(f.type as ActionInputType)) return `${f.key} must have a type of ${INPUT_TYPES.join(', ')}`
+    const field: ActionField = { key: f.key, label: f.label.trim(), type: f.type as ActionInputType, ...(f.required === true ? { required: true } : {}), ...(short(f.placeholder, 80) ? { placeholder: f.placeholder } : {}) }
+    for (const k of ['min', 'max'] as const) if (f.type === 'number' && typeof f[k] === 'number' && Number.isFinite(f[k])) field[k] = f[k] as number
+    if (f.type === 'select') {
+      const options = Array.isArray(f.options) ? (f.options as Record<string, unknown>[]) : []
+      if (!options.length || options.length > 100 || !options.every((o) => o && short(o.value, 100) && short(o.label, 64))) return `${f.key} needs 1 to 100 options with a value and a label`
+      field.options = options.map((o) => ({ value: String(o.value), label: String(o.label) }))
+    }
+    out.push(field)
+  }
+  return out
+}
 
 export type ScheduleRun = { server: string; key: string; payload: unknown; createdBy: { id: string; username: string } | null; at: string }
 
@@ -67,12 +98,21 @@ export const PANEL_METHODS = {
   'servers.startup.get': 'servers.startup',
   'servers.variables.get': 'servers.startup',
   'servers.variables.set': 'servers.startup',
+  'servers.startup.images': 'servers.startup',
+  'servers.startup.setImage': 'servers.startup',
+  'servers.setSoftware': 'servers.startup',
   'servers.reinstall': 'servers.reinstall',
+  'servers.backups.create': 'servers.backups',
+  'servers.backups.list': 'servers.backups',
+  'servers.backups.get': 'servers.backups',
+  'servers.backups.wait': 'servers.backups',
+  'servers.content.export': 'servers.content',
   'console.logs': 'console.read',
   'console.socket': 'console.read',
   'console.send': 'console.write',
   'files.list': 'files.read',
   'files.read': 'files.read',
+  'files.readBytes': 'files.read',
   'files.write': 'files.write',
   'files.writeBytes': 'files.write',
   'files.stat': 'files.read',
@@ -84,12 +124,16 @@ export const PANEL_METHODS = {
   'files.compress': 'files.write',
   'files.decompress': 'files.write',
   'files.pull': 'files.write',
+  'files.task.start': 'files.write',
+  'files.task.get': 'files.write',
+  'files.task.wait': 'files.write',
   'game.query': 'servers.read',
   'game.rcon': 'game.rcon',
   'players.list': 'players.read',
   'players.get': 'players.read',
   'players.lists': 'players.read',
   'players.action': 'players.manage',
+  'databases.list': 'databases.read',
   'users.list': 'users.read',
   'nodes.list': 'nodes.read',
 } as const
@@ -110,7 +154,7 @@ export const WAIT_STATES = ['running', 'offline', 'starting', 'stopping', 'insta
 
 export type WaitState = (typeof WAIT_STATES)[number]
 
-export const LIMITS = { writeBytes: 16 * 1024 * 1024, waitFor: 300_000, schedulesPerServer: 20 } as const
+export const LIMITS = { writeBytes: 16 * 1024 * 1024, readBytes: 4 * 1024 * 1024, waitFor: 300_000, work: 3_600_000, schedulesPerServer: 20 } as const
 
 export function encode(msg: HostMessage | ChildMessage) {
   return `${FRAME}${JSON.stringify(msg)}\n`
