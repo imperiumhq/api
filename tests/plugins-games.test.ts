@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { liftExpiredBans } from '../src/jobs'
 import { sql } from '../src/lib/db'
 import { runJob } from '../src/plugins/supervisor'
 import { emit, settled } from '../src/plugins/events'
@@ -464,6 +465,20 @@ describe('player providers', () => {
     expect(mc.data.items.map((p: { name: string }) => p.name)).toEqual(['Bob'])
     const [bg] = await job([{ method: 'players.list', params: { server: rust.short_id } }])
     expect(bg.value.items.map((p: { name: string }) => p.name)).toEqual(['Alice'])
+  })
+
+  test('bans are lifted through the provider, by hand and when they run out', async () => {
+    const { w, rust } = await setup(perms, { games: ['rust'] }, PROVIDER.replace("actions: ['kick', 'ban']", "actions: ['kick', 'ban', 'unban']"))
+    const kv = async (k: string) => (await sql`select value from plugin_kv where plugin_id = 'acme.notes' and user_id is null and key = ${k}`)[0]?.value
+    const add = async (until: string | null) => (await sql`insert into game_bans (server_id, identifier, name, reason, expires_at) values ((select id from servers where short_id = ${rust.short_id}), '7', 'Alice', 'cheats', ${until}) returning id::text`)[0].id as string
+    calls.length = 0
+    expect((await api('DELETE', `/servers/${rust.short_id}/bans/${await add(null)}`, { cookie: w.cookie })).status).toBe(204)
+    expect(await kv('acted')).toMatchObject({ action: 'unban', player: { name: 'Alice', gameId: '7' } })
+    await sql`delete from plugin_kv`
+    await add('2026-01-01T00:00:00Z')
+    expect(await liftExpiredBans()).toEqual({ lifted: 1, waiting: 0 })
+    expect(await kv('acted')).toMatchObject({ action: 'unban', reason: 'The ban ran out.' })
+    expect(calls.some((c) => c.path.endsWith('/commands'))).toBe(false)
   })
 
   test('a failing provider falls back to the game query', async () => {

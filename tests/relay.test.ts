@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import type { ServerWebSocket } from 'bun'
 import { hash } from '../src/lib/crypto'
 import { sql } from '../src/lib/db'
-import { openRelays, relayLimits } from '../src/lib/relay'
+import { openRelays, relayLimits, stillAllowed, type Ticket } from '../src/lib/relay'
 import { relayTimers } from '../src/routes/relay'
 import { serving } from '../src/serve'
 import { api, app, reply, signIn, user, world } from './helpers'
@@ -251,4 +251,14 @@ describe('file relay', () => {
     expect(r).not.toBe(200)
     expect(process.memoryUsage().rss).toBeLessThan(900 * MB)
   }, 20_000)
+})
+
+test('a console opened with an API key closes once the key is gone', async () => {
+  const w = await world()
+  const [k] = await sql`insert into api_keys (user_id, name, prefix, secret_hash) values (${w.owner.id}, 'bot', 'imp_relay', 'x') returning id::text`
+  const a = { user: { id: w.owner.id, username: 'owner', admin: false, suspended: false }, via: 'api', keyId: k.id } as never
+  const t = { kind: 'console', node: w.node, server: 'smp00001', uuid: w.server.uuid, token: '', auth: a, permissions: ['x'], expires: 0 } as Ticket
+  expect(await stillAllowed(t, () => ['x'])).toBe(true)
+  await sql`delete from api_keys`
+  expect(await stillAllowed(t, () => ['x'])).toBe(false)
 })
