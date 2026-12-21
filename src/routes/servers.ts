@@ -24,6 +24,7 @@ import {
   type DaemonCrash,
 } from '../lib/server-view'
 import { access, log, type Access } from '../lib/servers'
+import { currentWork, ensureFree } from '../lib/work'
 import type { Daemon } from '../daemon/client'
 import { createOnDaemon } from '../lib/spec'
 import { isDemo } from '../demo/mode'
@@ -231,7 +232,7 @@ servers.post('/servers', async (c) => {
 servers.get('/servers/:id', async (c) => {
   const a = await access(c, 'console.read')
   const isLive = c.req.query('live') === '1'
-  const [[row], [x], children, live, used] = await Promise.all([
+  const [[row], [x], children, live, used, task] = await Promise.all([
     cardRows(a.user.id, { serverId: a.server.id, all: true }),
     sql`
     select s.description, s.memory_mib, s.swap_mib, s.disk_mib, s.cpu_pct, s.database_limit, s.backup_limit, s.port_limit, s.auto_update, s.crash_restart, p.short_id as parent, t.features
@@ -240,6 +241,7 @@ servers.get('/servers/:id', async (c) => {
     sql`select short_id, name from servers where parent_id = ${a.server.id} order by id`,
     isLive ? livePower([a.server]) : null,
     isLive ? liveUsage([a.server.id]) : null,
+    currentWork(a.server.id),
   ])
   const out: Server = {
     ...toCard(row, a.user.id, live?.get(a.server.uuid) ?? 'offline', used?.get(a.server.id)),
@@ -252,6 +254,7 @@ servers.get('/servers/:id', async (c) => {
     crashRestart: x.crash_restart,
     parent: x.parent ?? null,
     children: children.map((k: { short_id: string; name: string }) => ({ id: k.short_id, name: k.name })),
+    task,
   }
   return c.json(out)
 })
@@ -295,6 +298,7 @@ servers.post('/servers/:id/power', async (c) => {
   if (!signals.includes(signal)) throw bad('signal must be start, stop, restart or kill.', 'signal')
   allow(c, a, `power.${signal}`)
   if (a.server.status === 'installing' || a.server.status === 'restoring' || a.server.status === 'transferring') throw conflict('Wait until the server has finished its current task.')
+  if (signal === 'start' || signal === 'restart') await ensureFree(a.server.id)
   const d = await daemonOf(a)
   const res = await d.call<{ state?: string }>('POST', `/api/servers/${a.server.uuid}/power`, { action: signal })
   await log(a, `server.power.${signal}`)

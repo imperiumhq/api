@@ -24,6 +24,8 @@ const reads = [
   'GET /locations',
   'GET /servers',
   'GET /servers/:id',
+  'GET /servers/:id/tasks',
+  'GET /servers/:id/tasks/:task',
   'GET /servers/:id/ws-token',
   'GET /servers/:id/logs',
   'GET /servers/:id/stats',

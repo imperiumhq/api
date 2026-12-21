@@ -21,6 +21,7 @@ import { usePanelApp } from './plugins/panel'
 import { relay } from './routes/relay'
 import { servers } from './routes/servers'
 import { settings } from './routes/settings'
+import { tasks } from './routes/tasks'
 
 export function createApp() {
   const app = new Hono().basePath('/api')
@@ -31,7 +32,7 @@ export function createApp() {
   app.get('/health', (c) => c.json({ ok: true, version: pkg.version }))
   useDemo(app)
   app.route('/', demoInfo)
-  for (const r of [auth, account, catalog, servers, files, content, players, backups, automation, settings, admin, daemon, plugins, relay]) app.route('/', r)
+  for (const r of [auth, account, catalog, servers, tasks, files, content, players, backups, automation, settings, admin, daemon, plugins, relay]) app.route('/', r)
   app.route('/', ee)
   usePanelApp(app)
   return app
