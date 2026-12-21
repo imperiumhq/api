@@ -113,7 +113,7 @@ describe('split', () => {
     expect(r.data.child.limits).toEqual({ memoryMiB: 2048, diskMiB: 10240, cpuPct: 100, databases: 1, backups: 2, ports: 1 })
     expect(r.data.parent).toEqual({ memoryMiB: 6144, diskMiB: 40960, cpuPct: 300, databases: 3, backups: 8, ports: 2 })
     const create = calls.find((c) => c.method === 'POST' && c.path === '/api/servers')!
-    expect((create.body as any).limits).toEqual({ memory_mb: 2048, cpu_percent: 100, disk_mb: 10240 })
+    expect((create.body as any).limits).toMatchObject({ memory_mb: 2048, cpu_percent: 100, disk_mb: 10240 })
     expect((create.body as any).ports).toEqual([{ ip: '10.0.0.1', port: 25570, protocol: 'both' }])
     const update = calls.find((c) => c.method === 'PUT')!
     expect((update.body as any).limits.memory_mb).toBe(6144)

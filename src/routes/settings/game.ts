@@ -6,7 +6,7 @@ import { sql, type Sql } from '../../lib/db'
 import { imageList } from '../../lib/eggs'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
 import { access, log } from '../../lib/servers'
-import { createOnDaemon, pushSpec } from '../../lib/spec'
+import { createOnDaemon, pushSpec, sendSpec } from '../../lib/spec'
 import { syncStateVars } from '../../lib/state-vars'
 import { backupFor, mustBeOff, namesIn, putAway, startInstall, stillOff } from '../../lib/swap'
 import { claim } from '../../lib/work'
@@ -37,14 +37,14 @@ game.put('/servers/:id/game-state/:key', async (c) => {
   const value = b.value
   if (value === null || typeof value !== 'object') throw bad('The value must be an object or a list.', 'value')
   if (new TextEncoder().encode(JSON.stringify(value)).length > STATE_MAX) throw bad('That is too much to save. Keep it under 32 KiB.', 'value')
-  const { r, variables } = await sql.begin(async (tx) => {
+  const { r, set } = await sql.begin(async (tx) => {
     const [r] = await tx`
       insert into server_game_state (server_id, key, value) values (${a.server.id}, ${key}, ${value as Record<string, unknown>})
       on conflict (server_id, key) do update set value = excluded.value, updated_at = now() returning value, updated_at`
-    return { r, variables: await syncStateVars(tx, a.server.id, key, value) }
+    return { r, set: await syncStateVars(tx as unknown as Sql, a.server.id, key, value) }
   })
-  await log(a, 'game.state', key, variables.length ? { variables } : {}, ip(c))
-  return c.json({ key, value: r.value, updatedAt: iso(r.updated_at), variables })
+  await log(a, 'game.state', key, set.variables.length ? { variables: set.variables } : {}, ip(c))
+  return c.json({ key, value: r.value, updatedAt: iso(r.updated_at), ...set })
 })
 
 async function template(ref: unknown, field = 'template') {
@@ -193,7 +193,7 @@ game.delete('/servers/:id/split/:child', async (c) => {
       update servers set memory_mib = memory_mib + ${ch.memory_mib}, disk_mib = disk_mib + ${ch.disk_mib}, cpu_pct = case when cpu_pct > 0 then cpu_pct + ${ch.cpu_pct} else 0 end,
         database_limit = database_limit + ${ch.database_limit}, backup_limit = backup_limit + ${ch.backup_limit}, port_limit = port_limit + ${ch.port_limit}, updated_at = now()
       where id = ${a.server.id} returning memory_mib, disk_mib, cpu_pct, database_limit, backup_limit, port_limit`
-    await pushSpec(a.server.id, tx)
+    await sendSpec(a.server.id, tx as unknown as Sql, { anyError: true })
     return p
   }).catch(async (e: unknown) => {
     if (e instanceof ApiError) throw e

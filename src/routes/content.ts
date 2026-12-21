@@ -688,7 +688,7 @@ content.put('/servers/:id/workshop/collection', async (c) => {
     const base = cur?.value && typeof cur.value === 'object' && !Array.isArray(cur.value) ? (cur.value as Record<string, unknown>) : {}
     const value = { ...base, collection: id ?? '' }
     await tx`insert into server_game_state (server_id, key, value) values (${a.server.id}, 'workshop', ${value}) on conflict (server_id, key) do update set value = excluded.value, updated_at = now()`
-    const variables = await syncStateVars(tx, a.server.id, 'workshop', value)
+    const { variables } = await syncStateVars(tx as unknown as Sql, a.server.id, 'workshop', value)
     return { variables }
   })
   const variable = saved.variables.find((v) => STATE_VARS.workshop!.collection!.includes(v)) ?? null
