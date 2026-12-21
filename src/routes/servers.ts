@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import type { Server } from '../../contract/types'
 import { me } from '../lib/auth'
+import { createSize } from '../lib/create-size'
 import { sql } from '../lib/db'
 import { imageList } from '../lib/eggs'
 import { ApiError, bad, body, bool, conflict, forbidden, int, notFound, str } from '../lib/http'
@@ -155,10 +156,7 @@ servers.post('/servers', async (c) => {
   if (!staff) for (const k of staffOnly) if (b[k] !== undefined) throw forbidden(`Only admins can set ${k} when creating a server.`)
   const name = str(b.name, 'name', { max: 64 })
   const description = str(b.description, 'description', { max: 500, optional: true })
-  const memory = int(b.memory, 'memory', { min: 0, max: 4_194_304 })
-  const disk = int(b.disk, 'disk', { min: 0, max: 268_435_456 })
-  const cpu = b.cpu === undefined ? 0 : int(b.cpu, 'cpu', { min: 0, max: 100_000 })
-  const swap = b.swap === undefined ? 0 : int(b.swap, 'swap', { min: -1, max: 4_194_304 })
+  const { memory, disk, cpu, swap } = createSize(b, staff)
   const templateRef = typeof b.template === 'number' ? String(b.template) : str(b.template, 'template')
   const [t] = (await sql`
     select id::text, name, game, software, images, startup
