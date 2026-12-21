@@ -252,7 +252,7 @@ describe('hosts an admin adds', () => {
     fakeNetwork()
     const { w, a } = await setup([...BASE, 'network'], o)
     expect((await save(w.cookie, 'maps.example.org')).status).toBe(403)
-    for (const bad of ['http://maps.example.org', 'https://10.0.0.1/x', 'localhost', 'https://user:pw@maps.example.org', 'https://maps.example.org:8443/x', '*.example.org', 5]) expect((await save(a.cookie, bad)).status).toBe(422)
+    for (const bad of ['http://maps.example.org', 'https://10.0.0.1/x', 'localhost', 'https://user:pw@maps.example.org', 'https://maps.example.org:8443/x', '*.example.org', '%2a.example.org', 'https://%2A.example.org/x', 'maps.example.org\n.evil.example', 5]) expect((await save(a.cookie, bad)).status, String(bad)).toBe(422)
     network.check = async () => {
       throw new Error('private')
     }
@@ -271,6 +271,7 @@ describe('hosts an admin adds', () => {
     expect(ok({ permissions: ['databases.passwords'] })).toBe(false)
     expect(settingHost('Maps.Example.org')).toBe('maps.example.org')
     expect(settingHost('ftp://maps.example.org')).toBeNull()
+    for (const wide of ['*.example.org', '%2a.example.org', 'https://*.example.org/']) expect(settingHost(wide), wide).toBeNull()
   })
 })
 

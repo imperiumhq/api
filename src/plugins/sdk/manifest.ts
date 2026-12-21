@@ -664,10 +664,11 @@ function validateSettings(input: unknown, fail: (path: string, message: string) 
 export function settingHost(v: unknown): string | null {
   if (typeof v !== 'string' || !v.trim() || v.length > 1000) return null
   const raw = v.trim()
+  if (/[\s\\*]/.test(raw)) return null
   try {
     const u = new URL(raw.includes('://') ? raw : `https://${raw}`)
     const host = u.hostname.toLowerCase().replace(/\.$/, '')
-    return u.protocol === 'https:' && !u.username && !u.password && !u.port && DOMAIN_RE.test(host) ? host : null
+    return u.protocol === 'https:' && !u.username && !u.password && !u.port && !host.includes('*') && DOMAIN_RE.test(host) ? host : null
   } catch {
     return null
   }
