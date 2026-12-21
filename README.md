@@ -70,6 +70,7 @@ Without mail set up, verify, reset and invite links are printed to the console s
 | `IMPERIUM_VERSION` | The panel version plugin `engine` ranges are checked against. Defaults to 1.0.0. |
 | `UPDATER_DIR` | Folder shared with the `imperium-updater` helper on the host: `inbox/` is written by the API, `status/` is read-only. The installer sets it. Without it, Admin, Updates shows how to update by hand. |
 | `IMPERIUM_UPDATE_CHECKS` | `0` turns off checking GitHub for new releases, and admins cannot turn it back on. |
+| `IMPERIUM_INDEX_URL`, `IMPERIUM_RELEASE_PUBKEY` | Another release list and its key, for testing updates. The updater on the host and the daemons only trust what they were built with. |
 | `IMPERIUM_CLOUD` | `1` on Imperium Cloud, which updates panels itself. Hides Admin, Updates. |
 | `DEMO_MODE` | `1` runs the public demo: seeded data that resets every hour, a simulated node, no outbound requests, and only the routes in `src/demo/allowlist.ts`. Everything else answers 403 `demo_read_only`. Never set it on a real panel. |
 | `DEMO_DAEMON_URL` | Address the demo hands out for console websockets. Defaults to `PANEL_URL/demo-daemon`. |

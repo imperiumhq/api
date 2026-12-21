@@ -1,7 +1,7 @@
 import { compareVersions, newer, sameVersion, validVersion } from './versions'
 
 export const RELEASE_KEY = '66a87f258d53360020ffe74be3f82be975d3972de4c016c816fd5e0a9e37ee9a'
-export const INDEX_URL = 'https://github.com/imperiumhq/daemon/releases/download/release-index/index.json'
+const INDEX_URL = 'https://github.com/imperiumhq/daemon/releases/download/release-index/index.json'
 const CONTEXT = 'imperium-release-index-v1\n'
 const MAX_BYTES = 2 * 1024 * 1024
 const MAX_NOTES = 20_000
@@ -14,10 +14,11 @@ export class ReleaseError extends Error {}
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>
 let fetcher: Fetcher = (u, i) => fetch(u, i)
-let keyHex = RELEASE_KEY
+let keyHex: string | undefined
+const trusted = () => keyHex ?? process.env.IMPERIUM_RELEASE_PUBKEY ?? RELEASE_KEY
 export function useReleases(o?: { fetch?: Fetcher; key?: string }) {
   fetcher = o?.fetch ?? ((u, i) => fetch(u, i))
-  keyHex = o?.key ?? RELEASE_KEY
+  keyHex = o?.key
 }
 
 export const plainNotes = (v: unknown) =>
@@ -39,7 +40,7 @@ function release(v: unknown): Release {
   return { version: o.version, channel: o.channel, releasedAt: o.released_at, minFrom: (o.min_from as string | null | undefined) ?? null, layout: o.layout, notes: plainNotes(o.notes) }
 }
 
-export async function openIndex(text: string, hex = keyHex): Promise<ReleaseIndex> {
+export async function openIndex(text: string, hex = trusted()): Promise<ReleaseIndex> {
   let payload: Uint8Array<ArrayBuffer>
   let signature: Uint8Array<ArrayBuffer>
   try {
@@ -60,7 +61,7 @@ export async function openIndex(text: string, hex = keyHex): Promise<ReleaseInde
 export async function fetchIndex(version: string): Promise<ReleaseIndex> {
   let res: Response
   try {
-    res = await fetcher(INDEX_URL, { headers: { accept: 'application/json', 'user-agent': `imperium-panel/${version}` }, signal: AbortSignal.timeout(20_000) })
+    res = await fetcher(process.env.IMPERIUM_INDEX_URL ?? INDEX_URL, { headers: { accept: 'application/json', 'user-agent': `imperium-panel/${version}` }, signal: AbortSignal.timeout(20_000) })
   } catch {
     throw new ReleaseError('Could not reach GitHub to check for updates.')
   }
