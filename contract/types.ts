@@ -183,6 +183,40 @@ export type BrandingSettings = { name: string; logoUrl: string; accent: string; 
 export type PublicServer = { name: string; game: string; status: 'online' | 'starting' | 'offline'; players: number | null }
 export type AuthMethods = { password: boolean; passkey: boolean; oauth: ('discord' | 'github' | 'google')[]; sso: { id: 'oidc' | 'saml'; name: string }[]; registration: 'open' | 'invite' | 'off'; setup: boolean }
 
+export type UpdateChannel = 'stable' | 'beta'
+export type UpdateState = 'waiting' | 'running' | 'done' | 'failed' | 'rolled_back' | 'stuck' | 'restored'
+export type UpdateStep = 'check' | 'download' | 'backup' | 'install' | 'health' | 'rollback'
+export type UpdateNode = { id: Id; name: string; from: string | null; state: 'waiting' | 'running' | 'done' | 'failed' | 'skipped'; error: string | null }
+export type UpdateRun = {
+  id: string
+  kind: 'panel' | 'nodes'
+  from: string
+  to: string
+  state: UpdateState
+  step: UpdateStep | null
+  steps: { step: UpdateStep; at: Time }[]
+  message: string | null
+  migrations: string[]
+  backup: { id: string; at: Time; bytes: number } | null
+  nodes: UpdateNode[]
+  actor: string | null
+  startedAt: Time
+  finishedAt: Time | null
+}
+export type UpdateRelease = { version: string; channel: UpdateChannel; releasedAt: Time; notes: string; needsInstaller: boolean }
+export type Updates = {
+  installed: string
+  helper: boolean
+  panelHere: boolean
+  checks: { enabled: boolean; forcedOff: boolean; channel: UpdateChannel; checkedAt: Time | null; error: string | null }
+  latest: UpdateRelease | null
+  nodeTarget: string | null
+  nodes: { id: Id; name: string; version: string | null; online: boolean; behind: boolean; selfUpdate: boolean }[]
+  current: UpdateRun | null
+  history: UpdateRun[]
+  confirm: { password: boolean; passkey: boolean }
+}
+
 export type SetupStepId = 'panel' | 'access' | 'email' | 'node' | 'backups' | 'games'
 export type SetupStepState = 'todo' | 'done' | 'skipped'
 export type SetupChecks = { mail: boolean; storage: boolean; nodes: number; nodesOnline: number; freePorts: number; templates: number; servers: number }
