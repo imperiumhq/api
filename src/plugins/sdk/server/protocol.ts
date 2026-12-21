@@ -19,7 +19,7 @@ export type RouteResponse = { status: number; headers: Record<string, string>; b
 
 export type RpcError = { code: string; message: string; status?: number }
 
-export type JobSpec = { id: string; every: string }
+export type JobSpec = { id: string; every?: string; cron?: string; timezone?: string }
 
 export type Hello = { t: 'hello'; protocol: number; migrations: string[]; jobs: JobSpec[]; events: string[]; routes: boolean }
 
@@ -123,6 +123,22 @@ export function lines(onLine: (line: string) => void, onOverflow: () => void) {
       onOverflow()
     }
   }
+}
+
+export function looksLikeCron(cron: unknown) {
+  if (typeof cron !== 'string' || !cron.trim() || cron.length > 100) return false
+  const t = cron.trim()
+  return /^@(hourly|daily|midnight|weekly|monthly|yearly|annually)$/i.test(t) || /^[\w*,/-]+(\s+[\w*,/-]+){4}$/.test(t)
+}
+
+export function jobProblem(j: { every?: unknown; cron?: unknown; timezone?: unknown }) {
+  const hasEvery = j.every !== undefined
+  const hasCron = j.cron !== undefined
+  if (hasEvery === hasCron) return 'needs either every like 15m, 6h or 1d (at least 1m), or cron like "0 4 * * *", not both'
+  if (hasEvery && (typeof j.every !== 'string' || !parseEvery(j.every))) return 'needs every like 15m, 6h or 1d (at least 1m)'
+  if (hasCron && !looksLikeCron(j.cron)) return 'needs cron with 5 parts: minute, hour, day of month, month and day of week'
+  if (j.timezone !== undefined && (!hasCron || typeof j.timezone !== 'string' || !j.timezone || j.timezone.length > 64)) return 'can only set timezone, an IANA name like Europe/Berlin, together with cron'
+  return null
 }
 
 export function parseEvery(every: string): number | null {

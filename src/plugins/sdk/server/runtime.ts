@@ -1,5 +1,5 @@
 import { Router, type Context, type Handler, type Job, type PluginDefinition, type RouteContext } from './index'
-import { decode, encode, lines, parseEvery, PROTOCOL, type ChildMessage, type ChildMethod, type HostCall, type HostMessage, type LogLevel, type PanelMethod, type PluginUser, type RouteRequest, type RouteResponse } from './protocol'
+import { decode, encode, jobProblem, lines, PROTOCOL, type ChildMessage, type ChildMethod, type HostCall, type HostMessage, type LogLevel, type PanelMethod, type PluginUser, type RouteRequest, type RouteResponse } from './protocol'
 
 const id = process.env.IMPERIUM_PLUGIN_ID ?? ''
 const version = process.env.IMPERIUM_PLUGIN_VERSION ?? ''
@@ -204,8 +204,9 @@ async function main() {
   if (def.routes) def.routes(router)
   const jobs = new Map<string, Job>()
   for (const j of def.jobs ?? []) {
-    if (!j || typeof j.id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(j.id) || typeof j.run !== 'function' || !parseEvery(String(j.every))) {
-      send({ t: 'fatal', message: `Job ${String(j?.id)} needs an id, a run function and every like 15m, 6h or 1d (at least 1m).` })
+    const problem = !j || typeof j.id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(j.id) || typeof j.run !== 'function' ? 'needs an id and a run function' : jobProblem(j)
+    if (problem) {
+      send({ t: 'fatal', message: `Job ${String(j?.id)} ${problem}.` })
       process.exit(1)
     }
     jobs.set(j.id, j)
@@ -253,7 +254,7 @@ async function main() {
     () => process.exit(2),
   )
 
-  send({ t: 'hello', protocol: PROTOCOL, migrations, jobs: [...jobs.values()].map((j) => ({ id: j.id, every: String(j.every) })), events: Object.keys(events), routes: router.entries.length > 0 })
+  send({ t: 'hello', protocol: PROTOCOL, migrations, jobs: [...jobs.values()].map((j) => (j.cron !== undefined ? { id: j.id, cron: j.cron.trim(), ...(j.timezone ? { timezone: j.timezone } : {}) } : { id: j.id, every: String(j.every) })), events: Object.keys(events), routes: router.entries.length > 0 })
   if (def.start) {
     try {
       await def.start(makeContext('start', null))

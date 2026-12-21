@@ -6,13 +6,14 @@ import { sql } from '../lib/db'
 import { ApiError } from '../lib/http'
 import { publicUrl } from '../lib/remote'
 import { connect, ensureRole, migrateSchema } from './db'
+import { nextRun, normalise as normaliseCron, validTimezone } from '../lib/cron'
 import { isPanelMethod, panelCall, permissionFor } from './panel'
 import { serviceIdentity } from './identity'
 import { getPlugin, revealSettings, type PluginRow } from './registry'
 import { inScope, scopedServer, serverFacts } from './scope'
 import { serverKvDelete, serverKvGet, serverKvList, serverKvSet, serverSettings } from './server-data'
 import { domainAllowed, type PluginManifest } from './sdk/manifest'
-import { decode, encode, lines, PANEL_METHODS, parseEvery, PROTOCOL, type PanelMethod, type ChildCall, type ChildMessage, type Hello, type HostCall, type HostMessage, type PluginUser, type RouteRequest, type RouteResponse, type RpcError } from './sdk/server/protocol'
+import { decode, encode, lines, jobProblem, PANEL_METHODS, parseEvery, PROTOCOL, type PanelMethod, type ChildCall, type ChildMessage, type Hello, type HostCall, type HostMessage, type PluginUser, type RouteRequest, type RouteResponse, type RpcError } from './sdk/server/protocol'
 import { packageDir } from './store'
 import { guard } from './verify'
 
@@ -312,11 +313,27 @@ async function onHello(p: Proc, h: Hello) {
   if (p.db) await migrateSchema(p.db, migrations)
   const ids: string[] = []
   for (const j of jobs) {
-    const every = parseEvery(j.every)
-    if (!every) throw new Error(`Job ${j.id} has an invalid every.`)
+    const problem = jobProblem(j)
+    if (problem) throw new Error(`Job ${j.id} ${problem}.`)
     ids.push(j.id)
+    if (j.cron !== undefined) {
+      const tz = j.timezone ?? 'UTC'
+      if (!validTimezone(tz)) throw new Error(`Job ${j.id} has an unknown timezone ${tz}.`)
+      let cron: string
+      try {
+        cron = normaliseCron(j.cron)
+      } catch (e) {
+        throw new Error(`Job ${j.id} has an invalid cron: ${e instanceof Error ? e.message : String(e)}`)
+      }
+      const next = nextRun(cron, tz)
+      if (!next) throw new Error(`Job ${j.id} has a cron that never runs.`)
+      await sql`insert into plugin_jobs (plugin_id, job, every_ms, cron, timezone, next_run_at) values (${p.id}, ${j.id}, 0, ${cron}, ${tz}, ${next})
+        on conflict (plugin_id, job) do update set every_ms = 0, next_run_at = case when plugin_jobs.cron is distinct from excluded.cron or plugin_jobs.timezone is distinct from excluded.timezone then excluded.next_run_at else plugin_jobs.next_run_at end, cron = excluded.cron, timezone = excluded.timezone`
+      continue
+    }
+    const every = parseEvery(j.every!)!
     await sql`insert into plugin_jobs (plugin_id, job, every_ms, next_run_at) values (${p.id}, ${j.id}, ${every}, now() + make_interval(secs => ${every / 1000}))
-      on conflict (plugin_id, job) do update set every_ms = excluded.every_ms`
+      on conflict (plugin_id, job) do update set every_ms = excluded.every_ms, cron = null, timezone = null`
   }
   await sql`delete from plugin_jobs where plugin_id = ${p.id} and not (job = any(${ids}))`
   p.hello = { ...h, migrations, jobs, routes: !!h.routes && has(p, 'routes'), events: has(p, 'events') && Array.isArray(h.events) ? h.events.filter((e) => typeof e === 'string') : [] }
@@ -561,11 +578,12 @@ export async function deliver(id: string, event: string, payload: unknown) {
 export const runningPlugins = () => [...procs.values()].filter((p) => p.state === 'running').map((p) => ({ id: p.id, granted: p.row.granted, events: p.hello?.events ?? [], manifest: p.row.manifest }))
 
 export async function runDueJobs() {
-  const due = await sql`select j.plugin_id, j.job, j.every_ms from plugin_jobs j join plugins p on p.id = j.plugin_id
+  const due = await sql`select j.plugin_id, j.job, j.every_ms, j.cron, j.timezone from plugin_jobs j join plugins p on p.id = j.plugin_id
     where p.enabled and 'jobs' = any(p.granted) and j.next_run_at <= now() order by j.next_run_at limit 100`
   let ran = 0
   for (const j of due) {
-    await sql`update plugin_jobs set next_run_at = now() + make_interval(secs => ${Number(j.every_ms) / 1000}) where plugin_id = ${j.plugin_id} and job = ${j.job}`
+    const next = j.cron ? (nextRun(j.cron, j.timezone ?? 'UTC') ?? new Date(Date.now() + 366 * 86_400_000)) : new Date(Date.now() + Number(j.every_ms))
+    await sql`update plugin_jobs set next_run_at = ${next} where plugin_id = ${j.plugin_id} and job = ${j.job}`
     try {
       await runJob(j.plugin_id, j.job)
       await sql`update plugin_jobs set last_run_at = now(), last_error = null where plugin_id = ${j.plugin_id} and job = ${j.job}`
