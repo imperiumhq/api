@@ -1,5 +1,6 @@
 {
   "name": "@imperium/api",
+  "version": "0.5.0-beta.1",
   "private": true,
   "type": "module",
   "scripts": {

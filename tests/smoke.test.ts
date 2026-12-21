@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { api, world } from './helpers'
 
 test('health answers', async () => {
-  expect((await api('GET', '/health')).data).toEqual({ ok: true })
+  expect((await api('GET', '/health')).data).toEqual({ ok: true, version: expect.any(String) })
 })
 
 test('unknown routes are JSON 404s', async () => {
