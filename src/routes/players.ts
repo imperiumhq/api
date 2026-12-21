@@ -1,14 +1,15 @@
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { daemonFor } from '../daemon/client'
 import { sql } from '../lib/db'
 import { adminGame, banIdCommand, banIdentifier, clean, permFor, playerCommand, sayCommand, unbanIdCommand, type AdminGame, type CmdPlayer, type Where } from '../lib/gamecmd'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../lib/http'
 import { allow, raw } from '../lib/server-view'
 import { access, log, type Access } from '../lib/servers'
+import { providerAction, providerFor, providerPlayers } from '../plugins/providers'
 
 export const players = new Hono()
 
-type Online = { name: string; id?: string; time?: number; ping?: number; x?: number; y?: number; z?: number; world?: string }
+type Online = { name: string; id?: string; time?: number; ping?: number; x?: number; y?: number; z?: number; world?: string; identifiers?: Record<string, string> }
 type Row = { id: string; game_id: string; name: string; identifiers: Record<string, string>; playtime_secs: string | number; watched: boolean; banned: boolean; last_seen: Date; first_seen: Date }
 
 const protocolOf = (game: string, software: string) => {
@@ -20,7 +21,13 @@ const protocolOf = (game: string, software: string) => {
 
 const idOf = (game: string, p: Online) => (game === 'fivem' || game === 'redm' ? p.name : (p.id ?? p.name))
 
-async function queryOnline(a: Access): Promise<Online[] | null> {
+async function queryOnline(a: Access, c?: Context): Promise<Online[] | null> {
+  const pv = c ? await providerFor(c, a.server.short_id) : null
+  if (pv) {
+    try {
+      return await providerPlayers(pv, c!.get('auth')!, a.server.short_id)
+    } catch {}
+  }
   const [al] = await sql`select al.port from servers s join allocations al on al.id = s.allocation_id where s.id = ${a.server.id}`
   if (!al) return null
   try {
@@ -34,13 +41,13 @@ async function queryOnline(a: Access): Promise<Online[] | null> {
   }
 }
 
-async function sync(a: Access): Promise<{ live: Map<string, Online>; reachable: boolean }> {
-  const list = await queryOnline(a)
+async function sync(a: Access, c?: Context): Promise<{ live: Map<string, Online>; reachable: boolean }> {
+  const list = await queryOnline(a, c)
   const live = new Map<string, Online>()
   if (!list) return { live, reachable: false }
   for (const p of list) {
     const gameId = idOf(a.server.game, p).slice(0, 80)
-    const identifiers: Record<string, string> = a.server.game === 'minecraft' && p.id ? { uuid: p.id } : {}
+    const identifiers: Record<string, string> = { ...(p.identifiers ?? {}), ...(a.server.game === 'minecraft' && p.id ? { uuid: p.id } : {}) }
     const [r] = await sql`
       insert into game_players (server_id, game_id, name, identifiers) values (${a.server.id}, ${gameId}, ${p.name}, ${identifiers})
       on conflict (server_id, game_id) do update set
@@ -97,7 +104,7 @@ players.get('/servers/:id/players', async (c) => {
   const a = await access(c, 'players.read')
   const scope = c.req.query('scope') === 'all' ? 'all' : 'online'
   const search = (c.req.query('q') ?? '').trim().slice(0, 64)
-  const { live, reachable } = await sync(a)
+  const { live, reachable } = await sync(a, c)
   const like = `%${search.replace(/[\\%_]/g, (m) => `\\${m}`)}%`
   const ids = [...live.keys()]
   const rows = (await sql`
@@ -234,19 +241,26 @@ players.post('/servers/:id/players/:player/actions', async (c) => {
   const b = await body(c)
   const action = typeof b.action === 'string' ? b.action : ''
   allow(c, a, permFor(action))
-  const g = gameFor(a)
   if (!action) throw bad('action is required.', 'action')
   if (action === 'note') throw bad('Add notes with the notes endpoint.', 'action')
+  const pv = await providerFor(c, a.server.short_id)
+  const viaProvider = !!pv && pv.actions.includes(action)
+  const g = viaProvider ? null : gameFor(a)
   const r = await playerRow(a, c.req.param('player'))
   const reason = b.reason === undefined ? '' : str(b.reason, 'reason', { optional: true, max: 256 })
   const text = b.text === undefined ? '' : str(b.text, 'text', { optional: true, max: 256 })
   const duration = b.duration === undefined || b.duration === null ? 0 : int(b.duration, 'duration', { min: 0, max: 525600 })
   const target = parseTarget(b.target)
-  const live = g.game === 'fivem' || (target && 'kind' in target && target.kind === 'player') ? (await sync(a)).live : new Map<string, Online>()
-  const where = await resolveWhere(a, target, live)
+  const needLive = viaProvider || g?.game === 'fivem' || (target && 'kind' in target && target.kind === 'player')
+  const live = needLive ? (await sync(a, c)).live : new Map<string, Online>()
   const p = cmdPlayer(r, live.get(r.id))
-  const command = playerCommand(g, action, p, { reason, text, duration, where })
-  await send(a, [command])
+  let command: string
+  if (viaProvider) command = (await providerAction(pv!, c.get('auth')!, a.server.short_id, { action, player: p, ...(reason ? { reason: clean(reason) } : {}), ...(text ? { text: clean(text) } : {}), ...(duration ? { duration } : {}) })).command
+  else {
+    const where = await resolveWhere(a, target, live)
+    command = playerCommand(g!, action, p, { reason, text, duration, where })
+    await send(a, [command])
+  }
   const detail: Record<string, unknown> = {}
   if (text) detail.text = clean(text)
   if (duration) detail.duration = duration
@@ -254,7 +268,7 @@ players.post('/servers/:id/players/:player/actions', async (c) => {
   const entry = await sql.begin(async (tx) => {
     const [e] = await tx`insert into game_actions (server_id, player_id, action, by_user, reason, detail, command) values (${a.server.id}, ${r.id}, ${action}, ${a.user.id}, ${reason || null}, ${detail}, ${command}) returning id::text, created_at`
     if (action === 'ban') {
-      await tx`insert into game_bans (server_id, player_id, identifier, name, reason, by_user, expires_at) values (${a.server.id}, ${r.id}, ${banIdentifier(g, p)}, ${r.name}, ${reason}, ${a.user.id}, ${duration ? new Date(Date.now() + duration * 60_000) : null})`
+      await tx`insert into game_bans (server_id, player_id, identifier, name, reason, by_user, expires_at) values (${a.server.id}, ${r.id}, ${g ? banIdentifier(g, p) : r.game_id}, ${r.name}, ${reason}, ${a.user.id}, ${duration ? new Date(Date.now() + duration * 60_000) : null})`
     }
     if (action === 'unban') await tx`update game_bans set lifted_at = now(), lifted_by = ${a.user.id} where server_id = ${a.server.id} and lifted_at is null and (player_id = ${r.id} or identifier = ${r.game_id} or identifier = ${r.name})`
     if (action === 'warn' && reason) await tx`insert into game_player_notes (server_id, player_id, kind, body, by_user) values (${a.server.id}, ${r.id}, 'warning', ${reason}, ${a.user.id})`
@@ -380,7 +394,7 @@ const placeOut = (p: any) => ({ id: p.id, world: p.world, name: p.name, x: p.x, 
 players.get('/servers/:id/map', async (c) => {
   const a = await access(c, 'map.read')
   const world = c.req.query('world') ?? ''
-  const { live, reachable } = await sync(a)
+  const { live, reachable } = await sync(a, c)
   const ids = [...live.keys()]
   const rows: { id: string; name: string }[] = ids.length ? await sql`select id::text, name from game_players where id = any(${ids}::bigint[])` : []
   const people = rows
