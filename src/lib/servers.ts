@@ -1,7 +1,7 @@
 import type { Context } from 'hono'
 import type { Permission } from '../../contract/permissions'
 import { allPermissions } from '../../contract/permissions'
-import { me, type User } from './auth'
+import { me, type Auth, type User } from './auth'
 import { sql } from './db'
 import { ApiError, forbidden, notFound } from './http'
 
@@ -21,7 +21,11 @@ export type Access = { server: ServerRow; user: User; owner: boolean; permission
 
 export async function access(c: Context, perm?: Permission): Promise<Access> {
   const user = me(c)
-  const ref = c.req.param('id')
+  return accessFor({ ...c.get('auth')!, user }, c.req.param('id'), perm)
+}
+
+export async function accessFor(auth: Auth, ref: string | undefined, perm?: Permission): Promise<Access> {
+  const user = auth.user
   if (!ref) throw notFound('Server')
   const rows = await sql`
     select s.id::text, s.uuid::text, s.short_id, s.owner_id::text, s.node_id::text, s.name, s.game, s.software, s.status, m.permissions
@@ -33,8 +37,7 @@ export async function access(c: Context, perm?: Permission): Promise<Access> {
   const permissions = (owner || user.admin ? allPermissions : (r.permissions ?? [])) as Permission[]
   if (!owner && !user.admin && !r.permissions) throw notFound('Server')
   if (r.status === 'suspended' && !user.admin) throw new ApiError(403, 'suspended', 'This server is suspended.')
-  const auth = c.get('auth')
-  if (perm && auth?.via === 'api' && auth.scopes?.length && !auth.scopes.includes(perm) && !auth.scopes.includes('*')) throw forbidden('This API key cannot do that.')
+  if (perm && auth.via === 'api' && auth.scopes?.length && !auth.scopes.includes(perm) && !auth.scopes.includes('*')) throw forbidden('This API key cannot do that.')
   if (perm && !permissions.includes(perm)) throw forbidden()
   const { permissions: _, ...server } = r
   return { server: server as ServerRow, user, owner, permissions }
