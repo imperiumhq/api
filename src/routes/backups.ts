@@ -1,10 +1,14 @@
 import { Hono } from 'hono'
 import type { Backup } from '../../contract/types'
+import { daemonFor } from '../daemon/client'
+import { followTask, startWork, taskError } from '../daemon/tasks'
 import { sql } from '../lib/db'
 import { ApiError, bad, body, bool, conflict, forbidden, notFound, str } from '../lib/http'
 import { relayUrl } from '../lib/relay'
 import { daemonOf, mint } from '../lib/server-view'
 import { access, log, type Access } from '../lib/servers'
+import { emit } from '../plugins/events'
+import { HOLD } from './files'
 
 export const backups = new Hono()
 
@@ -49,7 +53,53 @@ backups.get('/servers/:id/backups', async (c) => {
   return c.json(rows.map((r) => out(r, r.daemon_id ? live.get(r.daemon_id) : undefined)))
 })
 
-export async function createBackup(a: Access, opts: { name: string; ignored?: string[]; locked?: boolean }): Promise<Backup> {
+const COLS = sql`id::text, uuid::text, daemon_id, name, bytes, ok, locked, error, created_at, completed_at, ignored`
+
+export const backupHold = { ms: 20_000 }
+
+const following = new Set<string>()
+
+type Target = { id: string; uuid: string; short_id: string; name: string; owner_id: string; node_id: string }
+
+async function settle(s: Target, id: string, made: DaemonBackup | null, error: string | null, quiet: () => boolean): Promise<Row | null> {
+  const bytes = made?.bytes ?? made?.total_bytes ?? null
+  const [r] = (await (error === null
+    ? sql`update backups set daemon_id = ${made?.id ? String(made.id) : null}, bytes = ${bytes}, checksum = ${made?.sha256 || null}, ok = true, completed_at = now() where id = ${id} and completed_at is null returning ${COLS}`
+    : sql`update backups set ok = false, error = ${error}, completed_at = now() where id = ${id} and completed_at is null returning ${COLS}`)) as Row[]
+  if (!r) return null
+  if (error !== null && !quiet()) await sql`insert into notifications (user_id, server_id, kind, title, body) values (${s.owner_id}, ${s.id}, 'backup', ${`Backup of ${s.name} failed`}, ${`${r.name}: ${error}`})`
+  emit('backup.finished', { server: s.short_id, uuid: s.uuid, name: s.name, backup: r.id, backupName: r.name, ok: error === null, bytes: error === null && bytes !== null ? Number(bytes) : null, error })
+  return r
+}
+
+const reason = (e: unknown) => (e instanceof ApiError ? e.message : 'The node could not make the backup.')
+
+async function follow(s: Target, id: string, task: string, quiet: () => boolean) {
+  const d = await daemonFor(s.node_id)
+  const t = await followTask<DaemonBackup>(d, s.uuid, task, BACKUP_MAX)
+  if (t.state === 'running') throw new ApiError(502, 'too_slow', 'The node was still making the backup after a day.')
+  if (t.state === 'failed') throw taskError(t)
+  return settle(s, id, t.result ?? null, null, quiet)
+}
+
+const BACKUP_MAX = 86_400_000
+
+export async function resumeBackups() {
+  const rows = (await sql`select b.id::text as backup, b.task, s.id::text, s.uuid::text, s.short_id, s.name, s.owner_id::text, s.node_id::text from backups b join servers s on s.id = b.server_id where b.completed_at is null and b.task is not null order by b.created_at limit 100`) as (Target & { backup: string; task: string })[]
+  let resumed = 0
+  for (const r of rows) {
+    if (following.has(r.backup)) continue
+    following.add(r.backup)
+    resumed++
+    void follow(r, r.backup, r.task, () => false)
+      .catch((e) => settle(r, r.backup, null, reason(e), () => false))
+      .catch(() => {})
+      .finally(() => following.delete(r.backup))
+  }
+  return resumed
+}
+
+export async function createBackup(a: Access, opts: { name: string; ignored?: string[]; locked?: boolean; wait?: boolean; holdMs?: number }): Promise<Backup> {
   const ignored = opts.ignored ?? []
   const locked = opts.locked ?? false
   const name = opts.name
@@ -59,7 +109,7 @@ export async function createBackup(a: Access, opts: { name: string; ignored?: st
     const [{ n }] = await tx`select count(*)::int as n from backups where server_id = ${a.server.id} and ok is distinct from false`
     if (limit <= 0) throw conflict('This server is not allowed any backups. Ask an admin to raise the limit.')
     if (n >= limit) throw conflict(`This server already has ${limit} backup${limit === 1 ? '' : 's'}, which is its limit. Delete one first.`)
-    const [busy] = await tx`select 1 from backups where server_id = ${a.server.id} and ok is null and completed_at is null and created_at > now() - interval '2 hours'`
+    const [busy] = await tx`select 1 from backups where server_id = ${a.server.id} and ok is null and completed_at is null and (task is not null or created_at > now() - interval '2 hours')`
     if (busy) throw conflict('A backup is already being made. Wait for it to finish.')
     const [dest] = await tx`select id::text, kind from backup_destinations where is_default`
     const [r] = await tx`
@@ -67,21 +117,45 @@ export async function createBackup(a: Access, opts: { name: string; ignored?: st
       returning id::text, uuid::text, daemon_id, name, bytes, ok, locked, error, created_at, completed_at, ignored`
     return { row: r as Row, adapter: dest?.kind === 's3' || dest?.kind === 'b2' ? 's3' : 'local' }
   })
-  await log(a, 'backup.create', name, { backup: row.row.id })
-  try {
-    const d = await daemonOf(a)
-    const made = await d.call<DaemonBackup>('POST', `/api/servers/${a.server.uuid}/backup`, { adapter: row.adapter, ignore: ignored.join('\n') })
-    const bytes = made?.bytes ?? made?.total_bytes ?? null
-    const [r] = (await sql`
-      update backups set daemon_id = ${made?.id ? String(made.id) : null}, bytes = ${bytes}, checksum = ${made?.sha256 || null}, ok = true, completed_at = now()
-      where id = ${row.row.id} returning id::text, uuid::text, daemon_id, name, bytes, ok, locked, error, created_at, completed_at, ignored`) as Row[]
-    return out(r)
-  } catch (e) {
-    const message = e instanceof ApiError ? e.message : 'The node could not make the backup.'
-    await sql`update backups set ok = false, error = ${message}, completed_at = now() where id = ${row.row.id}`
-    throw e
+  const id = row.row.id
+  await log(a, 'backup.create', name, { backup: id })
+  const target: Target = a.server
+  let watched = true
+  following.add(id)
+  const work = (async () => {
+    try {
+      const d = await daemonOf(a)
+      const s = await startWork<DaemonBackup>(d, a.server.uuid, 'backup', { adapter: row.adapter, ignore: ignored.join('\n') })
+      if ('result' in s) return await settle(target, id, s.result ?? null, null, () => watched)
+      await sql`update backups set task = ${s.task} where id = ${id}`
+      return await follow(target, id, s.task, () => watched)
+    } catch (e) {
+      await settle(target, id, null, reason(e), () => watched)
+      throw e
+    } finally {
+      following.delete(id)
+    }
+  })()
+  if (!opts.wait) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<'late'>((r) => (timer = setTimeout(() => r('late'), opts.holdMs ?? backupHold.ms)))
+    const first = await Promise.race([work, late]).finally(() => clearTimeout(timer))
+    if (first === 'late') {
+      watched = false
+      work.catch(() => {})
+      return out(row.row)
+    }
   }
+  await work
+  const [r] = (await sql`select ${COLS} from backups where id = ${id}`) as Row[]
+  if (!r) throw notFound('Backup')
+  return out(r)
 }
+
+backups.get('/servers/:id/backups/:backup', async (c) => {
+  const a = await access(c, 'backups.read')
+  return c.json(out(await find(a, c.req.param('backup'))))
+})
 
 backups.post('/servers/:id/backups', async (c) => {
   const a = await access(c, 'backups.create')
@@ -89,7 +163,8 @@ backups.post('/servers/:id/backups', async (c) => {
   const name = b.name === undefined || b.name === null || b.name === '' ? `Backup ${new Date().toISOString().slice(0, 16).replace('T', ' ')}` : str(b.name, 'name', { max: 100 })
   const ignored = ignoreList(b.ignored)
   const locked = b.locked === undefined ? false : bool(b.locked, 'locked')
-  return c.json(await createBackup(a, { name, ignored, locked }), 201)
+  const hold = (c.env as Record<symbol, unknown> | undefined)?.[HOLD]
+  return c.json(await createBackup(a, { name, ignored, locked, ...(typeof hold === 'number' ? { holdMs: hold } : {}) }), 201)
 })
 
 backups.patch('/servers/:id/backups/:backup', async (c) => {

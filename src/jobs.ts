@@ -7,6 +7,7 @@ import { ONLINE } from './lib/nodes'
 import { runDueSchedules } from './plugins/schedules'
 import { runDueJobs } from './plugins/supervisor'
 import { finishInstall, type InstallTarget } from './routes/daemon'
+import { resumeBackups } from './routes/backups'
 import { checkRevocations } from './plugins/verify'
 
 type BanRow = { id: string; server_id: string; player_id: string | null; identifier: string; name: string; uuid: string; node_id: string; game: string; software: string; online: boolean }
@@ -74,7 +75,7 @@ export async function pruneUsage(db: Sql = sql, days = 30) {
 }
 
 export async function advanceSchedules(db: Sql = sql, now: Date = new Date()) {
-  const due = await db`select id::text, cron, timezone from schedules where enabled and (next_run_at is null or next_run_at <= ${now}) order by id limit 1000`
+  const due = await db`select id::text, cron, timezone from schedules where enabled and (next_run_at is null or next_run_at <= ${now}) order by schedules.id limit 1000`
   let moved = 0
   for (const s of due) {
     let next: Date | null
@@ -157,7 +158,11 @@ export async function pluginRevocations() {
   return checkRevocations()
 }
 
-export const jobs = { syncNodes, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations }
+export async function backups() {
+  return resumeBackups()
+}
+
+export const jobs = { syncNodes, backups, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations }
 
 export async function runJobs(db: Sql = sql) {
   const out: Record<string, unknown> = {}
