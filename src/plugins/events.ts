@@ -1,3 +1,4 @@
+import { hook } from '../lib/webhooks'
 import { inScope, scoped, serverFacts, type ServerFacts } from './scope'
 import type { PanelEvent } from './sdk/manifest'
 import { deliver, runningPlugins } from './supervisor'
@@ -24,6 +25,7 @@ const inflight = new Set<Promise<unknown>>()
 
 export function emit<E extends PanelEvent>(event: E, payload: Omit<EventPayloads[E], 'at'>) {
   const full = { ...payload, at: new Date().toISOString() }
+  hook(event, full)
   const ref = (payload as { server?: unknown }).server
   let facts: Promise<ServerFacts | null> | null = null
   for (const p of runningPlugins()) {

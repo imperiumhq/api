@@ -17,6 +17,7 @@ import { getPlugin } from './plugins/registry'
 import { runDueSchedules } from './plugins/schedules'
 import { runDueJobs } from './plugins/supervisor'
 import { ApiError } from './lib/http'
+import { webhookJobs } from './lib/webhooks'
 import { expireWork, pruneWork, settleWork } from './lib/work'
 import { finishTransfer } from './routes/daemon'
 import { pruneNodeData, syncNode, type NodeServer } from './lib/node-sync'
@@ -250,14 +251,14 @@ export async function templateStore(db: Sql = sql) {
   return storeJobs(db)
 }
 
-export const jobs = { templateStore, syncNodes, serverWork, schedules, broadcasts, stale, usage, dns, updates, backups, databases, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations, importJobs, accountJobs, notices }
+export const jobs = { templateStore, syncNodes, serverWork, schedules, broadcasts, stale, usage, dns, updates, backups, databases, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations, importJobs, accountJobs, notices, webhooks: webhookJobs }
 
 type Job = (db: Sql) => Promise<unknown>
 type Name = keyof typeof jobs
 
 const MINUTE = 60_000
 export const jobLimits: Partial<Record<Name, number>> = { syncNodes: 2 * MINUTE, backups: 10 * MINUTE, databases: 10 * MINUTE, dns: 10 * MINUTE }
-const alone: Name[] = ['backups', 'databases', 'dns', 'broadcasts', 'notices']
+const alone: Name[] = ['backups', 'databases', 'dns', 'broadcasts', 'notices', 'webhooks']
 const loops: Name[][] = [(Object.keys(jobs) as Name[]).filter((n) => !alone.includes(n)), ...alone.map((n) => [n])]
 
 const going = new Map<string, Promise<unknown>>()
