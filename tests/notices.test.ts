@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { sql } from '../src/lib/db'
+import { ApiError } from '../src/lib/http'
+import { syncNode } from '../src/lib/node-sync'
 import { discord, notices } from '../src/lib/notices'
 import { resetLimits } from '../src/lib/ratelimit'
-import { api, signIn, user } from './helpers'
+import { api, reply, signIn, user, world } from './helpers'
 import { useMail } from './mail-kit'
 
 const mail = useMail()
@@ -136,4 +138,20 @@ test('a sign-in from a new browser is told, the first one ever is not', async ()
   const [n] = await sql`select kind, title, body from notifications where user_id = ${u.id}`
   expect(n).toMatchObject({ kind: 'login', title: 'New sign-in' })
   expect(n.body).toStartWith('Firefox on Linux, from 203.0.113.9.')
+})
+
+test('notices written by other parts of the panel follow the same choices', async () => {
+  const w = await world()
+  const a = await user({ username: 'boss', admin: true })
+  const b = await user({ username: 'second', admin: true })
+  await sql`insert into notification_prefs (user_id, event, email, push, discord) values (${b.id}, 'node', false, false, false)`
+  await sql`update nodes set last_seen_at = now() - interval '1 hour', offline_since = now() - interval '10 minutes' where id = ${w.node}`
+  reply('GET /api/system', () => {
+    throw new ApiError(503, 'node_offline', 'No answer.')
+  })
+  await syncNode(sql, w.node)
+  await notices()
+  expect(mail.sent.map((m) => [m.to[0], m.subject])).toEqual([['boss@example.com', 'Falkenstein 1 is offline']])
+  expect((await api('GET', '/me/notifications', { cookie: await signIn(a.id) })).data.unread).toBe(1)
+  expect((await api('GET', '/me/notifications', { cookie: await signIn(b.id) })).data.unread).toBe(0)
 })
