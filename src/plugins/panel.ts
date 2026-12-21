@@ -5,9 +5,8 @@ import { cleanPath } from '../routes/files'
 import { isService } from './identity'
 import type { PluginRow } from './registry'
 import { inScope, scoped, scopedServer, serverFactsMany } from './scope'
-import { domainAllowed, type PluginManifest } from './sdk/manifest'
 import { LIMITS, PANEL_METHODS, WAIT_STATES, type PanelMethod, type WaitState } from './sdk/server/protocol'
-import { network } from './supervisor'
+import { parseHop, resolveDownload } from './redirects'
 
 let app: Hono | undefined
 
@@ -171,20 +170,13 @@ const HEX = { sha256: /^[0-9a-fA-F]{64}$/, sha512: /^[0-9a-fA-F]{128}$/ }
 
 async function pull(row: PluginRow, p: P, auth: Auth) {
   const raw = typeof p.url === 'string' ? p.url : ''
-  let u: URL
-  try {
-    u = new URL(raw)
-  } catch {
-    throw bad('url must be a full https address.', 'url')
-  }
-  if (u.protocol !== 'https:' || u.username || u.password || raw.length > 2048) throw bad('url must be an https address without a user name or password.', 'url')
-  const allow = (row.manifest as PluginManifest).network ?? []
-  if (!row.trusted && (!row.granted.includes('network') || !domainAllowed(u.hostname, allow))) throw new ApiError(403, 'plugin_permission', `${u.hostname} is not in this plugin's network list.`)
-  await network.check(u.toString())
+  parseHop(raw)
   for (const k of ['sha256', 'sha512'] as const) if (p[k] !== undefined && (typeof p[k] !== 'string' || !HEX[k].test(p[k] as string))) throw bad(`${k} must be a hex digest.`, k)
   const name = p.name === undefined || p.name === null || p.name === '' ? undefined : str(p.name, 'name', { max: 255 })
-  const r = await request({ method: 'POST', path: `/servers/${server(p)}/files/pull`, body: { root: dir(p.dir), url: u.toString(), fileName: name, sha256: p.sha256, sha512: p.sha512 } }, auth)
-  return { path: r?.path ?? null, bytes: r?.bytes ?? null, verified: r?.verified === true }
+  const root = dir(p.dir)
+  const { url, hops } = await resolveDownload(row, raw)
+  const r = await request({ method: 'POST', path: `/servers/${server(p)}/files/pull`, body: { root, url: url.toString(), fileName: name, sha256: p.sha256, sha512: p.sha512 } }, auth)
+  return { path: r?.path ?? null, bytes: r?.bytes ?? null, verified: r?.verified === true, url: url.toString(), redirects: hops.length - 1 }
 }
 
 function writeBytes(p: P, auth: Auth) {
