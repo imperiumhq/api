@@ -7,6 +7,7 @@ export type Page<T> = { items: T[]; next: string | null }
 export type ApiError = { error: { code: string; message: string; field?: string } }
 
 export type Power = 'running' | 'starting' | 'stopping' | 'offline'
+export type LivePower = Power | 'crashed' | 'unknown'
 export type ServerStatus = 'installing' | 'install_failed' | 'reinstall_failed' | 'suspended' | 'restoring' | 'transferring' | null
 
 export type TaskKind = 'game' | 'version' | 'modpack' | 'reinstall' | 'restore' | 'transfer'
