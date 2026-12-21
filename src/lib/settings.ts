@@ -2,6 +2,7 @@ import { isIP } from 'node:net'
 import { sql, type Sql } from './db'
 import { open, seal } from './crypto'
 import { ApiError, bad } from './http'
+import { ID_RE } from '../plugins/sdk/manifest'
 
 type Field =
   | { kind: 'text'; max: number; optional?: boolean }
@@ -11,6 +12,7 @@ type Field =
   | { kind: 'int'; min: number; max: number }
   | { kind: 'secret' }
   | { kind: 'domains'; max: number }
+  | { kind: 'ids'; max: number }
 type Spec = Field | { [k: string]: Spec }
 
 const text = (max = 255, optional = true): Field => ({ kind: 'text', max, optional })
@@ -21,6 +23,24 @@ const secret: Field = { kind: 'secret' }
 const provider = { enabled: flag, clientId: text(255), secret }
 const domains: Field = { kind: 'domains', max: 50 }
 const ssoRules = { allowedDomains: domains, requireFor: domains, defaultRole: text(20) }
+
+export const customizeGroups = ['mode', 'layout', 'accent', 'fonts', 'shape', 'consoleBar', 'themes', 'look'] as const
+export const customizeOptions = {
+  theme: ['light', 'dark', 'system'],
+  layout: ['side', 'top'],
+  accent: ['blue', 'cobalt', 'teal', 'emerald', 'orange', 'rose', 'graphite'],
+  font: ['geist', 'inter', 'manrope', 'jakarta', 'dyslexic'],
+  mono: ['geist', 'jetbrains', 'plex'],
+  density: ['compact', 'cozy', 'roomy'],
+  radius: ['sharp', 'subtle', 'default', 'round', 'soft'],
+} as const
+const customize = {
+  enabled: flag,
+  version: { kind: 'int', min: 0, max: 1_000_000_000 } as Field,
+  groups: Object.fromEntries(customizeGroups.map((g) => [g, flag])) as Record<(typeof customizeGroups)[number], Field>,
+  values: { ...(Object.fromEntries(Object.entries(customizeOptions).map(([k, v]) => [k, oneOf(...v)])) as Record<keyof typeof customizeOptions, Field>), consoleBar: flag },
+  themes: { kind: 'ids', max: 100 } as Field,
+}
 
 export const schema = {
   general: { name: text(64, false), url: url() },
@@ -49,6 +69,7 @@ export const schema = {
   audit: { retentionDays: { kind: 'int', min: 0, max: 36500 } as Field },
   plugins: { verifiedOnly: flag },
   login: { style: oneOf('centered', 'split', 'bleed', 'minimal', 'console', 'showcase'), tagline: text(140), showServers: flag },
+  customize,
 } satisfies Record<string, Spec>
 
 export type SettingKey = keyof typeof schema
@@ -72,11 +93,18 @@ export const defaults: Record<SettingKey, unknown> = {
   audit: { retentionDays: 0 },
   plugins: { verifiedOnly: false },
   login: { style: 'centered', tagline: '', showServers: false },
+  customize: {
+    enabled: true,
+    version: 0,
+    groups: Object.fromEntries(customizeGroups.map((g) => [g, true])),
+    values: { theme: 'light', layout: 'side', accent: 'blue', font: 'geist', mono: 'geist', density: 'cozy', radius: 'default', consoleBar: true },
+    themes: [],
+  },
 }
 
 export const enterpriseKeys: readonly SettingKey[] = ['sso', 'audit']
 
-export const ownRouteKeys: readonly SettingKey[] = ['plugins', 'login']
+export const ownRouteKeys: readonly SettingKey[] = ['plugins', 'login', 'customize']
 
 export const settingKeys = Object.keys(schema) as SettingKey[]
 
@@ -165,6 +193,17 @@ async function apply(spec: Spec, current: unknown, input: unknown, path: string[
         const v = typeof d === 'string' ? d.trim().toLowerCase().replace(/^@/, '') : ''
         if (!/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(v)) throw bad(`${name} has ${typeof d === 'string' && d.trim() ? `"${d.trim()}"` : 'an entry'}, which is not a domain like example.com.`, name)
         if (!out.includes(v)) out.push(v)
+      }
+      return out
+    }
+    case 'ids': {
+      if (input === null) return []
+      if (!Array.isArray(input)) throw bad(`${name} must be a list of ids.`, name)
+      if (input.length > spec.max) throw bad(`${name} can hold at most ${spec.max} ids.`, name)
+      const out: string[] = []
+      for (const d of input) {
+        if (typeof d !== 'string' || d.length > 128 || !ID_RE.test(d)) throw bad(`${name} has ${typeof d === 'string' && d ? `"${d.slice(0, 64)}"` : 'an entry'}, which is not an id like acme.dusk.`, name)
+        if (!out.includes(d)) out.push(d)
       }
       return out
     }

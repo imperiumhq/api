@@ -147,7 +147,20 @@ export type AuditRetention = { days: number | null }
 
 export type LoginStyle = 'centered' | 'split' | 'bleed' | 'minimal' | 'console' | 'showcase'
 export type LoginLook = { style: LoginStyle; tagline: string; background: string | null; showServers: boolean }
-export type Branding = { name: string; logoUrl: string | null; accent: string | null; hideAttribution: boolean; login: LoginLook }
+export type CustomizeGroup = 'mode' | 'layout' | 'accent' | 'fonts' | 'shape' | 'consoleBar' | 'themes' | 'look'
+export type CustomizeValues = {
+  theme: 'light' | 'dark' | 'system'
+  layout: 'side' | 'top'
+  accent: 'blue' | 'cobalt' | 'teal' | 'emerald' | 'orange' | 'rose' | 'graphite'
+  font: 'geist' | 'inter' | 'manrope' | 'jakarta' | 'dyslexic'
+  mono: 'geist' | 'jetbrains' | 'plex'
+  density: 'compact' | 'cozy' | 'roomy'
+  radius: 'sharp' | 'subtle' | 'default' | 'round' | 'soft'
+  consoleBar: boolean
+}
+export type CustomizePolicy = { enabled: boolean; version: number; groups: Record<CustomizeGroup, boolean>; values: CustomizeValues; themes: string[] }
+export type CustomizeReset = CustomizePolicy & { cleared: number }
+export type Branding = { name: string; logoUrl: string | null; accent: string | null; hideAttribution: boolean; login: LoginLook; customize: CustomizePolicy }
 export type BrandingSettings = { name: string; logoUrl: string; accent: string; hideAttribution: boolean; hideAttributionLicensed: boolean; login: LoginLook }
 export type PublicServer = { name: string; game: string; status: 'online' | 'starting' | 'offline'; players: number | null }
 export type AuthMethods = { password: boolean; passkey: boolean; oauth: ('discord' | 'github' | 'google')[]; sso: { id: 'oidc' | 'saml'; name: string }[]; registration: 'open' | 'invite' | 'off' }
