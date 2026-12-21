@@ -1,10 +1,12 @@
-import type { AdminPermission, Permission } from './permissions'
+import { nodes as adminNodes } from './admin/nodes'
+import { people as adminPeople } from './admin/people'
+import { platform as adminPlatform } from './admin/platform'
+import { servers as adminServers } from './admin/servers'
+import { templates as adminTemplates } from './admin/templates'
+import type { Permission } from './permissions'
+import { r, s, type Route } from './route'
 
-export type Via = 'panel' | 'daemon' | 'both'
-export type Route = { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string; perm?: Permission | AdminPermission | 'admin' | 'self' | 'public' | 'scim'; via: Via; daemon?: string }
-
-const r = (method: Route['method'], path: string, perm: Route['perm'], via: Via = 'panel', daemon?: string): Route => ({ method, path, perm, via, daemon })
-const s = (method: Route['method'], path: string, perm: Route['perm'], via: Via = 'panel', daemon?: string) => r(method, `/servers/:id${path}`, perm, via, daemon)
+export type { Route, Via } from './route'
 
 export const auth = [
   r('POST', '/auth/login', 'public'),
@@ -219,45 +221,6 @@ export const admin = [
   r('GET', '/admin/overview', 'admin.overview'),
   r('GET', '/admin/setup', 'admin'),
   r('PUT', '/admin/setup', 'admin'),
-  r('GET', '/admin/settings', 'admin.settings'),
-  r('PUT', '/admin/settings', 'admin.settings'),
-  r('POST', '/admin/settings/mail/test', 'admin.settings'),
-  r('GET', '/admin/users', 'admin.users'),
-  r('POST', '/admin/users', 'admin.users'),
-  r('PATCH', '/admin/users/:user', 'admin.users'),
-  r('DELETE', '/admin/users/:user', 'admin.users'),
-  r('POST', '/admin/users/:user/reset-2fa', 'admin.users'),
-  r('DELETE', '/admin/users/:user/sessions', 'admin.users'),
-  r('GET', '/admin/servers', 'admin.servers'),
-  r('PATCH', '/admin/servers/:id', 'admin.servers', 'both', 'PUT /api/servers/{uuid}'),
-  r('POST', '/admin/servers/:id/suspend', 'admin.servers', 'both', 'PUT /api/servers/{uuid}'),
-  r('POST', '/admin/servers/:id/transfer', 'admin.servers', 'both', 'POST /api/transfers/token'),
-  r('GET', '/admin/servers/:id/databases', 'admin.servers'),
-  r('GET', '/admin/servers/:id/variables', 'admin.servers'),
-  r('PUT', '/admin/servers/:id/variables', 'admin.servers', 'both', 'PUT /api/servers/{uuid}'),
-  r('GET', '/admin/nodes', 'admin.nodes'),
-  r('POST', '/admin/nodes', 'admin.nodes'),
-  r('POST', '/admin/nodes/enrol-token', 'admin.nodes'),
-  r('GET', '/admin/nodes/:node', 'admin.nodes', 'both', 'GET /api/system'),
-  r('PATCH', '/admin/nodes/:node', 'admin.nodes'),
-  r('DELETE', '/admin/nodes/:node', 'admin.nodes'),
-  r('POST', '/admin/nodes/:node/allocations', 'admin.nodes'),
-  r('PATCH', '/admin/nodes/:node/allocations/:allocation', 'admin.nodes'),
-  r('DELETE', '/admin/nodes/:node/allocations/:allocation', 'admin.nodes'),
-  r('GET', '/admin/locations', 'admin.nodes'),
-  r('PUT', '/admin/locations', 'admin.nodes'),
-  r('GET', '/admin/templates', 'admin.templates'),
-  r('POST', '/admin/templates', 'admin.templates'),
-  r('POST', '/admin/templates/import', 'admin.templates', 'both', 'POST /api/eggs/parse'),
-  r('PUT', '/admin/templates/:template', 'admin.templates'),
-  r('DELETE', '/admin/templates/:template', 'admin.templates'),
-  r('GET', '/admin/database-hosts', 'admin.resources'),
-  r('PUT', '/admin/database-hosts', 'admin.resources'),
-  r('GET', '/admin/backup-destinations', 'admin.resources'),
-  r('PUT', '/admin/backup-destinations', 'admin.resources'),
-  r('POST', '/admin/backup-destinations/:destination/test', 'admin.resources', 'both', 'POST /api/backups/test'),
-  r('GET', '/admin/mounts', 'admin.resources'),
-  r('PUT', '/admin/mounts', 'admin.resources'),
   r('GET', '/admin/audit', 'admin.audit'),
   r('GET', '/admin/license', 'admin'),
   r('PUT', '/admin/license', 'admin'),
@@ -268,22 +231,11 @@ export const admin = [
   r('POST', '/admin/updates/confirm', 'admin'),
   r('POST', '/admin/updates/panel', 'admin'),
   r('POST', '/admin/updates/nodes', 'admin', 'both', 'POST /api/system/update'),
-  r('GET', '/admin/roles', 'admin'),
-  r('POST', '/admin/roles', 'admin'),
-  r('PUT', '/admin/roles/:role', 'admin'),
-  r('DELETE', '/admin/roles/:role', 'admin'),
-  r('PUT', '/admin/users/:user/role', 'admin'),
-  r('GET', '/admin/branding', 'admin.settings'),
-  r('PUT', '/admin/branding', 'admin.settings'),
-  r('GET', '/branding', 'public'),
-  r('PUT', '/admin/branding/login', 'admin.settings'),
-  r('PUT', '/admin/branding/background', 'admin.settings'),
-  r('DELETE', '/admin/branding/background', 'admin.settings'),
-  r('GET', '/branding/background/:file', 'public'),
-  r('GET', '/branding/servers', 'public'),
-  r('GET', '/admin/customize', 'admin.settings'),
-  r('PUT', '/admin/customize', 'admin.settings'),
-  r('POST', '/admin/customize/reset', 'admin.settings'),
+  ...adminServers,
+  ...adminNodes,
+  ...adminTemplates,
+  ...adminPeople,
+  ...adminPlatform,
 ]
 
 export const enterprise = [
