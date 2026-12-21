@@ -142,6 +142,8 @@ async function claim(kind: 'panel' | 'nodes', from: string, to: string, nodes: U
   if (moving) throw conflict('A server is moving to another node. Wait for it to finish.')
   const [saving] = await sql`select 1 from backups where completed_at is null and created_at > now() - interval '2 hours' limit 1`
   if (saving) throw conflict('A backup is running. Wait for it to finish.')
+  const [working] = await sql`select kind from server_work where finished_at is null and lease_until > now() limit 1`
+  if (working) throw conflict('A server is being installed, restored or changed. Wait for it to finish.')
   const [row] = await sql`insert into update_runs (kind, from_version, to_version, nodes, actor_id) values (${kind}, ${from}, ${to}, ${j(nodes)}::text::jsonb, ${actor}) on conflict do nothing returning id::text`
   if (!row) throw conflict('An update is already running. Wait for it to finish.')
   return row.id as string

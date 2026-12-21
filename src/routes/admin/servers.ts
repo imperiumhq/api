@@ -5,6 +5,7 @@ import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../l
 import { imageList } from '../../lib/eggs'
 import { fits } from '../../lib/nodes'
 import { pushSpec } from '../../lib/spec'
+import { claim, ensureFree } from '../../lib/work'
 import { daemonFor } from '../../daemon/client'
 import { adminView, changeVariables, variables } from '../settings/startup'
 import { forgetPublicServers } from './branding'
@@ -100,6 +101,7 @@ servers.patch('/admin/servers/:id', async (c) => {
     const [t] = await sql`select id::text, name, game, software, startup, images from templates where id = ${templateId}`
     if (!t) throw bad('That template was not found.', 'templateId')
     tpl = { ...t, images: imageList(t.images) }
+    await ensureFree(s.id)
   }
   let image: string | null = b.image === undefined ? null : str(b.image, 'image', { max: 255 })
   if (image !== null && /\s/.test(image)) throw bad('image must be a Docker image name.', 'image')
@@ -232,24 +234,26 @@ servers.post('/admin/servers/:id/transfer', async (c) => {
         and not exists (select 1 from server_transfers t where t.allocation_id = a.id and t.finished_at is null)
         order by (a.port = ${s.port ?? 0}) desc, a.port, a.id limit 1`
   if (!alloc) throw conflict(wanted ? 'That allocation is not free on the target node.' : `${node.name} has no free allocations. Add some first.`)
-  const dest = await daemonFor(target)
-  const minted = await dest.call<{ token: string; expires_at?: number }>('POST', '/api/transfers/token', { server: s.uuid })
-  if (!minted?.token) throw new ApiError(502, 'daemon_error', `${node.name} did not hand out a transfer token.`)
-  const transfer = await sql.begin(async (tx) => {
-    const [t] = await tx`insert into server_transfers (server_id, from_node, to_node, allocation_id, started_by) values (${s.id}, ${s.node_id}, ${target}, ${alloc.id}, ${actor.id}) returning id::text`
-    await tx`update servers set status = 'transferring', updated_at = now() where id = ${s.id}`
-    await audit(c, 'servers.transfer', s.short_id, { node: s.node_id, nodeName: s.node_name }, { node: target, nodeName: node.name, allocation: `${alloc.ip}:${alloc.port}` }, tx)
-    return t.id as string
-  })
+  const w = await claim({ server: { id: s.id }, user: { id: actor.id } }, { kind: 'transfer', subject: node.name, steps: ['move'], status: 'transferring' })
   try {
-    const source = await daemonFor(s.node_id)
-    await source.call('POST', `/api/servers/${s.uuid}/transfer`, { url: node.api_url, token: minted.token, delete_after: true })
-  } catch (e) {
-    await sql.begin(async (tx) => {
-      await tx`update server_transfers set finished_at = now(), ok = false, error = ${e instanceof Error ? e.message : 'The source node did not start the transfer.'} where id = ${transfer}`
-      await tx`update servers set status = null, updated_at = now() where id = ${s.id}`
+    const dest = await daemonFor(target)
+    const minted = await dest.call<{ token: string; expires_at?: number }>('POST', '/api/transfers/token', { server: s.uuid })
+    if (!minted?.token) throw new ApiError(502, 'daemon_error', `${node.name} did not hand out a transfer token.`)
+    const transfer = await sql.begin(async (tx) => {
+      const [t] = await tx`insert into server_transfers (server_id, from_node, to_node, allocation_id, started_by) values (${s.id}, ${s.node_id}, ${target}, ${alloc.id}, ${actor.id}) returning id::text`
+      await audit(c, 'servers.transfer', s.short_id, { node: s.node_id, nodeName: s.node_name }, { node: target, nodeName: node.name, allocation: `${alloc.ip}:${alloc.port}` }, tx)
+      return t.id as string
     })
+    try {
+      const source = await daemonFor(s.node_id)
+      await source.call('POST', `/api/servers/${s.uuid}/transfer`, { url: node.api_url, token: minted.token, delete_after: true })
+    } catch (e) {
+      await sql`update server_transfers set finished_at = now(), ok = false, error = ${e instanceof Error ? e.message : 'The source node did not start the transfer.'} where id = ${transfer}`
+      throw e
+    }
+    return c.json({ id: transfer, task: w.id, server: s.short_id, from: { id: s.node_id, name: s.node_name }, to: { id: target, name: node.name }, allocation: { id: alloc.id, ip: alloc.ip, port: alloc.port }, status: 'transferring' }, 202)
+  } catch (e) {
+    await w.drop()
     throw e
   }
-  return c.json({ id: transfer, server: s.short_id, from: { id: s.node_id, name: s.node_name }, to: { id: target, name: node.name }, allocation: { id: alloc.id, ip: alloc.ip, port: alloc.port }, status: 'transferring' }, 202)
 })

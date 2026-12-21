@@ -2,13 +2,14 @@ import { timingSafeEqual } from 'node:crypto'
 import { Hono, type MiddlewareHandler } from 'hono'
 import { allPermissions } from '../../contract/permissions'
 import { hash, open, seal, token } from '../lib/crypto'
-import { sql } from '../lib/db'
+import { sql, type Sql } from '../lib/db'
 import { ApiError, bad, body, forbidden, notFound, str } from '../lib/http'
 import { limit } from '../lib/ratelimit'
 import { pushSpec, specs } from '../lib/spec'
 import { daemonFor } from '../daemon/client'
 import { clientIp, httpUrl, panelUrl } from '../lib/settings'
 import { emit } from '../plugins/events'
+import { settleWork } from '../lib/work'
 
 type LinkedNode = { id: string; uuid: string; name: string }
 type Env = { Variables: { node: LinkedNode } }
@@ -139,6 +140,7 @@ export async function finishInstall(nodeId: string, s: InstallTarget, ok: boolea
     const starting = !!flag && ok && !reinstall && s.status !== 'suspended'
     if (ok) await tx`update servers set status = case when status in ('installing', 'install_failed', 'reinstall_failed') then null else status end, installed_at = now(), updated_at = now() where id = ${s.id}`
     else await tx`update servers set status = case when status in ('installing', 'install_failed', 'reinstall_failed') or status is null then ${reinstall ? 'reinstall_failed' : 'install_failed'} else status end, updated_at = now() where id = ${s.id}`
+    await settleWork(tx as unknown as Sql, s.id, 'installing', ok, error ?? 'The install script failed. Check the console for details.')
     await tx`insert into activity (server_id, actor_kind, event, properties) values (${s.id}, 'daemon', ${ok ? 'server.installed' : 'server.install_failed'}, ${error ? { error } : {}})`
     await tx`insert into notifications (user_id, server_id, kind, title, body) values (${s.owner_id}, ${s.id}, 'update',
       ${ok ? `${s.name} is ready` : `${s.name} could not ${reinstall ? 'reinstall' : 'install'}`},
@@ -179,29 +181,36 @@ link.post('/daemon/servers/:uuid/transfer', async (c) => {
   const b = await body(c)
   if (typeof b.ok !== 'boolean') throw bad('ok must be true or false.', 'ok')
   const error = b.ok ? null : typeof b.error === 'string' && b.error.trim() ? b.error.trim().slice(0, 2000) : 'The transfer failed.'
+  const done = await finishTransfer(node.id, uuid.toLowerCase(), b.ok, error)
+  if (!done) throw notFound('Transfer')
+  return c.json({ ok: true, ...('synced' in done ? { synced: done.synced } : {}) })
+})
+
+export async function finishTransfer(toNode: string, uuid: string, ok: boolean, error: string | null) {
   const done = await sql.begin(async (tx) => {
     const [t] = await tx`
       select t.id::text, t.from_node::text, t.allocation_id::text, t.started_by::text, s.id::text as server_id, s.name, s.owner_id::text, s.allocation_id::text as old_allocation, n.name as node_name
       from server_transfers t join servers s on s.id = t.server_id join nodes n on n.id = t.to_node
-      where s.uuid = ${uuid.toLowerCase()}::uuid and t.to_node = ${node.id} and t.finished_at is null
+      where s.uuid = ${uuid}::uuid and t.to_node = ${toNode} and t.finished_at is null
       for update of t, s`
     if (!t) return null
-    if (!b.ok) {
+    if (!ok) {
       await tx`update server_transfers set finished_at = now(), ok = false, error = ${error} where id = ${t.id}`
       await tx`update servers set status = case when status = 'transferring' then null else status end, updated_at = now() where id = ${t.server_id}`
       await tx`insert into activity (server_id, actor_kind, event, subject, properties) values (${t.server_id}, 'daemon', 'server.transfer_failed', ${t.node_name}, ${{ error }})`
       for (const who of new Set([t.owner_id, t.started_by].filter(Boolean))) {
         await tx`insert into notifications (user_id, server_id, kind, title, body) values (${who}, ${t.server_id}, 'node', ${`${t.name} could not move to ${t.node_name}`}, ${`It is still on its old node. ${error}`})`
       }
+      await settleWork(tx as unknown as Sql, t.server_id, 'transferring', false, error)
       return { ok: false as const, serverId: t.server_id as string }
     }
     let target = t.allocation_id as string | null
     if (target) {
-      const [free] = await tx`select id from allocations where id = ${target} and node_id = ${node.id} and server_id is null for update`
+      const [free] = await tx`select id from allocations where id = ${target} and node_id = ${toNode} and server_id is null for update`
       if (!free) target = null
     }
     if (!target) {
-      const [any] = await tx`select id::text from allocations where node_id = ${node.id} and server_id is null and not dedicated order by port, id limit 1 for update skip locked`
+      const [any] = await tx`select id::text from allocations where node_id = ${toNode} and server_id is null and not dedicated order by port, id limit 1 for update skip locked`
       target = any?.id ?? null
     }
     const extras = await tx`select e.variable, a.port from extra_ports e join allocations a on a.id = e.allocation_id where e.server_id = ${t.server_id}`
@@ -211,7 +220,7 @@ link.post('/daemon/servers/:uuid/transfer', async (c) => {
     const [primary] = target ? await tx`select host(ip) as ip from allocations where id = ${target}` : []
     const dropped: string[] = []
     for (const e of extras) {
-      const [same] = await tx`select id::text from allocations where node_id = ${node.id} and server_id is null and port = ${e.port}
+      const [same] = await tx`select id::text from allocations where node_id = ${toNode} and server_id is null and port = ${e.port}
         order by (host(ip) = ${primary?.ip ?? null}) desc nulls last, id limit 1 for update skip locked`
       if (!same) {
         dropped.push(e.variable)
@@ -220,15 +229,15 @@ link.post('/daemon/servers/:uuid/transfer', async (c) => {
       await tx`update allocations set server_id = ${t.server_id} where id = ${same.id}`
       await tx`insert into extra_ports (server_id, variable, allocation_id) values (${t.server_id}, ${e.variable}, ${same.id})`
     }
-    await tx`update servers set node_id = ${node.id}, allocation_id = ${target}, status = case when status = 'transferring' then null else status end, updated_at = now() where id = ${t.server_id}`
+    await tx`update servers set node_id = ${toNode}, allocation_id = ${target}, status = case when status = 'transferring' then null else status end, updated_at = now() where id = ${t.server_id}`
     await tx`update server_transfers set finished_at = now(), ok = true, error = null where id = ${t.id}`
     await tx`insert into activity (server_id, actor_kind, event, subject, properties) values (${t.server_id}, 'daemon', 'server.transferred', ${t.node_name}, ${dropped.length ? { droppedPorts: dropped } : {}})`
     await tx`insert into notifications (user_id, server_id, kind, title, body) values (${t.owner_id}, ${t.server_id}, 'node', ${`${t.name} moved to ${t.node_name}`},
       ${target ? `The move finished. You can start it again now.${dropped.length ? ` These extra ports were not free on the new node and were removed: ${dropped.join(', ')}.` : ''}` : 'The move finished, but the new node had no free port for it. Ask an admin to give it one.'})`
+    await settleWork(tx as unknown as Sql, t.server_id, 'transferring', true, null)
     return { ok: true as const, serverId: t.server_id as string }
   })
-  if (!done) throw notFound('Transfer')
-  if (!done.ok) return c.json({ ok: true })
+  if (!done?.ok) return done
   let synced = true
   try {
     await pushSpec(done.serverId)
@@ -236,8 +245,8 @@ link.post('/daemon/servers/:uuid/transfer', async (c) => {
     if (!(e instanceof ApiError)) throw e
     synced = false
   }
-  return c.json({ ok: true, synced })
-})
+  return { ...done, synced }
+}
 
 async function serversOn(nodeId: string, uuids: string[]) {
   const valid = [...new Set(uuids.filter((u) => UUID.test(u)).map((u) => u.toLowerCase()))]
