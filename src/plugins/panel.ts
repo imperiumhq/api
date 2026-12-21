@@ -201,7 +201,11 @@ async function setImage(row: PluginRow, p: P, auth: Auth) {
   const wanted = str(p.image, 'image', { max: 255 })
   const { images } = await startupImages(p, auth)
   const hit = images.find((x) => x.image === wanted || x.label === wanted)
-  if (hit) return request({ method: 'PUT', path: `/servers/${server(p)}/startup/image`, body: { image: hit.image } }, auth)
+  if (hit) {
+    const set = await request({ method: 'PUT', path: `/servers/${server(p)}/startup/image`, body: { image: hit.image } }, auth)
+    if (set?.synced === false) throw new ApiError(502, 'not_synced', 'The image was saved, but the node did not take it yet.')
+    return { image: set.image, label: set.label }
+  }
   if (!row.granted.includes('servers.startup.admin')) throw new ApiError(403, 'plugin_permission', "That image is not on this template's list, and this plugin does not have the servers.startup.admin permission.")
   if (!auth.user.admin) throw new ApiError(403, 'forbidden', "Only an admin can use an image that is not on this template's list.")
   if (!/^[a-z0-9][A-Za-z0-9._:/@-]*$/.test(wanted)) throw bad('image must be a container image like ghcr.io/imperiumhq/java:21.', 'image')
