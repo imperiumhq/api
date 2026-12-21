@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import type { AdminPermission } from '../../../contract/permissions'
 import type { AdminLive, LiveRow } from '../../../contract/types'
 import { admin as requireAdmin, me } from '../../lib/auth'
+import { auditFilter, auditPeople, auditRows } from '../../lib/audit-list'
 import { sql } from '../../lib/db'
 import { bad, body, str } from '../../lib/http'
 import { mails, rendered } from '../../lib/mail'
@@ -11,7 +12,7 @@ import { myAdminRole } from '../../lib/roles'
 import { keyAllows } from '../../lib/scopes'
 import { publicSettings, sendMail, updateSettings } from '../../lib/settings'
 import { checkAttribution } from './branding'
-import { audit, iso, like, pageOf, paging } from './common'
+import { audit, iso, pageOf, paging } from './common'
 
 export const panel = new Hono()
 
@@ -116,22 +117,8 @@ panel.post('/admin/settings/mail/test', async (c) => {
 })
 
 panel.get('/admin/audit', async (c) => {
-  const { limit, cursor } = paging(c)
-  const action = c.req.query('action')?.trim() || null
-  const actor = c.req.query('actor')?.trim() || null
-  if (actor && !/^\d{1,18}$/.test(actor)) throw bad('actor must be a user id.', 'actor')
-  const target = like(c.req.query('target'))
-  const since = c.req.query('since') || null
-  if (since && Number.isNaN(Date.parse(since))) throw bad('since must be a date.', 'since')
-  const rows = await sql`
-    select a.id::text, a.actor_id::text, u.username, a.action, a.target, a.before, a.after, host(a.ip) as ip, a.created_at
-    from audit_log a left join users u on u.id = a.actor_id
-    where (${cursor}::bigint is null or a.id < ${cursor}::bigint)
-      and (${action}::text is null or a.action = ${action} or a.action like ${action ? `${action.replace(/[\\%_]/g, (m) => `\\${m}`)}.%` : null})
-      and (${actor}::bigint is null or a.actor_id = ${actor}::bigint)
-      and (${target}::text is null or a.target ilike ${target})
-      and (${since}::timestamptz is null or a.created_at >= ${since}::timestamptz)
-    order by a.id desc limit ${limit + 1}`
-  return c.json(pageOf(rows.map(auditRow), limit))
+  const f = auditFilter((name) => c.req.query(name), paging(c))
+  const [rows, people] = await Promise.all([auditRows(f), f.cursor ? null : auditPeople()])
+  const page = pageOf(rows, f.limit)
+  return c.json({ items: page.items.map((r: any) => ({ ...auditRow(r), label: r.label ?? null, link: r.area ? `${r.area}/${r.ref}` : null })), next: page.next, ...(people ? { people } : {}) })
 })
-
