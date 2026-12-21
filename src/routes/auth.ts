@@ -1,6 +1,7 @@
 import { Hono, type Context } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { COOKIE, cookieSecure, me } from '../lib/auth'
+import { captchaFor, checkCaptcha } from '../lib/captcha'
 import { hash, open, token } from '../lib/crypto'
 import { sql } from '../lib/db'
 import { ApiError, bad, body, bool, conflict, forbidden, notFound, str } from '../lib/http'
@@ -53,6 +54,7 @@ auth.post('/auth/login', async (c) => {
   const ip = clientIp(c) ?? 'unknown'
   limit(`login:ip:${ip}`, 30, 15 * MINUTE)
   if (!isDemo() || login !== DEMO_USERNAME) limit(`login:account:${login}`, 10, 15 * MINUTE)
+  await checkCaptcha(c, b.captcha, 'login')
   const [u] = await sql`select id::text, password_hash, suspended_at from users where username = ${login}::citext or email = ${login}::citext limit 1`
   const ok = u?.password_hash ? await Bun.password.verify(b.password, u.password_hash) : (await Bun.password.verify(b.password, await dummyHash()), false)
   if (!u || !ok) {
@@ -228,7 +230,7 @@ auth.get('/auth/oauth/:provider/callback', async (c) => {
 auth.get('/auth/methods', async (c) => {
   const oauth: OauthName[] = []
   for (const p of oauthNames) if (await oauthConfig(p)) oauth.push(p)
-  return c.json({ password: true, passkey: true, oauth, sso: await enterprise.ssoMethods(), registration: await registration(), setup: !isDemo() && (await unclaimed()) })
+  return c.json({ password: true, passkey: true, oauth, sso: await enterprise.ssoMethods(), registration: await registration(), setup: !isDemo() && (await unclaimed()), captcha: await captchaFor() })
 })
 
 async function registration(): Promise<'open' | 'invite' | 'off'> {
@@ -286,6 +288,7 @@ auth.post('/auth/register', async (c) => {
   const pw = password(b.password)
   const name = str(b.name, 'name', { max: 64, optional: true }) || uname
   limit(`register:account:${mail}`, 3, 60 * MINUTE)
+  await checkCaptcha(c, b.captcha, 'signup')
   const invite = b.invite === undefined || b.invite === null || b.invite === '' ? (mode === 'invite' ? str(b.invite, 'invite') : null) : str(b.invite, 'invite', { max: 256 })
   if (invite) {
     const [ok] = await sql`select 1 from server_invites where token_hash = ${hash(invite)} and email = ${mail}::citext and accepted_at is null and expires_at > now()`
@@ -352,6 +355,7 @@ auth.post('/auth/forgot', async (c) => {
   const mail = email(b.email)
   limit(`forgot:ip:${clientIp(c) ?? 'unknown'}`, 10, 60 * MINUTE)
   limit(`forgot:account:${mail}`, 3, 60 * MINUTE)
+  await checkCaptcha(c, b.captcha, 'forgot')
   await later(async () => {
     const [u] = await sql`select id::text, username, email from users where email = ${mail}::citext and suspended_at is null`
     if (!u) return

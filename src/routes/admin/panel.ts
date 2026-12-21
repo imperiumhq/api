@@ -3,15 +3,16 @@ import type { AdminPermission } from '../../../contract/permissions'
 import type { AdminLive, LiveRow } from '../../../contract/types'
 import { admin as requireAdmin, me } from '../../lib/auth'
 import { auditFilter, auditPeople, auditRows } from '../../lib/audit-list'
+import { checkCaptchaKeys } from '../../lib/captcha'
 import { sql } from '../../lib/db'
-import { bad, body, str } from '../../lib/http'
+import { bad, body, forbidden, str } from '../../lib/http'
 import { mails, rendered, siteUrl } from '../../lib/mail'
 import { callbackUrl, oauthNames } from '../../lib/oauth'
 import { ONLINE, usage } from '../../lib/nodes'
 import { everyServer, liveRow, problems, silentNodes, tally, worthSaying } from '../../lib/panel-live'
 import { myAdminRole } from '../../lib/roles'
-import { keyAllows } from '../../lib/scopes'
-import { checkStaffRule } from '../../lib/staff'
+import { actsAsAdmin, keyAllows } from '../../lib/scopes'
+import { checkStaffRule, fullAdminOnly } from '../../lib/staff'
 import { publicSettings, sendMail, updateSettings } from '../../lib/settings'
 import { checkAttribution } from './branding'
 import { audit, iso, pageOf, paging } from './common'
@@ -107,8 +108,11 @@ panel.put('/admin/settings', async (c) => {
   const br = b.branding
   if (br && typeof br === 'object' && 'hideAttribution' in br) await checkAttribution((br as Record<string, unknown>).hideAttribution)
   await checkStaffRule(b.security, user.id)
+  await checkCaptchaKeys(b.captcha)
   await sql.begin(async (tx) => {
     const r = await updateSettings(b, user.id, tx)
+    const no = actsAsAdmin(c.get('auth')!) ? null : fullAdminOnly(b, r.before, r.after)
+    if (no) throw forbidden(no)
     await audit(c, 'settings.update', Object.keys(b).join(', '), r.before, r.after, tx)
   })
   return c.json(await settingsPage())

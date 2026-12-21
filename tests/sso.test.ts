@@ -226,7 +226,7 @@ describe('OIDC sign-in', () => {
 describe('sign-in methods and required SSO', () => {
   test('/auth/methods lists SSO only when licensed and on', async () => {
     let m = await api('GET', '/auth/methods')
-    expect(m.data).toEqual({ password: true, passkey: true, oauth: [], sso: [], registration: 'off', setup: true })
+    expect(m.data).toEqual({ password: true, passkey: true, oauth: [], sso: [], registration: 'off', setup: true, captcha: null })
     await setupOidc()
     m = await api('GET', '/auth/methods')
     expect(m.data.sso).toEqual([{ id: 'oidc', name: 'Acme SSO' }])

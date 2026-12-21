@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import { routes } from '../contract/routes'
+import { turnstile } from '../src/lib/captcha'
 import { sql } from '../src/lib/db'
 import { mailer, setting } from '../src/lib/settings'
 import { api, signIn, user, world } from './helpers'
@@ -78,6 +79,7 @@ test('settings hide secrets, keep them sealed and validate input', async () => {
   expect((await api('PUT', '/admin/settings', { cookie: a.cookie, body: { nope: 1 } })).data.error.field).toBe('nope')
   expect((await api('PUT', '/admin/settings', { cookie: a.cookie, body: { general: { url: 'ftp://x' } } })).data.error.field).toBe('general.url')
   expect((await api('PUT', '/admin/settings', { cookie: a.cookie, body: { mail: { provider: 'pigeon' } } })).status).toBe(422)
+  turnstile.fetch = async () => Response.json({ success: false, 'error-codes': ['invalid-input-response'] })
   expect((await api('PUT', '/admin/settings', { cookie: a.cookie, body: { creation: 'anyone', captcha: { enabled: true, siteKey: 'site', secret: 'cap' }, domains: { zone: 'example.com', cloudflareToken: 'cf' }, integrations: { steamWebKey: 'steam' } } })).data).toMatchObject({
     creation: 'anyone',
     captcha: { enabled: true, siteKey: 'site', secret: { set: true } },
