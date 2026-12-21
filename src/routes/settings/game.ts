@@ -12,6 +12,7 @@ import { access, log } from '../../lib/servers'
 import { createOnDaemon, pushSpec, sendSpec } from '../../lib/spec'
 import { syncStateVars } from '../../lib/state-vars'
 import { backupFor, mustBeOff, namesIn, putAway, startInstall, stillOff } from '../../lib/swap'
+import { pickVersion } from '../../lib/template-version'
 import { claim } from '../../lib/work'
 import { daemon, has, ip, iso } from './common'
 
@@ -71,7 +72,8 @@ game.post('/servers/:id/game', async (c) => {
   if (t.images.includes(cur.image)) t.image = cur.image
   const keepFiles = optBool(b.keepFiles, 'keepFiles', false)
   const backupFirst = optBool(b.backupFirst, 'backupFirst', true)
-  const version = b.version === undefined || b.version === null ? null : str(b.version, 'version', { max: 64, optional: true })
+  const version = b.version === undefined || b.version === null || b.version === '' ? null : str(b.version, 'version', { max: 64 })
+  const picked = await pickVersion(t, version)
   const w = await claim(a, { kind: 'game', subject: t.name, steps: [...(backupFirst ? ['backup'] : []), ...(keepFiles ? [] : ['files']), 'switch', 'install'] })
   try {
     await mustBeOff(a, 'Stop the server before switching games.')
@@ -99,7 +101,8 @@ game.post('/servers/:id/game', async (c) => {
     await stillOff(a)
     await sql.begin(async (tx) => {
       await tx`delete from server_variables where server_id = ${a.server.id}`
-      await tx`update servers set template_id = ${t.id}, game = ${t.game}, software = ${t.software}, startup = ${t.startup}, image = ${t.image}, version = coalesce(${version}, version), updated_at = now() where id = ${a.server.id}`
+      await tx`update servers set template_id = ${t.id}, game = ${t.game}, software = ${t.software}, startup = ${t.startup}, image = ${t.image}, version = ${picked.label}, updated_at = now() where id = ${a.server.id}`
+      for (const v of picked.values) await tx`insert into server_variables (server_id, variable_id, value) values (${a.server.id}, ${v.id}, ${v.value})`
       await w.hand('installing', 'install', { game: t.game, software: t.software, template: t.id, version, keepFiles, backup }, tx as unknown as Sql)
       await pushSpec(a.server.id, tx)
     })

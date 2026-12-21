@@ -56,6 +56,34 @@ describe('POST /game', () => {
     expect(paths().filter((p) => p.includes('backup') || p.includes('files'))).toEqual([])
   })
 
+  test('a version is set on the template that has one, and refused on one that has none', async () => {
+    const w = await world()
+    await sql`update servers set version = '1.21.4'`
+    const tpl = await rustTemplate()
+    const swap = (version?: string) => api('POST', '/servers/smp00001/game', { cookie: w.cookie, body: { template: tpl, keepFiles: true, backupFirst: false, version } })
+    const refused = await swap('1.0')
+    expect([refused.status, refused.data.error.code]).toEqual([422, 'no_version_variable'])
+    expect(await sql`select 1 from server_work`).toHaveLength(0)
+    const [v] = await sql`insert into template_variables (template_id, env, name, default_value, rules) values (${tpl}, 'GAME_VERSION', 'Version', 'release', 'required|string|max:8') returning id::text`
+    const [build] = await sql`insert into template_variables (template_id, env, name, default_value) values (${tpl}, 'BUILD_NUMBER', 'Build', '7') returning id::text`
+    expect((await swap('a version')).status).toBe(422)
+    expect((await swap('longer-than-eight')).status).toBe(422)
+    expect((await swap('2.5')).status).toBe(202)
+    await settledWork()
+    expect((await sql`select version from servers`)[0].version).toBe('2.5')
+    expect(await sql`select variable_id::text as id, value from server_variables order by variable_id`).toEqual([{ id: v.id, value: '2.5' }, { id: build.id, value: 'latest' }])
+    expect(JSON.stringify(calls.find((x) => x.method === 'PUT')!.body)).toContain('"GAME_VERSION":"2.5"')
+  })
+
+  test('without a version the server shows the one its new template picks', async () => {
+    const w = await world()
+    await sql`update servers set version = '1.21.4'`
+    const tpl = await rustTemplate()
+    await api('POST', '/servers/smp00001/game', { cookie: w.cookie, body: { template: tpl, keepFiles: true, backupFirst: false } })
+    await settledWork()
+    expect((await sql`select version from servers`)[0].version).toBe('')
+  })
+
   test('refuses while running, while installing, and bad templates', async () => {
     const w = await world()
     const tpl = await rustTemplate()

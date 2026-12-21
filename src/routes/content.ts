@@ -15,6 +15,7 @@ import { index as readPack, loaderOf, safePath, serverFiles } from '../lib/sourc
 import * as steam from '../lib/sources/steam'
 import * as umod from '../lib/sources/umod'
 import { buildsFor, gameVersion, isSupported, versionsFor } from '../lib/sources/versions'
+import { checkVersion, versionVars } from '../lib/template-version'
 import { runWork } from '../daemon/tasks'
 import { roomForBackup } from '../lib/backups'
 import { backupFor, mustBeOff, namesIn, putAway, startInstall, stillOff } from '../lib/swap'
@@ -726,8 +727,6 @@ content.post('/servers/:id/content/workshop/apply', async (c) => {
   return c.json({ file: WORKSHOP_FILE, items: ids.length })
 })
 
-const VERSION_VARS = ['MINECRAFT_VERSION', 'MC_VERSION', 'VANILLA_VERSION', 'GAME_VERSION', 'VERSION']
-const BUILD_VARS = ['BUILD_NUMBER', 'BUILD', 'PAPER_BUILD', 'NEOFORGE_VERSION', 'FORGE_VERSION', 'FABRIC_LOADER_VERSION', 'LOADER_VERSION']
 
 content.get('/servers/:id/versions', async (c) => {
   const a = await access(c, 'settings.reinstall')
@@ -765,25 +764,14 @@ content.post('/servers/:id/versions', async (c) => {
   const b = await body(c)
   const version = str(b.version, 'version', { max: 64 })
   const build = b.build === undefined || b.build === null || b.build === '' ? null : str(b.build, 'build', { max: 64 })
-  if (!/^[\w.\-+]+$/.test(version)) throw bad('version has characters we do not allow.', 'version')
-  if (build && !/^[\w.\-+]+$/.test(build)) throw bad('build has characters we do not allow.', 'build')
   const backupFirst = b.backupFirst === undefined || b.backupFirst === null ? false : bool(b.backupFirst, 'backupFirst')
   const s = await srv(a)
   const target = await targetTemplate(s, b, a.user.admin)
   const software = target?.software ?? s.software
   const templateId = target?.id ?? s.template_id
-  if (isSupported(software)) {
-    const list = await versionsFor(software)
-    if (!list.includes(version)) throw bad(`${version} is not a ${software} version we know about.`, 'version')
-    if (build && software !== 'vanilla') {
-      const builds = await buildsFor(software, version)
-      if (!builds.includes(build)) throw bad(`${build} is not a build of ${software} ${version}.`, 'build')
-    }
-  }
-  const vars = (await sql`select id::text, env from template_variables where template_id = ${templateId}`) as { id: string; env: string }[]
-  const vVar = VERSION_VARS.map((e) => vars.find((x) => x.env === e)).find(Boolean)
+  await checkVersion(software, version, build)
+  const { vars, version: vVar, build: bVar } = await versionVars(templateId)
   if (!vVar) throw new ApiError(422, 'no_version_variable', target ? `${target.name} has no version setting, so the panel can't switch to it.` : "This server's template has no version setting, so the panel can't change it.")
-  const bVar = BUILD_VARS.map((e) => vars.find((x) => x.env === e)).find(Boolean)
   const changed: Record<string, string> = { [vVar.env]: version }
   if (bVar) changed[bVar.env] = build ?? 'latest'
   const w = await claim(a, { kind: 'version', subject: `${target ? target.name : software} ${version}`, steps: [...(backupFirst ? ['backup'] : []), 'switch', 'install'] })
