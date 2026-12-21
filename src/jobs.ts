@@ -3,6 +3,7 @@ import { CronError, nextRun } from './lib/cron'
 import { sql, type Sql } from './lib/db'
 import { adminGame, unbanIdCommand } from './lib/gamecmd'
 import { enterprise } from './lib/license'
+import { databaseJobs } from './lib/databases'
 import { adoptScheduled, clearRemovals, newRound, pruneBackups, resumeBackups } from './lib/backups'
 import { ONLINE } from './lib/nodes'
 import { updateJobs } from './lib/updates'
@@ -236,18 +237,23 @@ export async function backups() {
   return { resumed: await resumeBackups(), adopted: await adoptScheduled(), pruned: await pruneBackups(round), cleared: await clearRemovals(round) }
 }
 
+export async function databases(db: Sql = sql) {
+  return databaseJobs(db)
+}
+
 export async function updates(db: Sql = sql) {
   return updateJobs(db)
 }
 
-export const jobs = { syncNodes, serverWork, updates, backups, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations }
+export const jobs = { syncNodes, serverWork, updates, backups, databases, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations }
 
 type Job = (db: Sql) => Promise<unknown>
 type Name = keyof typeof jobs
 
 const MINUTE = 60_000
-export const jobLimits: Partial<Record<Name, number>> = { syncNodes: 2 * MINUTE, backups: 10 * MINUTE }
-const loops: Name[][] = [(Object.keys(jobs) as Name[]).filter((n) => n !== 'backups'), ['backups']]
+export const jobLimits: Partial<Record<Name, number>> = { syncNodes: 2 * MINUTE, backups: 10 * MINUTE, databases: 10 * MINUTE }
+const alone: Name[] = ['backups', 'databases']
+const loops: Name[][] = [(Object.keys(jobs) as Name[]).filter((n) => !alone.includes(n)), ...alone.map((n) => [n])]
 
 const going = new Map<string, Promise<unknown>>()
 
