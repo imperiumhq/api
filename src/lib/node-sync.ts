@@ -11,7 +11,7 @@ import { deliverSpecs, queueSpecs } from './spec'
 import { saveSamples, traffic, type Sample } from './usage'
 
 type Stats = { cpu_absolute?: unknown; memory_bytes?: unknown; disk_bytes?: unknown; uptime_ms?: unknown; network?: { rx_bytes?: unknown; tx_bytes?: unknown } }
-export type NodeServer = { uuid?: string; state?: string; install_error?: string | null; stats?: Stats; install?: { state?: string | null; error?: string | null } | null }
+export type NodeServer = { uuid?: string; state?: string; install_error?: string | null; stats?: Stats; install?: string | null }
 type System = { version?: unknown; features?: unknown; container_runtime?: unknown; host?: unknown; sftp?: unknown }
 
 const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -56,10 +56,10 @@ const LOST_MINS = 10
 export function installEnd(s: NodeServer | undefined, tells: boolean, ageMins: number): { ok: boolean; error: string | null } | null {
   if (!s) return ageMins >= LOST_MINS ? { ok: false, error: 'The node does not know this server.' } : null
   if (tells) {
-    const state = s.install?.state ?? null
-    if (state === 'done') return { ok: true, error: null }
-    if (state === 'failed') return { ok: false, error: s.install?.error || s.install_error || null }
-    return state === null && ageMins >= LOST_MINS ? { ok: false, error: 'The node has no record of this install. Start it again.' } : null
+    if (s.install === 'done') return { ok: true, error: null }
+    if (s.install === 'failed') return { ok: false, error: s.install_error || null }
+    if (s.install === 'interrupted') return { ok: false, error: s.install_error || 'The install was cut off when the node restarted.' }
+    return s.install !== 'running' && ageMins >= LOST_MINS ? { ok: false, error: 'The node has no record of this install. Start it again.' } : null
   }
   if (!s.state || s.state === 'installing') return null
   return { ok: !s.install_error, error: s.install_error ?? null }
@@ -154,7 +154,7 @@ export async function syncNode(db: Sql, id: string, now = new Date()): Promise<n
   const [was] = await db`select facts from nodes where id = ${id}`
   await db`update nodes set last_seen_at = now(), daemon_version = coalesce(${version}, daemon_version), facts = facts || ${facts} where id = ${id}`
   await cameBack(db, id)
-  const learned = features.filter((f) => ['limits', 'disk-limit', 'mounts', 'suspend'].includes(f) && !(featuresOf(was?.facts) ?? []).includes(f))
+  const learned = features.filter((f) => ['limits', 'mounts', 'suspend'].includes(f) && !(featuresOf(was?.facts) ?? []).includes(f))
   if (learned.length) await queueSpecs({ node: id }, db)
   if (!Array.isArray(list)) return 0
 
@@ -165,7 +165,7 @@ export async function syncNode(db: Sql, id: string, now = new Date()): Promise<n
     and not exists (select 1 from server_work w where w.server_id = servers.id and w.finished_at is null and w.changed_at > now() - interval '1 minute')`) as (InstallTarget & { age: number })[]
   let installed = 0
   for (const s of waiting) {
-    const end = installEnd(states.get(s.uuid), features.includes('install-state'), s.age)
+    const end = installEnd(states.get(s.uuid), features.includes('server-status'), s.age)
     if (!end) continue
     await finishInstall(id, s, end.ok, end.error)
     installed++

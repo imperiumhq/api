@@ -5,10 +5,12 @@ import { rightsOf, splitName } from '../src/lib/sftp'
 import { forgetCounters, traffic } from '../src/lib/usage'
 
 test('an install only counts as done when the node says so', () => {
-  const s = (install: { state: string | null; error?: string } | null, state = 'offline', install_error: string | null = null) => ({ state, install, install_error })
-  expect(installEnd(s({ state: 'done' }), true, 1)).toEqual({ ok: true, error: null })
-  expect(installEnd(s({ state: 'running' }, 'installing'), true, 100)).toBeNull()
-  expect(installEnd(s({ state: 'failed', error: 'The daemon was restarted during the install.' }), true, 1)).toEqual({ ok: false, error: 'The daemon was restarted during the install.' })
+  const s = (install: string | null, state = 'offline', install_error: string | null = null) => ({ state, install, install_error })
+  expect(installEnd(s('done'), true, 1)).toEqual({ ok: true, error: null })
+  expect(installEnd(s('running', 'installing'), true, 100)).toBeNull()
+  expect(installEnd(s('failed', 'offline', 'exit 1'), true, 1)).toEqual({ ok: false, error: 'exit 1' })
+  expect(installEnd(s('interrupted'), true, 1)).toEqual({ ok: false, error: 'The install was cut off when the node restarted.' })
+  expect(installEnd(s('unknown'), true, 1)).toBeNull()
   expect(installEnd(s(null), true, 1)).toBeNull()
   expect(installEnd(s(null), true, 11)).toMatchObject({ ok: false })
   expect(installEnd(undefined, true, 1)).toBeNull()
