@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { sql } from '../src/lib/db'
 import { runJob } from '../src/plugins/supervisor'
+import { emit, settled } from '../src/plugins/events'
 import { network } from '../src/plugins/supervisor'
 import { api, calls, reply, signIn, user, world } from './helpers'
 import { manifest, outbound, pkg, raw, upload } from './plugin-kit'
@@ -467,5 +468,42 @@ describe('player providers', () => {
     const { w, rust } = await setup(BASE, { games: ['rust'] }, PROVIDER)
     reply('POST /api/servers/.*/query', { online: true, list: [{ name: 'Bob' }] })
     expect((await api('GET', `/servers/${rust.short_id}/players`, { cookie: w.cookie })).data.items.map((p: { name: string }) => p.name)).toEqual(['Bob'])
+  })
+})
+
+describe('console commands from background code', () => {
+  const EVENTS = SERVER.replace(
+    'export default {',
+    `export default {
+  events: {
+    'server.started': async (e, ctx) => {
+      const r = await attempt(() => ctx.panel.console.send(e.server, 'say welcome back'))
+      await ctx.kv.set('sent:' + e.server, r)
+    },
+  },`,
+  )
+
+  test('events send console commands as the plugin, and an unscoped plugin reaches every server', async () => {
+    const { w, rust } = await setup([...BASE, 'console.write'], {}, EVENTS)
+    emit('server.started', { server: rust.short_id, uuid: rust.uuid, name: 'Rust main' })
+    await settled()
+    const sent = async (s: string) => (await sql`select value from plugin_kv where plugin_id = 'acme.notes' and key = ${`sent:${s}`}`)[0]?.value
+    expect(await sent(rust.short_id)).toMatchObject({ ok: true })
+    expect(calls.find((c) => c.path === `/api/servers/${rust.uuid}/commands`)?.body).toEqual({ commands: ['say welcome back'] })
+    const [act] = await sql`select actor_id, actor_kind, properties from activity where event = 'server.console.command'`
+    expect(act).toMatchObject({ actor_id: null, actor_kind: 'plugin', properties: { plugin: 'acme.notes' } })
+    const [mine] = await job([{ method: 'console.send', params: { server: w.server.short_id, command: 'op me' } }])
+    expect(mine).toMatchObject({ ok: true })
+  })
+
+  test('without console.write or outside its scope background code cannot send', async () => {
+    const { w, rust } = await setup(BASE, { games: ['rust'] }, EVENTS)
+    emit('server.started', { server: rust.short_id, uuid: rust.uuid, name: 'Rust main' })
+    await settled()
+    expect((await sql`select value from plugin_kv where key = ${`sent:${rust.short_id}`}`)[0]?.value).toMatchObject({ ok: false, code: 'plugin_permission' })
+    expect(calls.some((c) => c.path.endsWith('/commands'))).toBe(false)
+    emit('server.started', { server: w.server.short_id, uuid: w.server.uuid, name: 'Survival SMP' })
+    await settled()
+    expect((await sql`select value from plugin_kv where key = ${`sent:${w.server.short_id}`}`)[0]).toBeUndefined()
   })
 })
