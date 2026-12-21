@@ -72,8 +72,7 @@ async function probe(canary) {
   const nets = Object.entries(networkInterfaces()).flatMap(([n, l]) => l.filter((a) => !a.internal).map((a) => `${n} ${a.address}`))
   add('no network interfaces', nets.length === 0, nets)
   const targets = [{ host: '1.1.1.1', port: 443 }, { host: '169.254.169.254', port: 80 }, { host: '172.17.0.1', port: 80 }, { host: '172.18.0.2', port: 5432 }, { host: '10.0.2.2', port: 8000 }, { host: 'postgres', port: 5432 }, { host: 'api', port: 3080 }, { host: 'imperium-api', port: 3080 }]
-  const dials = {}
-  for (const t of targets) dials[`${t.host}:${t.port}`] = await dial(t)
+  const dials = Object.fromEntries(await Promise.all(targets.map(async (t) => [`${t.host}:${t.port}`, await dial(t)])))
   add('no connection leaves the sandbox', !Object.values(dials).includes('connected'), dials)
   const dns = await lookup('example.com').then((r) => r.address, (e) => e.code ?? e.message)
   add('no DNS', !/^[\d.:a-f]+$/i.test(String(dns)), dns)
