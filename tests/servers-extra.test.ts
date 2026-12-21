@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { sql } from '../src/lib/db'
+import { fakeCloudflare } from './cloudflare-kit'
 import { api, calls, reply, signIn, user, world } from './helpers'
 
 async function admin() {
@@ -21,6 +22,7 @@ const base = (w: { node: string; template: string }) => ({ name: 'New One', temp
 
 afterEach(() => {
   delete process.env.DOMAIN_ZONES
+  delete process.env.CLOUDFLARE_TOKEN
 })
 
 describe('create options', () => {
@@ -39,6 +41,8 @@ describe('create options', () => {
 
   test('a subdomain can be claimed while creating', async () => {
     process.env.DOMAIN_ZONES = 'imperium.gg'
+    process.env.CLOUDFLARE_TOKEN = 'token'
+    fakeCloudflare()
     const w = await world()
     const ad = await admin()
     await ports(w.node, [25566, 25567])
@@ -68,7 +72,7 @@ describe('server view', () => {
 
   test('live cards carry the last cpu and memory sample', async () => {
     const w = await world()
-    reply(`GET /api/servers/${w.server.uuid}`, { state: 'running' })
+    reply('GET /api/servers', [{ uuid: w.server.uuid, state: 'running' }])
     await sql`insert into usage_samples (server_id, at, cpu_pct, mem_mib) values (${w.server.id}, now() - interval '3 minutes', 10, 100), (${w.server.id}, now() - interval '1 minute', 42.5, 2048)`
     const list = await api('GET', '/servers?live=1', { cookie: w.cookie })
     expect(list.data[0]).toMatchObject({ power: 'running', cpuPct: 42.5, memMiB: 2048 })
@@ -216,7 +220,7 @@ describe('admin create form', () => {
     const support = await staff(['admin.users'])
     expect((await api('POST', '/servers', { cookie: support.cookie, body: { ...base(w), name: 'Nope', owner: w.owner.id } })).status).toBe(403)
     await sql`insert into panel_settings (key, value) values ('creation', '"anyone"'::jsonb)`
-    for (const extra of [{ owner: w.owner.id }, { startup: 'x' }, { allocations: [] }, { threads: '0' }, { ioWeight: 100 }, { oomKiller: true }, { start: true }]) {
+    for (const extra of [{ owner: w.owner.id }, { startup: 'x' }, { allocations: [] }, { threads: '0' }, { ioWeight: 100 }, { oomKiller: true }, { pids: 100 }, { externalId: 'x' }]) {
       const res = await api('POST', '/servers', { cookie: support.cookie, body: { ...base(w), name: 'Nope', ...extra } })
       expect(res.status).toBe(403)
     }

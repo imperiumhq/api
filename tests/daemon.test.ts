@@ -233,7 +233,7 @@ test('sftp auth checks passwords, keys and the files.sftp permission', async () 
   const [o] = await sql`select uuid::text from users where id = ${w.owner.id}`
   const ok = await api('POST', '/daemon/sftp/auth', { headers: h, body: { username: 'owner.smp00001', password: 'owner-pass' } })
   expect(ok.status).toBe(200)
-  expect(ok.data).toEqual({ server: w.server.uuid, user: o.uuid, permissions: allPermissions })
+  expect(ok.data).toMatchObject({ server: w.server.uuid, user: o.uuid, username: 'owner', permissions: allPermissions, read: true, write: true, delete: true })
   expect((await api('POST', '/daemon/sftp/auth', { headers: h, body: { username: 'owner.smp00001', password: 'wrong' } })).status).toBe(403)
   expect((await api('POST', '/daemon/sftp/auth', { headers: h, body: { username: 'owner.nope0000', password: 'owner-pass' } })).status).toBe(403)
   expect((await api('POST', '/daemon/sftp/auth', { headers: h, body: { username: 'owner', password: 'owner-pass' } })).status).toBe(403)

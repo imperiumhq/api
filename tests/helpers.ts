@@ -3,6 +3,8 @@ import { createApp } from '../src/app'
 import { useDaemon, type Daemon, type Method } from '../src/daemon/client'
 import { hash, token } from '../src/lib/crypto'
 import { sql } from '../src/lib/db'
+import { forgetLive } from '../src/lib/live'
+import { forgetCounters } from '../src/lib/usage'
 
 export const app = createApp()
 
@@ -37,6 +39,8 @@ const tables = async () => (await sql`select tablename from pg_tables where sche
 export async function reset() {
   calls.length = 0
   replies.clear()
+  forgetLive()
+  forgetCounters()
   await sql.unsafe(`truncate ${(await tables()).map((t: string) => `"${t}"`).join(', ')} restart identity cascade`)
 }
 

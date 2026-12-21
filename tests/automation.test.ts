@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test'
-import { nextRun, parse, toUtc } from '../src/lib/cron'
+import { nextRun, parse, toUtc, utcCron } from '../src/lib/cron'
 import { sql } from '../src/lib/db'
 import { ApiError } from '../src/lib/http'
+import { deliverSchedules, refreshSchedules, saveRuns } from '../src/lib/schedules'
 import { api, calls, reply, signIn, user, world } from './helpers'
 
 async function member(serverId: string, permissions: string[]) {
@@ -64,6 +65,29 @@ describe('cron', () => {
     expect(toUtc('0 1 * * *', 'America/New_York', winter)).toBe('0 6 * * *')
     expect(toUtc('*/5 * * * *', 'Europe/Berlin', winter)).toBe('*/5 * * * *')
   })
+
+  test('half hour zones move minutes too, and what can not be said in UTC is refused', () => {
+    const at = new Date('2026-12-20T10:00:00Z')
+    expect(utcCron('0 4 * * *', 'Asia/Kolkata', at)).toBe('30 22 * * *')
+    expect(utcCron('0 9 * * *', 'Asia/Kathmandu', at)).toBe('15 3 * * *')
+    expect(utcCron('0 * * * *', 'Asia/Kolkata', at)).toBe('30 * * * *')
+    expect(utcCron('*/15 * * * *', 'Asia/Kolkata', at)).toBe('0,15,30,45 * * * *')
+    expect(utcCron('0,30 9 * * *', 'Asia/Kolkata', at)).toBeNull()
+    expect(utcCron('0 4 * * mon', 'Asia/Kolkata', at)).toBe('30 22 * * 0')
+    expect(utcCron('0 4 1 * *', 'Asia/Kolkata', at)).toBeNull()
+    expect(utcCron('0 0,12 * * mon', 'Europe/Berlin', at)).toBeNull()
+    expect(utcCron('0 0,12 * * *', 'Europe/Berlin', at)).toBe('0 11,23 * * *')
+    for (const [cron, tz] of [['0 4 * * *', 'Asia/Kolkata'], ['45 23 * * fri', 'Asia/Kathmandu'], ['10 1 * * *', 'America/St_Johns'], ['0 0,12 * * *', 'Europe/Berlin']] as const) {
+      const utc = utcCron(cron, tz, at)!
+      let a: Date = at
+      let b: Date = at
+      for (let i = 0; i < 10; i++) {
+        a = nextRun(cron, tz, a)!
+        b = nextRun(utc, 'UTC', b)!
+        expect(b.toISOString()).toBe(a.toISOString())
+      }
+    }
+  })
 })
 
 describe('schedules', () => {
@@ -124,13 +148,84 @@ describe('schedules', () => {
     expect(calls).toHaveLength(0)
   })
 
-  test('a failed push rolls the schedule back', async () => {
+  test('a refused schedule is not kept, one for a node that is away waits for it', async () => {
     const w = await world()
     reply('POST /api/servers/.*/schedules', () => {
-      throw new ApiError(503, 'node_offline', 'The node is not answering right now.')
+      throw new ApiError(502, 'daemon_error', 'task delays go up to 900s')
     })
-    expect((await api('POST', '/servers/smp00001/schedules', { cookie: w.cookie, body: restart })).status).toBe(503)
+    expect((await api('POST', '/servers/smp00001/schedules', { cookie: w.cookie, body: restart })).status).toBe(502)
     expect((await sql`select count(*)::int as n from schedules`)[0].n).toBe(0)
+    let up = false
+    reply('POST /api/servers/.*/schedules', () => {
+      if (!up) throw new ApiError(503, 'node_offline', 'The node is not answering right now.')
+      return { id: DAEMON_ID }
+    })
+    const r = await api('POST', '/servers/smp00001/schedules', { cookie: w.cookie, body: restart })
+    expect(r.status).toBe(201)
+    expect(r.data.waiting).toMatchObject({ reason: 'The node is not answering right now.' })
+    expect((await api('POST', `/servers/smp00001/schedules/${r.data.id}/run`, { cookie: w.cookie })).status).toBe(409)
+    expect(await deliverSchedules(w.node)).toEqual({ sent: 0, left: 1 })
+    up = true
+    expect(await deliverSchedules(w.node)).toEqual({ sent: 1, left: 0 })
+    expect((await api('GET', '/servers/smp00001/schedules', { cookie: w.cookie })).data[0].waiting).toBeNull()
+  })
+
+  test('a deleted schedule is taken off the node when it is back', async () => {
+    const w = await world()
+    reply('POST /api/servers/.*/schedules', { id: DAEMON_ID })
+    const { data } = await api('POST', '/servers/smp00001/schedules', { cookie: w.cookie, body: restart })
+    let up = false
+    reply('DELETE /api/servers/.*/schedules/.*', () => {
+      if (!up) throw new ApiError(503, 'node_offline', 'away')
+      return null
+    })
+    expect((await api('DELETE', `/servers/smp00001/schedules/${data.id}`, { cookie: w.cookie })).status).toBe(200)
+    expect((await sql`select daemon_id from schedule_removals`)[0].daemon_id).toBe(DAEMON_ID)
+    await deliverSchedules(w.node)
+    expect((await sql`select 1 from schedule_removals`).length).toBe(1)
+    up = true
+    await deliverSchedules(w.node)
+    expect((await sql`select 1 from schedule_removals`).length).toBe(0)
+  })
+
+  test('nodes that know timezones get local times, and it is sent again when the clocks change', async () => {
+    const w = await world()
+    reply('POST /api/servers/.*/schedules', { id: DAEMON_ID })
+    await api('POST', '/servers/smp00001/schedules', { cookie: w.cookie, body: { ...restart, timezone: 'Europe/Berlin' } })
+    await sql`update schedules set sent_cron = '0 3 * * *|UTC'`
+    expect(await refreshSchedules(sql, new Date('2027-01-10T00:00:00Z'))).toBe(0)
+    expect(await refreshSchedules(sql, new Date('2027-07-10T00:00:00Z'))).toBe(1)
+    await sql`update schedules set waiting_since = null`
+    await sql`update nodes set facts = ${{ features: ['schedule-timezone', 'schedule-delete-files'] }}`
+    expect(await refreshSchedules()).toBe(1)
+    await deliverSchedules(w.node)
+    expect(calls.at(-1)).toMatchObject({ method: 'PUT', body: { cron: '0 4 * * *', timezone: 'Europe/Berlin' } })
+    expect(await refreshSchedules()).toBe(0)
+    const files = (payload: string) => api('POST', '/servers/smp00001/schedules', { cookie: w.cookie, body: { ...restart, steps: [{ action: 'delete_files', payload }] } })
+    expect((await files('/logs/*.gz, cache')).status).toBe(201)
+    expect((calls.at(-1)!.body as any).tasks).toEqual([{ action: 'delete_files', files: ['logs/*.gz', 'cache'], delay_secs: 0, continue_on_failure: false }])
+    for (const bad of ['*', '../x', '**', 'a/../../b']) expect((await files(bad)).status).toBe(422)
+  })
+
+  test('an old node refuses times it can not run instead of running them at the wrong hour', async () => {
+    const w = await world()
+    const r = await api('POST', '/servers/smp00001/schedules', { cookie: w.cookie, body: { ...restart, cron: '0 4 1 * *', timezone: 'Asia/Kolkata' } })
+    expect(r.data.error.field).toBe('timezone')
+    expect((await sql`select 1 from schedules`).length).toBe(0)
+  })
+
+  test('results are kept once, shown, and the first failure tells the owner', async () => {
+    const w = await world()
+    reply('POST /api/servers/.*/schedules', { id: DAEMON_ID })
+    const { data } = await api('POST', '/servers/smp00001/schedules', { cookie: w.cookie, body: restart })
+    const run = (minute: number, ok: boolean, error: string | null = null) => ({ serverId: w.server.id, daemonId: DAEMON_ID, startedAt: new Date(Date.UTC(2026, 11, 20, 4, minute)), finishedAt: null, ok, skipped: false, error })
+    expect(await saveRuns([run(0, true), run(1, false, 'no room'), run(1, false, 'no room'), run(2, false, 'no room')])).toBe(3)
+    const [s] = (await api('GET', '/servers/smp00001/schedules', { cookie: w.cookie })).data
+    expect(s).toMatchObject({ lastOk: false, lastError: 'no room', lastRunAt: '2026-12-20T04:02:00.000Z' })
+    expect((await api('GET', `/servers/smp00001/schedules/${data.id}/runs`, { cookie: w.cookie })).data.items.map((x: { ok: boolean }) => x.ok)).toEqual([false, false, true])
+    expect(await sql`select title, body from notifications`).toEqual([{ title: 'Nightly restart failed on Survival SMP', body: 'no room' }])
+    expect(await saveRuns([run(-60, false)])).toBe(1)
+    expect((await sql`select last_run_at from schedules`)[0].last_run_at.toISOString()).toBe('2026-12-20T04:02:00.000Z')
   })
 
   test('update replaces steps and pushes with PUT', async () => {

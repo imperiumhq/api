@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { sql } from '../src/lib/db'
+import { forgetLive } from '../src/lib/live'
 import { diagnose, share } from '../src/lib/server-view'
 import { api, calls, reply, signIn, user, world } from './helpers'
 
@@ -25,7 +26,7 @@ describe('server list', () => {
     const r = await api('GET', '/servers', { cookie: w.cookie })
     expect(r.status).toBe(200)
     expect(r.data).toHaveLength(1)
-    expect(r.data[0]).toMatchObject({ id: 'smp00001', name: 'Survival SMP', game: 'minecraft', address: '10.0.0.1:25565', node: 'Falkenstein 1', power: 'offline', owner: true, pinned: false, tags: [], folder: null })
+    expect(r.data[0]).toMatchObject({ id: 'smp00001', name: 'Survival SMP', game: 'minecraft', address: '10.0.0.1:25565', node: 'Falkenstein 1', power: 'unknown', players: null, slots: null, owner: true, pinned: false, tags: [], folder: null })
     const m = await member(w.server.id, ['console.read'])
     const mr = await api('GET', '/servers', { cookie: m.cookie })
     expect(mr.data).toHaveLength(1)
@@ -54,17 +55,19 @@ describe('server list', () => {
     expect((await api('GET', '/servers?all=1', { cookie: s.cookie })).data).toHaveLength(0)
   })
 
-  test('live power asks the daemon and tolerates offline nodes', async () => {
+  test('live power asks the daemon, and a node that is away is not called offline', async () => {
     const w = await world()
-    reply(`GET /api/servers/${w.server.uuid}`, { state: 'running' })
+    reply('GET /api/servers', [{ uuid: w.server.uuid, state: 'running' }])
     const r = await api('GET', '/servers?live=1', { cookie: w.cookie })
     expect(r.data[0].power).toBe('running')
-    reply(`GET /api/servers/${w.server.uuid}`, () => {
+    expect(r.data[0]).toMatchObject({ players: null, slots: null })
+    forgetLive()
+    reply('GET /api/servers', () => {
       throw new Error('down')
     })
     const r2 = await api('GET', '/servers?live=1', { cookie: w.cookie })
     expect(r2.status).toBe(200)
-    expect(r2.data[0].power).toBe('offline')
+    expect(r2.data[0]).toMatchObject({ power: 'unknown', players: null })
   })
 
   test('no daemon calls without live', async () => {
@@ -320,7 +323,7 @@ describe('power and console', () => {
     expect(JSON.stringify(r.data)).not.toContain('fsn1')
     const body = calls.at(-1)!.body as any
     expect(body.kind).toBe('websocket')
-    expect(body.permissions).toEqual(['websocket.connect', 'control.console'])
+    expect(body.permissions).toEqual(['websocket.connect', 'admin.websocket.install', 'control.console'])
   })
 })
 
