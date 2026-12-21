@@ -5,6 +5,7 @@ import { clearRemovals, queueServerDatabases } from '../../lib/databases'
 import { sql, type Sql } from '../../lib/db'
 import { imageList } from '../../lib/eggs'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
+import { unreserved } from '../../lib/nodes'
 import { access, log } from '../../lib/servers'
 import { createOnDaemon, pushSpec, sendSpec } from '../../lib/spec'
 import { syncStateVars } from '../../lib/state-vars'
@@ -122,6 +123,8 @@ game.post('/servers/:id/split', async (c) => {
   const ports = b.ports === undefined ? 0 : int(b.ports, 'ports', { min: 0 })
   const made = await sql.begin(async (tx) => {
     const [p] = await tx`select id::text, parent_id, owner_id::text, template_id::text, allocation_id::text, memory_mib, disk_mib, cpu_pct, database_limit, backup_limit, port_limit from servers where id = ${a.server.id} for update`
+    const [place] = await tx`select n.name, n.maintenance from nodes n where n.id = ${a.server.node_id}`
+    if (place?.maintenance && !a.user.admin) throw conflict(`${place.name} is under maintenance, so no new servers are made on it right now.`)
     if (p.parent_id) throw conflict("A split server can't be split again. Split the main server instead.")
     const t = await template(b.template === undefined || b.template === null || b.template === '' ? p.template_id : b.template)
     const pm = Number(p.memory_mib)
@@ -147,7 +150,7 @@ game.post('/servers/:id/split', async (c) => {
     room(Number(p.port_limit), used.ports, ports, 'extra ports', 'ports')
     const [pip] = await tx`select host(ip) as ip from allocations where id = ${p.allocation_id}`
     const [free] = await tx`
-      select id::text from allocations where node_id = ${a.server.node_id} and server_id is null and not dedicated
+      select id::text from allocations where node_id = ${a.server.node_id} and server_id is null and not dedicated and ${unreserved}
       order by (host(ip) = ${pip?.ip ?? null}) desc nulls last, port limit 1 for update skip locked`
     if (!free) throw conflict('This node has no free ports for the new server. Ask an admin to add more.')
     const [child] = await tx`

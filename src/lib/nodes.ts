@@ -4,6 +4,8 @@ import { bad } from './http'
 
 export const ONLINE = '2 minutes'
 
+export const unreserved = sql`not exists (select 1 from server_transfers held where held.allocation_id = allocations.id and held.finished_at is null)`
+
 export type Usage = { node_id: string; memory_used: number; disk_used: number; servers: number }
 
 export async function usage(db: Sql = sql, nodeId: string | null = null) {

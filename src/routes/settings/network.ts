@@ -5,6 +5,7 @@ import { sql, type Sql } from '../../lib/db'
 import { domainOk, domainRecords, labelOk, nodeIps, verifyDomain, bare } from '../../lib/dns'
 import { dnsToken } from '../../lib/cloudflare'
 import { bad, body, conflict, int, notFound, str } from '../../lib/http'
+import { unreserved } from '../../lib/nodes'
 import { access, log, type Access } from '../../lib/servers'
 import { sendSpec } from '../../lib/spec'
 import { publishFor, queueDnsRemovals, recordsFor, refreshSubdomains, subdomainRows, subdomainView } from '../../lib/subdomains'
@@ -103,7 +104,7 @@ network.post('/servers/:id/network/ports', async (c) => {
     const pip = primary?.ip ?? null
     const [free] = await tx`
       select id::text from allocations
-      where node_id = ${a.server.node_id} and server_id is null and not dedicated and port >= ${MIN_PORT}
+      where node_id = ${a.server.node_id} and server_id is null and not dedicated and ${unreserved} and port >= ${MIN_PORT}
         and (${port}::int is null or port = ${port}::int)
       order by (host(ip) = ${pip}) desc nulls last, port limit 1 for update skip locked`
     if (!free) throw conflict(port ? `Port ${port} isn't free on this node. Pick another or let us choose.` : 'This node has no free ports left. Ask an admin to add more.')

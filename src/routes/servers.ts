@@ -29,6 +29,7 @@ import { access, log, type Access } from '../lib/servers'
 import { currentWork } from '../lib/work'
 import { askGame, plansFor } from '../lib/players-query'
 import { probeOf } from '../lib/query'
+import { unreserved } from '../lib/nodes'
 import { mayStart } from '../lib/start'
 import { checkBackupPlan, firstBackup } from './automation'
 import { createOnDaemon } from '../lib/spec'
@@ -67,7 +68,7 @@ async function nodeRows(where: { node?: string; location?: string }) {
     select n.id::text, n.name, n.public, n.maintenance, n.memory_mib, n.memory_over, n.disk_mib, n.disk_over,
       coalesce((select sum(memory_mib) from servers s where s.node_id = n.id), 0) as used_mem,
       coalesce((select sum(disk_mib) from servers s where s.node_id = n.id), 0) as used_disk,
-      (select count(*) from allocations a where a.node_id = n.id and a.server_id is null) as free_ports
+      (select count(*) from allocations where node_id = n.id and server_id is null and not dedicated and ${unreserved}) as free_ports
     from nodes n
     left join locations l on l.id = n.location_id
     where (${node}::text is null or n.id::text = ${node} or n.name = ${node})
@@ -215,12 +216,12 @@ servers.post('/servers', async (c) => {
 
   const created = await sql.begin(async (tx) => {
     const [alloc] = allocation !== null
-      ? await tx`select id::text, host(ip) as ip, port from allocations where id = ${allocation} and node_id = ${node.id} and server_id is null for update skip locked`
+      ? await tx`select id::text, host(ip) as ip, port from allocations where id = ${allocation} and node_id = ${node.id} and server_id is null and ${unreserved} for update skip locked`
       : port === null
-        ? await tx`select id::text, host(ip) as ip, port from allocations where node_id = ${node.id} and server_id is null and id::text <> all(${sql.array(extras, 'TEXT')}) order by ip, port limit 1 for update skip locked`
-        : await tx`select id::text, host(ip) as ip, port from allocations where node_id = ${node.id} and server_id is null and port = ${port} and id::text <> all(${sql.array(extras, 'TEXT')}) order by ip limit 1 for update skip locked`
+        ? await tx`select id::text, host(ip) as ip, port from allocations where node_id = ${node.id} and server_id is null and not dedicated and ${unreserved} and id::text <> all(${sql.array(extras, 'TEXT')}) order by ip, port limit 1 for update skip locked`
+        : await tx`select id::text, host(ip) as ip, port from allocations where node_id = ${node.id} and server_id is null and ${unreserved} and port = ${port} and id::text <> all(${sql.array(extras, 'TEXT')}) order by ip limit 1 for update skip locked`
     if (!alloc) throw allocation !== null ? bad(`That port is not free on ${node.name}. Pick another one.`, 'allocation') : port === null ? conflict('That node has no free ports left.') : bad(`Port ${port} is not free on ${node.name}. Pick another one.`, 'port')
-    const more = extras.length ? await tx`select id::text from allocations where id::text = any(${sql.array(extras, 'TEXT')}) and node_id = ${node.id} and server_id is null for update skip locked` : []
+    const more = extras.length ? await tx`select id::text from allocations where id::text = any(${sql.array(extras, 'TEXT')}) and node_id = ${node.id} and server_id is null and ${unreserved} for update skip locked` : []
     if (more.length !== extras.length) throw bad(`One of the extra ports is not free on ${node.name}.`, 'allocations')
     const [s] = await tx`
       insert into servers (owner_id, node_id, template_id, allocation_id, name, description, game, software, status, memory_mib, swap_mib, disk_mib, cpu_pct, io_weight, threads, oom_killer, database_limit, backup_limit, port_limit, startup, image, start_on_install, accept_eula, pids_limit, external_id)

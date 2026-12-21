@@ -4,6 +4,7 @@ import { hash, open, seal, token } from '../lib/crypto'
 import { sql, type Sql } from '../lib/db'
 import { ApiError, bad, body, notFound, str } from '../lib/http'
 import { deliverSchedules, resendSchedules } from '../lib/schedules'
+import { unreserved } from '../lib/nodes'
 import { sendSpec, specs } from '../lib/spec'
 import { daemonFor } from '../daemon/client'
 import { clientIp, httpUrl, panelUrl } from '../lib/settings'
@@ -205,7 +206,7 @@ export async function finishTransfer(toNode: string, uuid: string, ok: boolean, 
       if (!free) target = null
     }
     if (!target) {
-      const [any] = await tx`select id::text from allocations where node_id = ${toNode} and server_id is null and not dedicated order by port, id limit 1 for update skip locked`
+      const [any] = await tx`select id::text from allocations where node_id = ${toNode} and server_id is null and not dedicated and ${unreserved} order by port, id limit 1 for update skip locked`
       target = any?.id ?? null
     }
     const extras = await tx`select e.variable, a.port from extra_ports e join allocations a on a.id = e.allocation_id where e.server_id = ${t.server_id}`
