@@ -8,7 +8,10 @@ export const ONLINE = '2 minutes'
 
 export const unreserved = sql`not exists (select 1 from server_transfers held where held.allocation_id = allocations.id and held.finished_at is null)`
 
+export const dropTokens = (nodeId: string, db: Sql = sql) => db`update node_enrol_tokens set used_at = now(), token_enc = null where node_id = ${nodeId} and used_at is null`
+
 export async function newEnrolToken(nodeId: string | null, actorId: string, db: Sql = sql) {
+  if (nodeId) await dropTokens(nodeId, db)
   const t = TOKEN_PREFIX + token()
   const [row] = await db`insert into node_enrol_tokens (token_hash, token_enc, node_id, created_by, expires_at) values (${hash(t)}, ${await seal(t)}, ${nodeId}, ${actorId}, now() + interval '1 hour') returning expires_at`
   return { token: t, expiresAt: row.expires_at as Date }

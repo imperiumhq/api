@@ -9,7 +9,7 @@ import { ApiError, bad, body, notFound, str } from '../lib/http'
 import { deliverSchedules, resendSchedules } from '../lib/schedules'
 import { onNode, toldBefore } from '../lib/moves'
 import { byNode, report } from '../lib/ptero/machines'
-import { unreserved } from '../lib/nodes'
+import { dropTokens, unreserved } from '../lib/nodes'
 import { sendSpec, specs } from '../lib/spec'
 import { daemonFor } from '../daemon/client'
 import { clientIp, httpUrl, panelUrl } from '../lib/settings'
@@ -104,6 +104,7 @@ async function enrol(tokenHash: string, b: Record<string, any>, apiUrl: string, 
       const [n] = await tx`update nodes set api_url = ${apiUrl}, token_enc = ${sealed}, daemon_version = coalesce(${version}, daemon_version), cpu_threads = coalesce(${threads}::int, cpu_threads), facts = facts || ${facts}, last_seen_at = now() where id = ${t.node_id} returning id::text, uuid::text, name`
       if (!n) throw new ApiError(401, 'enrol_token_invalid', 'The node this token was made for is gone. Make a new token.')
       node = n
+      await dropTokens(n.id, tx)
     } else {
       const base = (typeof b.name === 'string' && b.name.trim() ? b.name.trim() : host).slice(0, 56)
       const taken = await tx`select name from nodes where name = ${base} or name like ${base.replace(/[\\%_]/g, (m) => `\\${m}`) + ' (%)'}`

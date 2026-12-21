@@ -69,6 +69,17 @@ test('enrol tokens from the admin page work end to end', async () => {
   expect(log).toEqual({ actor_id: a.id, target: 'Falkenstein 9' })
 })
 
+test('a new command for a node ends the older ones', async () => {
+  const w = await world()
+  const cookie = await signIn((await user({ username: 'boss', admin: true })).id)
+  const make = async () => (await api('POST', '/admin/nodes/enrol-token', { cookie, body: { node: w.node } })).data.token as string
+  const pair = async (token: string) => (await api('POST', '/daemon/enrol', { body: { token, apiUrl: 'https://n.example.com' } })).status
+  const [first, second] = [await make(), await make()]
+  expect(await pair(first)).toBe(401)
+  expect(await pair(second)).toBe(201)
+  expect((await sql`select count(*)::int as n from node_enrol_tokens where used_at is null or token_enc is not null`)[0].n).toBe(0)
+})
+
 test('daemon routes reject anything but a matching node token', async () => {
   const w = await world()
   const good = await linked(w.node)
