@@ -6,6 +6,7 @@ import { ApiError } from '../lib/http'
 import { addressesOf, fetchAt } from '../lib/net'
 import { hold, redeem, stillAllowed, upstream } from '../lib/relay'
 import { wsPermissions } from '../lib/server-view'
+import { mayStart } from '../lib/start'
 import { ensureFree } from '../lib/work'
 
 export const relay = new Hono()
@@ -23,6 +24,11 @@ export const relayTimers = { check: CHECK_MS }
 async function free(ref: string, writes = false) {
   const [s] = await sql`select id::text from servers where short_id = ${ref}`
   if (s) await ensureFree(s.id, { writes })
+}
+
+async function maySay(ref: string, admin: boolean) {
+  const [s] = await sql`select id::text from servers where short_id = ${ref}`
+  if (s) await mayStart(s.id, admin)
 }
 
 function starts(text: string) {
@@ -139,7 +145,7 @@ relay.get(
         if (node.bufferedAmount > SLOW_NODE) return ws.close(1013, 'node too slow')
         const said = e.data
         if (!starts(said)) return node.send(said)
-        free(t.server).then(
+        maySay(t.server, t.auth.user.admin).then(
           () => node.readyState === WebSocket.OPEN && node.send(said),
           (why) => ws.send(JSON.stringify({ event: 'daemon error', args: [why instanceof ApiError ? why.message : 'The server could not be started.'] })),
         )

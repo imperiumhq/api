@@ -2,9 +2,10 @@ import { Hono } from 'hono'
 import type { Server } from '../../contract/types'
 import { me } from '../lib/auth'
 import { createSize } from '../lib/create-size'
-import { sql } from '../lib/db'
+import { sql, type Sql } from '../lib/db'
 import { imageList } from '../lib/eggs'
 import { ApiError, bad, body, bool, conflict, forbidden, int, notFound, str } from '../lib/http'
+import { noteStates } from '../lib/live'
 import { findPrompt, promptsFor } from '../lib/prompts'
 import { coveredPrompts } from '../plugins/quiet'
 import {
@@ -25,11 +26,15 @@ import {
   type DaemonCrash,
 } from '../lib/server-view'
 import { access, log, type Access } from '../lib/servers'
-import { currentWork, ensureFree } from '../lib/work'
-import type { Daemon } from '../daemon/client'
+import { currentWork } from '../lib/work'
+import { askGame, plansFor } from '../lib/players-query'
+import { probeOf } from '../lib/query'
+import { mayStart } from '../lib/start'
+import { checkBackupPlan, firstBackup } from './automation'
 import { createOnDaemon } from '../lib/spec'
 import { isDemo } from '../demo/mode'
 import { relayUrl } from '../lib/relay'
+import { publishFor } from '../lib/subdomains'
 import { saveSubdomain, subdomainChoice } from './settings/network'
 import { audit } from './admin/common'
 import { adminGrant } from '../lib/roles'
@@ -48,7 +53,7 @@ servers.get('/servers', async (c) => {
   const rows = await cardRows(u.id, { all })
   const isLive = c.req.query('live') === '1'
   const [live, usage] = isLive ? await Promise.all([livePower(rows), liveUsage(rows.map((r) => r.pk))]) : [new Map(), new Map()]
-  return c.json(rows.map((r) => toCard(r, u.id, live.get(r.uuid) ?? 'offline', usage.get(r.pk))))
+  return c.json(rows.map((r) => toCard(r, u.id, live.get(r.uuid) ?? 'unknown', usage.get(r.pk))))
 })
 
 type NodeRow = { id: string; name: string; public: boolean; maintenance: boolean; memory_mib: number; memory_over: number; disk_mib: number; disk_over: number; used_mem: number; used_disk: number; free_ports: number }
@@ -130,7 +135,7 @@ async function setting(key: string): Promise<unknown> {
   return v
 }
 
-const staffOnly = ['startup', 'allocation', 'allocations', 'threads', 'ioWeight', 'oomKiller', 'start'] as const
+const staffOnly = ['startup', 'allocation', 'allocations', 'threads', 'ioWeight', 'oomKiller', 'pids', 'externalId'] as const
 
 const given = (v: unknown) => v !== undefined && v !== null && v !== ''
 
@@ -169,6 +174,10 @@ servers.post('/servers', async (c) => {
   if (threads && !/^\d+(-\d+)?(,\d+(-\d+)?)*$/.test(threads)) throw bad('threads must look like 0-3 or 0,2,4.', 'threads')
   const oomKiller = b.oomKiller === undefined ? false : bool(b.oomKiller, 'oomKiller')
   const start = b.start === undefined ? false : bool(b.start, 'start')
+  const eula = b.eula === undefined ? false : bool(b.eula, 'eula')
+  const pids = given(b.pids) ? int(b.pids, 'pids', { min: 16, max: 4_194_304 }) : null
+  const externalId = given(b.externalId) ? str(b.externalId, 'externalId', { max: 191 }) : null
+  const nightly = given(b.backup) ? checkBackupPlan(b.backup) : null
 
   let ownerId = u.id
   if (given(b.owner)) {
@@ -214,18 +223,20 @@ servers.post('/servers', async (c) => {
     const more = extras.length ? await tx`select id::text from allocations where id::text = any(${sql.array(extras, 'TEXT')}) and node_id = ${node.id} and server_id is null for update skip locked` : []
     if (more.length !== extras.length) throw bad(`One of the extra ports is not free on ${node.name}.`, 'allocations')
     const [s] = await tx`
-      insert into servers (owner_id, node_id, template_id, allocation_id, name, description, game, software, status, memory_mib, swap_mib, disk_mib, cpu_pct, io_weight, threads, oom_killer, database_limit, backup_limit, port_limit, startup, image, start_on_install)
-      values (${ownerId}, ${node.id}, ${t.id}, ${alloc.id}, ${name}, ${description}, ${t.game}, ${t.software}, 'installing', ${memory}, ${swap}, ${disk}, ${cpu}, ${ioWeight}, ${threads}, ${oomKiller}, ${limits.databases}, ${limits.backups}, ${limits.ports}, ${startup}, ${image}, ${start})
+      insert into servers (owner_id, node_id, template_id, allocation_id, name, description, game, software, status, memory_mib, swap_mib, disk_mib, cpu_pct, io_weight, threads, oom_killer, database_limit, backup_limit, port_limit, startup, image, start_on_install, accept_eula, pids_limit, external_id)
+      values (${ownerId}, ${node.id}, ${t.id}, ${alloc.id}, ${name}, ${description}, ${t.game}, ${t.software}, 'installing', ${memory}, ${swap}, ${disk}, ${cpu}, ${ioWeight}, ${threads}, ${oomKiller}, ${limits.databases}, ${limits.backups}, ${limits.ports}, ${startup}, ${image}, ${start}, ${eula}, ${pids}, ${externalId})
       returning id::text, uuid::text, short_id`
     await tx`update allocations set server_id = ${s.id} where id = ${alloc.id}`
     if (extras.length) await tx`update allocations set server_id = ${s.id} where id::text = any(${sql.array(extras, 'TEXT')})`
     for (const v of values) await tx`insert into server_variables (server_id, variable_id, value) values (${s.id}, ${v.id}, ${v.value})`
     if (sub) await saveSubdomain(tx, s.id, sub.name, sub.zone)
+    if (nightly) await firstBackup(tx as unknown as Sql, s.id, nightly)
     if (staff) await audit(c, 'servers.create', s.short_id, null, { name, owner_id: ownerId, node: node.name, template: t.name, memory_mib: memory, swap_mib: swap, disk_mib: disk, cpu_pct: cpu, io_weight: ioWeight, threads, oom_killer: oomKiller, database_limit: limits.databases, backup_limit: limits.backups, port_limit: limits.ports, image, startup, address: `${alloc.ip}:${alloc.port}`, extra_ports: extras.length, start }, tx)
     await createOnDaemon(s.id, tx)
     return s as { id: string; uuid: string; short_id: string }
   })
   await log({ server: { id: created.id }, user: { id: u.id } }, 'server.create', name, { node: node.name, template: t.name, ...(port ? { port } : {}), ...(sub ? { subdomain: `${sub.name}.${sub.zone}` } : {}) })
+  if (sub) void publishFor(created.id).catch(() => {})
   const [row] = await cardRows(ownerId, { serverId: created.id })
   return c.json(toCard(row, u.id), 201)
 })
@@ -236,8 +247,8 @@ servers.get('/servers/:id', async (c) => {
   const [[row], [x], children, live, used, task] = await Promise.all([
     cardRows(a.user.id, { serverId: a.server.id, all: true }),
     sql`
-    select s.description, s.memory_mib, s.swap_mib, s.disk_mib, s.cpu_pct, s.database_limit, s.backup_limit, s.port_limit, s.auto_update, s.crash_restart, p.short_id as parent, t.features
-    from servers s join templates t on t.id = s.template_id left join servers p on p.id = s.parent_id
+    select s.description, s.memory_mib, s.swap_mib, s.disk_mib, s.cpu_pct, s.database_limit, s.backup_limit, s.port_limit, s.auto_update, s.crash_restart, s.spec_dirty_at, s.spec_error, s.suspended_at, s.suspend_reason, n.maintenance, p.short_id as parent, t.features
+    from servers s join templates t on t.id = s.template_id join nodes n on n.id = s.node_id left join servers p on p.id = s.parent_id
     where s.id = ${a.server.id}`,
     sql`select short_id, name from servers where parent_id = ${a.server.id} order by id`,
     isLive ? livePower([a.server]) : null,
@@ -245,7 +256,7 @@ servers.get('/servers/:id', async (c) => {
     currentWork(a.server.id),
   ])
   const out: Server = {
-    ...toCard(row, a.user.id, live?.get(a.server.uuid) ?? 'offline', used?.get(a.server.id)),
+    ...toCard(row, a.user.id, live?.get(a.server.uuid) ?? 'unknown', used?.get(a.server.id)),
     uuid: a.server.uuid,
     description: x.description,
     limits: { memoryMiB: x.memory_mib, swapMiB: x.swap_mib, diskMiB: x.disk_mib, cpuPct: x.cpu_pct, databases: x.database_limit, backups: x.backup_limit, ports: x.port_limit },
@@ -256,6 +267,9 @@ servers.get('/servers/:id', async (c) => {
     parent: x.parent ?? null,
     children: children.map((k: { short_id: string; name: string }) => ({ id: k.short_id, name: k.name })),
     task,
+    sync: { waiting: !!x.spec_dirty_at, since: x.spec_dirty_at ? new Date(x.spec_dirty_at).toISOString() : null, error: x.spec_error },
+    maintenance: x.maintenance,
+    suspended: a.server.status === 'suspended' ? { at: x.suspended_at ? new Date(x.suspended_at).toISOString() : null, reason: x.suspend_reason } : null,
   }
   return c.json(out)
 })
@@ -299,9 +313,10 @@ servers.post('/servers/:id/power', async (c) => {
   if (!signals.includes(signal)) throw bad('signal must be start, stop, restart or kill.', 'signal')
   allow(c, a, `power.${signal}`)
   if (a.server.status === 'installing' || a.server.status === 'restoring' || a.server.status === 'transferring') throw conflict('Wait until the server has finished its current task.')
-  if (signal === 'start' || signal === 'restart') await ensureFree(a.server.id)
+  if (signal === 'start' || signal === 'restart') await mayStart(a.server.id, a.user.admin)
   const d = await daemonOf(a)
   const res = await d.call<{ state?: string }>('POST', `/api/servers/${a.server.uuid}/power`, { action: signal })
+  if (typeof res?.state === 'string') noteStates(a.server.node_id, [{ uuid: a.server.uuid, state: res.state }])
   await log(a, `server.power.${signal}`)
   if (signal === 'start') emit('server.started', { server: a.server.short_id, uuid: a.server.uuid, name: a.server.name })
   else if (signal === 'stop' || signal === 'kill') emit('server.stopped', { server: a.server.short_id, uuid: a.server.uuid, name: a.server.name, signal })
@@ -332,28 +347,8 @@ servers.get('/servers/:id/stats', async (c) => {
   const a = await access(c, 'console.read')
   const d = await daemonOf(a)
   const res = await d.call<{ state?: string; stats?: Record<string, unknown> }>('GET', `/api/servers/${a.server.uuid}`)
-  return c.json(toStats(res, res?.state === 'running' ? await playersOnline(a, d) : null))
+  return c.json(toStats(res, res?.state === 'running' ? (await askGame(d, a.server.uuid, (await plansFor({ server: a.server.id })).get(a.server.id))).players : null))
 })
-
-const steamQuery = ['rust', 'gmod', 'cs2', 'srcds', 'tf2', 'ark', 'valheim', '7dtd', 'dayz', 'palworld', 'arma3', 'unturned']
-const protocolFor = (game: string, software: string) => {
-  if (game === 'minecraft') return software === 'bedrock' || software === 'nukkit' || software === 'pocketmine' ? 'bedrock' : 'minecraft'
-  if (game === 'bedrock') return 'bedrock'
-  if (game === 'fivem' || game === 'redm') return 'cfx'
-  if (steamQuery.includes(game)) return 'source'
-  return 'tcp'
-}
-
-async function playersOnline(a: Access, d: Daemon): Promise<number | null> {
-  try {
-    const [alloc] = await sql`select al.port from servers s join allocations al on al.id = s.allocation_id where s.id = ${a.server.id}`
-    if (!alloc) return null
-    const q = await d.call<{ online?: boolean; players?: unknown } | null>('POST', `/api/servers/${a.server.uuid}/query`, { protocol: protocolFor(a.server.game, a.server.software), port: Number(alloc.port) })
-    return q && q.online !== false && typeof q.players === 'number' && Number.isFinite(q.players) ? q.players : null
-  } catch {
-    return null
-  }
-}
 
 const QUERY_PROTOCOLS = ['minecraft', 'bedrock', 'source', 'cfx', 'tcp']
 
@@ -364,10 +359,11 @@ servers.get('/servers/:id/query', async (c) => {
   const wantProtocol = c.req.query('protocol')
   if (wantProtocol !== undefined && !QUERY_PROTOCOLS.includes(wantProtocol)) throw bad(`protocol must be one of ${QUERY_PROTOCOLS.join(', ')}.`, 'protocol')
   const wantPort = c.req.query('port')
-  const port = wantPort === undefined ? Number(allocs[0].port) : Number(wantPort)
+  const plan = (await plansFor({ server: a.server.id })).get(a.server.id)
+  const port = wantPort === undefined ? (plan?.port ?? Number(allocs[0].port)) : Number(wantPort)
   if (!allocs.some((x: { port: number }) => Number(x.port) === port)) throw forbidden("That port is not one of this server's ports.")
   const d = await daemonOf(a)
-  const protocol = wantProtocol ?? protocolFor(a.server.game, a.server.software)
+  const protocol = wantProtocol ?? plan?.protocol ?? probeOf(a.server)
   try {
     const res = await d.call<Record<string, unknown>>('POST', `/api/servers/${a.server.uuid}/query`, { protocol, port })
     return c.json({ protocol, port, ...(res as object) })
