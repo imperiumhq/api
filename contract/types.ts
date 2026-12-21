@@ -23,11 +23,16 @@ export type TaskKind = 'game' | 'version' | 'modpack' | 'reinstall' | 'restore' 
 export type ServerTask = { id: string; kind: TaskKind; subject: string; state: 'running' | 'done' | 'failed'; steps: string[]; step: string | null; result: Record<string, unknown> | null; error: string | null; startedAt: Time; finishedAt: Time | null }
 export type TaskStarted = { task: string; state: 'running' }
 
-export type Me = { id: Id; username: string; email: string; name: string; admin: boolean; twoFactor: boolean; emailVerified: boolean; appearance: Record<string, unknown>; hasPassword: boolean; createdAt: Time; avatar: string | null; locale: string; timeZone: string; pendingEmail: string | null; adminRole: MyAdminRole | null }
+export type Me = { id: Id; username: string; email: string; name: string; admin: boolean; twoFactor: boolean; emailVerified: boolean; appearance: Record<string, unknown>; hasPassword: boolean; createdAt: Time; avatar: string | null; locale: string; timeZone: string; pendingEmail: string | null; adminRole: MyAdminRole | null; canCreate: boolean; staff: string | null }
 export type MyAdminRole = { id: Id; name: string; permissions: AdminPermission[] }
 export type RecoveryCodes = { enabled: boolean; remaining: number }
 export type ApiKey = { id: Id; name: string; prefix: string; scopes: string[]; allowedIps: string[]; createdAt: Time; usedAt: Time | null; usedIp: string | null; expiresAt: Time | null }
 export type AdminApiKey = ApiKey & { application: boolean; owner: { id: Id; username: string; suspended: boolean } }
+export type LimitKey = 'servers' | 'memoryMiB' | 'diskMiB' | 'cpuPct' | 'databases' | 'backups' | 'ports'
+export type PersonLimits = Record<LimitKey, number>
+export type PersonUsage = Record<LimitKey, number>
+export type MyLimits = { canCreate: boolean; staff: boolean; limits: PersonLimits; used: PersonUsage }
+export type UserLimits = { defaults: PersonLimits; own: Record<LimitKey, number | null>; used: PersonUsage; staff: boolean }
 export type NotificationPref = { event: 'backup' | 'crash' | 'invite' | 'update' | 'login' | 'node'; email: boolean; push: boolean; discord: boolean }
 export type QuietHours = { from: string; to: string; tz: string }
 export type NotificationSettings = { prefs: NotificationPref[]; webhookUrl: string | null; quietHours: QuietHours | null; weeklySummary: boolean }
