@@ -30,6 +30,15 @@ export async function nodeUrl(nodeId: string) {
   return String(n.api_url).replace(/\/+$/, '')
 }
 
+export const wsPermissions = (perms: string[]) => {
+  const out = new Set<string>(['websocket.connect'])
+  if (perms.includes('console.send')) out.add('control.console')
+  if (perms.includes('power.start')) out.add('control.start')
+  if (perms.includes('power.restart')) out.add('control.restart')
+  if (perms.includes('power.stop') || perms.includes('power.kill')) out.add('control.stop')
+  return [...out]
+}
+
 type Minted = { token: string; path: string; expires_at: number }
 
 export async function mint(a: Access, kind: 'websocket' | 'download' | 'backup_download' | 'upload', extra: { permissions?: string[]; file?: string; backup?: string; ttl?: number } = {}) {
