@@ -337,9 +337,10 @@ export async function sampleUsage(now = Date.now()) {
     const st = await load(r.uuid).catch(() => null)
     if (!st) continue
     const s = stats(r.uuid, st, now)
+    const before = stats(r.uuid, st, now - 60_000)
     const at = new Date(Math.floor(now / 60_000) * 60_000)
     await sql`insert into usage_samples (server_id, at, cpu_pct, cpu_peak, mem_mib, disk_mib, rx_bytes, tx_bytes, players)
-      values (${r.id}, ${at}, ${s.cpu_absolute}, ${s.cpu_absolute * 1.2}, ${Math.round(s.memory_bytes / 1048576)}, ${Math.round(s.disk_bytes / 1048576)}, ${s.network.rx_bytes}, ${s.network.tx_bytes}, ${online(r.uuid, st, now).length})
+      values (${r.id}, ${at}, ${s.cpu_absolute}, ${s.cpu_absolute * 1.2}, ${Math.round(s.memory_bytes / 1048576)}, ${Math.round(s.disk_bytes / 1048576)}, ${Math.max(0, s.network.rx_bytes - before.network.rx_bytes)}, ${Math.max(0, s.network.tx_bytes - before.network.tx_bytes)}, ${online(r.uuid, st, now).length})
       on conflict (server_id, at) do nothing`
   }
   await sql`update nodes set last_seen_at = now() where not maintenance`
