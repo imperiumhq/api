@@ -3,7 +3,7 @@ import { daemonFor } from '../daemon/client'
 import { sql } from './db'
 import { ApiError, bad } from './http'
 import { ONLINE } from './nodes'
-import { abandon, begin, explain, presign, sentParts, StorageError, type Bucket, type Fault } from './s3'
+import { abandon, begin, complete, explain, look, presign, putPart, read, remove, sentParts, StorageError, whole, type Bucket, type Fault } from './s3'
 import type { Destination } from './storage'
 
 type Probe = { now?: number; steps?: { step?: string; ok?: boolean; fault?: Fault | null; date?: string | null }[] }
@@ -12,14 +12,23 @@ const MINUTE = 60_000
 const names = ['write', 'read', 'delete'] as const
 
 async function fromPanel(b: Bucket, key: string): Promise<string | null> {
+  const note = 'imperium storage test'
   let id = ''
+  let made = false
   try {
     id = await begin(b, key)
-    await sentParts(b, key, id)
-    await abandon(b, key, id)
+    await putPart(b, key, id, 1, new TextEncoder().encode(note))
+    await complete(b, key, id, await sentParts(b, key, id))
+    made = true
+    id = ''
+    const there = await look(b, key)
+    const again = there && (await look(b, key, there.version))
+    if (!there || !again || !whole(there, note.length, 1) || (await read(b, key, again.version && there.version)) !== note) throw new StorageError({ kind: 'http', status: 502, code: 'WrongContent' })
+    await remove(b, key, there.version)
     return null
   } catch (e) {
     if (id) await abandon(b, key, id).catch(() => {})
+    if (made) await remove(b, key).catch(() => {})
     if (e instanceof StorageError) return explain(e.fault, b)
     throw e
   }
