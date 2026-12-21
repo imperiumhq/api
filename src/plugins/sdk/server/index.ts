@@ -1,6 +1,6 @@
-import type { Capabilities, JobSpec, PanelMethod, PluginUser, WaitState } from './protocol'
+import type { Capabilities, JobSpec, PanelMethod, PlayerActionInput, PluginUser, ProviderPlayer, WaitState } from './protocol'
 
-export type { PluginUser } from './protocol'
+export type { PlayerActionInput, PluginUser, ProviderPlayer, ProviderTarget } from './protocol'
 
 export type Db = { query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]> }
 
@@ -138,11 +138,18 @@ export type Job = JobSpec & { run(ctx: Context): unknown | Promise<unknown> }
 
 export type EventHandler = (payload: any, ctx: Context) => unknown | Promise<unknown>
 
+export type PlayersProvider = {
+  list(server: string, ctx: Context): ProviderPlayer[] | Promise<ProviderPlayer[]>
+  actions?: string[]
+  action?(server: string, input: PlayerActionInput, ctx: Context): void | { command?: string } | Promise<void | { command?: string }>
+}
+
 export type PluginDefinition = {
   routes?: (r: Routes) => void
   migrations?: string[]
   jobs?: Job[]
   events?: Record<string, EventHandler>
+  players?: PlayersProvider
   start?: (ctx: Context) => unknown | Promise<unknown>
 }
 

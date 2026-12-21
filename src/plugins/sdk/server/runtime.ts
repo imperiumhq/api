@@ -221,6 +221,7 @@ async function main() {
     process.exit(1)
   }
 
+  const actions = def.players && Array.isArray(def.players.actions) ? def.players.actions.filter((a) => typeof a === 'string' && /^[a-z_]{1,32}$/.test(a)) : []
   const handle = async (m: HostCall) => {
     try {
       let value: unknown = null
@@ -232,6 +233,18 @@ async function main() {
       } else if (m.kind === 'event') {
         const h = events[m.event]
         if (h) await h(m.payload, makeContext(m.ctx, null))
+      } else if (m.kind === 'players') {
+        const pr = def.players
+        if (!pr) throw new PluginError('not_found', 'This plugin does not provide players.')
+        const c = makeContext(m.ctx, m.user)
+        if (m.op === 'list') {
+          const list = await pr.list(m.server, c)
+          if (!Array.isArray(list)) throw new PluginError('bad_response', 'players.list must return a list.')
+          value = list
+        } else {
+          if (!pr.action || !actions.includes(m.input.action)) throw new PluginError('unsupported', `This plugin cannot ${m.input.action} players.`)
+          value = (await pr.action(m.server, m.input, c)) ?? {}
+        }
       }
       send({ t: 'reply', id: m.id, ok: true, value })
     } catch (e) {
@@ -257,7 +270,7 @@ async function main() {
     () => process.exit(2),
   )
 
-  send({ t: 'hello', protocol: PROTOCOL, migrations, jobs: [...jobs.values()].map((j) => (j.cron !== undefined ? { id: j.id, cron: j.cron.trim(), ...(j.timezone ? { timezone: j.timezone } : {}) } : { id: j.id, every: String(j.every) })), events: Object.keys(events), routes: router.entries.length > 0 })
+  send({ t: 'hello', protocol: PROTOCOL, migrations, jobs: [...jobs.values()].map((j) => (j.cron !== undefined ? { id: j.id, cron: j.cron.trim(), ...(j.timezone ? { timezone: j.timezone } : {}) } : { id: j.id, every: String(j.every) })), events: Object.keys(events), routes: router.entries.length > 0, players: def.players && typeof def.players.list === 'function' ? { actions: typeof def.players.action === 'function' ? actions : [] } : null })
   if (def.start) {
     try {
       await def.start(makeContext('start', null))

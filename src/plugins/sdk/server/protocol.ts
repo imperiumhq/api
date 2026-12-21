@@ -21,12 +21,22 @@ export type RpcError = { code: string; message: string; status?: number }
 
 export type JobSpec = { id: string; every?: string; cron?: string; timezone?: string }
 
-export type Hello = { t: 'hello'; protocol: number; migrations: string[]; jobs: JobSpec[]; events: string[]; routes: boolean }
+export type ProviderPlayer = { name: string; id?: string; ping?: number; time?: number; x?: number; y?: number; z?: number; world?: string; identifiers?: Record<string, string> }
+
+export type ProviderTarget = { name: string; gameId: string; identifiers: Record<string, string> }
+
+export type PlayerActionInput = { action: string; player: ProviderTarget; reason?: string; text?: string; duration?: number }
+
+export type PlayersHello = { actions: string[] }
+
+export type Hello = { t: 'hello'; protocol: number; migrations: string[]; jobs: JobSpec[]; events: string[]; routes: boolean; players?: PlayersHello | null }
 
 export type HostCall =
   | { t: 'call'; id: number; kind: 'route'; ctx: string; req: RouteRequest }
   | { t: 'call'; id: number; kind: 'job'; ctx: string; job: string }
   | { t: 'call'; id: number; kind: 'event'; ctx: string; event: string; payload: unknown }
+  | { t: 'call'; id: number; kind: 'players'; ctx: string; op: 'list'; server: string; user: PluginUser | null }
+  | { t: 'call'; id: number; kind: 'players'; ctx: string; op: 'action'; server: string; input: PlayerActionInput; user: PluginUser | null }
 
 export type Reply = { t: 'reply'; id: number; ok: true; value: unknown } | { t: 'reply'; id: number; ok: false; error: RpcError }
 
