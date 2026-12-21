@@ -59,7 +59,7 @@ const USERNAME = /^[a-zA-Z0-9_.-]{2,32}$/
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 users.get('/admin/users', async (c) => {
-  const { limit, cursor } = paging(c)
+  const { limit, cursor } = paging(c, 500)
   const status = c.req.query('status') || null
   if (status && !['suspended', 'admin', 'active'].includes(status)) throw bad('status must be active, suspended or admin.', 'status')
   const rows = await select(null, cursor, like(c.req.query('q')), status, limit + 1)

@@ -59,7 +59,7 @@ async function find(c: Context) {
 const STATUSES = ['active', 'installing', 'install_failed', 'reinstall_failed', 'suspended', 'restoring', 'transferring']
 
 servers.get('/admin/servers', async (c) => {
-  const { limit, cursor } = paging(c)
+  const { limit, cursor } = paging(c, 500)
   const status = c.req.query('status') || null
   if (status && !STATUSES.includes(status)) throw bad(`status must be one of ${STATUSES.join(', ')}.`, 'status')
   const rows = await select(null, cursor, like(c.req.query('q')), optId(c.req.query('node'), 'node'), optId(c.req.query('owner'), 'owner'), status, limit + 1)
