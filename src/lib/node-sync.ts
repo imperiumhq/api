@@ -13,7 +13,7 @@ import { hook } from './webhooks'
 
 type Stats = { cpu_absolute?: unknown; memory_bytes?: unknown; disk_bytes?: unknown; uptime_ms?: unknown; network?: { rx_bytes?: unknown; tx_bytes?: unknown } }
 export type NodeServer = { uuid?: string; state?: string; install_error?: string | null; stats?: Stats; install?: string | null }
-type System = { version?: unknown; features?: unknown; container_runtime?: unknown; host?: unknown; sftp?: unknown }
+type System = { version?: unknown; features?: unknown; container_runtime?: unknown; allowed_mounts?: unknown; host?: unknown; sftp?: unknown }
 
 const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v)
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null)
@@ -137,6 +137,8 @@ async function cameBack(db: Sql, id: string) {
   })
 }
 
+export const foldersOf = (v: unknown) => (Array.isArray(v) ? v.filter((p): p is string => typeof p === 'string' && p.startsWith('/') && p.length <= 4096).slice(0, 100) : null)
+
 export async function syncNode(db: Sql, id: string, now = new Date()): Promise<number | null> {
   let list: NodeServer[]
   let sys: System
@@ -153,7 +155,8 @@ export async function syncNode(db: Sql, id: string, now = new Date()): Promise<n
   const version = short(sys.version, 64)
   const host = hostFacts(sys.host)
   const sftp = sftpFacts(sys.sftp)
-  const facts = { selfUpdate: features.includes('self-update'), features, ...(typeof sys.container_runtime === 'boolean' ? { containerRuntime: sys.container_runtime } : {}), ...(host ? { host } : {}), ...(sftp ? { sftp } : {}) }
+  const allowedMounts = foldersOf(sys.allowed_mounts)
+  const facts = { selfUpdate: features.includes('self-update'), features, ...(typeof sys.container_runtime === 'boolean' ? { containerRuntime: sys.container_runtime } : {}), ...(host ? { host } : {}), ...(sftp ? { sftp } : {}), ...(allowedMounts ? { allowedMounts } : {}) }
   const [was] = await db`select facts from nodes where id = ${id}`
   await db`update nodes set last_seen_at = now(), daemon_version = coalesce(${version}, daemon_version), facts = facts || ${facts} where id = ${id}`
   await cameBack(db, id)

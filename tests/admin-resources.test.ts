@@ -152,7 +152,9 @@ describe('nodes', () => {
     expect((await sql`select alias from allocations where node_id = ${other.id}`)[0].alias).toBe(null)
     expect((await api('PATCH', `/admin/nodes/${w.node}/allocations`, { cookie, body: { ids, alias: 'not a host' } })).status).toBe(422)
     expect((await api('PATCH', `/admin/nodes/${w.node}/allocations`, { cookie, body: { ids } })).status).toBe(422)
-    expect((await api('GET', '/admin/resource-options', { cookie })).data.nodes).toContainEqual({ id: other.id, name: 'Other', mounts: null })
+    expect((await api('GET', '/admin/resource-options', { cookie })).data.nodes).toContainEqual({ id: other.id, name: 'Other', mounts: null, allowed: null })
+    await sql`update nodes set facts = ${{ features: ['mounts'], allowedMounts: ['/srv/maps'] }} where id = ${other.id}`
+    expect((await api('GET', '/admin/resource-options', { cookie })).data.nodes).toContainEqual({ id: other.id, name: 'Other', mounts: true, allowed: ['/srv/maps'] })
   })
 
   test('a range of ports is removed except for the ones in use', async () => {

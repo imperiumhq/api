@@ -1,9 +1,15 @@
 import { expect, test } from 'bun:test'
 import { crashInput, crashText } from '../src/lib/crashes'
 import { nodeSays } from '../src/lib/node-says'
-import { hostFacts, installEnd } from '../src/lib/node-sync'
+import { foldersOf, hostFacts, installEnd } from '../src/lib/node-sync'
 import { rightsOf, splitName } from '../src/lib/sftp'
 import { forgetCounters, traffic } from '../src/lib/usage'
+
+test('allowed folders are paths, or unknown', () => {
+  expect(foldersOf(['/srv/maps', 5, 'relative', '/mnt'])).toEqual(['/srv/maps', '/mnt'])
+  expect(foldersOf([])).toEqual([])
+  expect(foldersOf(undefined)).toBeNull()
+})
 
 test('an install only counts as done when the node says so', () => {
   const s = (install: string | null, state = 'offline', install_error: string | null = null) => ({ state, install, install_error })

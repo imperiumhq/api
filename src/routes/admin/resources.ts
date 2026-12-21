@@ -20,7 +20,7 @@ resources.get('/admin/resource-options', async (c) => {
     sql`select id::text, name, game, software from templates order by game, name`,
     sql`select id::text, name from locations order by name`,
   ])
-  return c.json({ nodes: nodes.map((n: any) => ({ id: n.id, name: n.name, mounts: featuresOf(n.facts)?.includes('mounts') ?? null })), templates, locations })
+  return c.json({ nodes: nodes.map((n: any) => ({ id: n.id, name: n.name, mounts: featuresOf(n.facts)?.includes('mounts') ?? null, allowed: Array.isArray(n.facts?.allowedMounts) ? n.facts.allowedMounts : null })), templates, locations })
 })
 
 const items = (b: Record<string, unknown>, key: string) => list(Array.isArray(b) ? b : b[key], key)
