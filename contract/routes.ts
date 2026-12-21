@@ -221,6 +221,7 @@ export const settings = [
 
 export const admin = [
   r('GET', '/admin/overview', 'admin.overview'),
+  r('GET', '/admin/live', 'admin.servers', 'both', 'GET /api/servers'),
   r('GET', '/admin/setup', 'admin'),
   r('PUT', '/admin/setup', 'admin'),
   r('GET', '/admin/audit', 'admin.audit'),

@@ -1,9 +1,14 @@
 import { Hono } from 'hono'
-import { admin as requireAdmin } from '../../lib/auth'
+import type { AdminPermission } from '../../../contract/permissions'
+import type { AdminLive, LiveRow } from '../../../contract/types'
+import { admin as requireAdmin, me } from '../../lib/auth'
 import { sql } from '../../lib/db'
 import { bad, body, str } from '../../lib/http'
 import { mails, rendered } from '../../lib/mail'
 import { ONLINE, usage } from '../../lib/nodes'
+import { everyServer, liveRow, problems, silentNodes, tally, worthSaying } from '../../lib/panel-live'
+import { myAdminRole } from '../../lib/roles'
+import { keyAllows } from '../../lib/scopes'
 import { publicSettings, sendMail, updateSettings } from '../../lib/settings'
 import { checkAttribution } from './branding'
 import { audit, iso, like, pageOf, paging } from './common'
@@ -22,16 +27,22 @@ const auditRow = (r: any) => ({
 })
 
 panel.get('/admin/overview', async (c) => {
-  const [[users], statuses, nodes, used, recent] = await Promise.all([
+  const who = me(c)
+  const auth = c.get('auth')!
+  const role = who.admin ? null : await myAdminRole(who.id)
+  const may = (perm: AdminPermission | 'admin') => keyAllows(auth, perm) && (!role || (perm !== 'admin' && role.permissions.includes(perm)))
+  const [[users], statuses, nodes, used, recent, every] = await Promise.all([
     sql`select count(*)::int as total, count(*) filter (where suspended_at is not null)::int as suspended, count(*) filter (where admin)::int as admins from users`,
     sql`select coalesce(status, 'active') as status, count(*)::int as n from servers group by 1`,
     sql`
-    select n.id::text, n.name, n.fqdn, n.maintenance, n.daemon_version, n.memory_mib, n.memory_over, n.disk_mib, n.disk_over, n.last_seen_at,
+    select n.id::text, n.name, n.fqdn, n.maintenance, n.token_enc is not null as linked, n.daemon_version, n.memory_mib, n.memory_over, n.disk_mib, n.disk_over, n.last_seen_at,
       n.last_seen_at > now() - ${ONLINE}::interval as online, l.name as location
     from nodes n left join locations l on l.id = n.location_id order by n.name`,
     usage(),
     sql`select a.id::text, a.actor_id::text, u.username, a.action, a.target, a.before, a.after, host(a.ip) as ip, a.created_at from audit_log a left join users u on u.id = a.actor_id order by a.id desc limit 10`,
+    everyServer(),
   ])
+  const live = tally(every.rows.map((r) => liveRow(r, every.snaps, every.players)))
   const byStatus: Record<string, number> = { active: 0, installing: 0, install_failed: 0, reinstall_failed: 0, suspended: 0, restoring: 0, transferring: 0 }
   let total = 0
   for (const s of statuses) {
@@ -40,7 +51,8 @@ panel.get('/admin/overview', async (c) => {
   }
   return c.json({
     users,
-    servers: { total, byStatus },
+    servers: { total, byStatus, live: live.counts, players: live.players },
+    problems: await problems(every, may),
     nodes: {
       total: nodes.length,
       online: nodes.filter((n: { online: boolean }) => n.online).length,
@@ -52,6 +64,7 @@ panel.get('/admin/overview', async (c) => {
           fqdn: n.fqdn,
           location: n.location,
           online: !!n.online,
+          linked: n.linked,
           maintenance: n.maintenance,
           version: n.daemon_version,
           lastSeenAt: iso(n.last_seen_at),
@@ -63,6 +76,18 @@ panel.get('/admin/overview', async (c) => {
     },
     audit: recent.map(auditRow),
   })
+})
+
+panel.get('/admin/live', async (c) => {
+  const every = await everyServer()
+  const silent = silentNodes(every)
+  const quiet = new Set(silent)
+  const servers: LiveRow[] = []
+  for (const r of every.rows) {
+    const l = liveRow(r, every.snaps, every.players)
+    if (worthSaying(l, quiet.has(r.node))) servers.push(l)
+  }
+  return c.json({ at: new Date().toISOString(), total: every.rows.length, newest: every.rows[0]?.id ?? null, silent, servers } satisfies AdminLive)
 })
 
 panel.get('/admin/settings', async (c) => c.json(await publicSettings()))

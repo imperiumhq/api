@@ -62,6 +62,7 @@ const reads = [
   'GET /servers/:id/usage',
   'GET /servers/:id/plugins',
   'GET /admin/overview',
+  'GET /admin/live',
   'GET /admin/settings',
   'GET /admin/users',
   'GET /admin/servers',
