@@ -6,7 +6,8 @@ import { serviceIdentity } from '../src/plugins/identity'
 import { panelCall, waitStep } from '../src/plugins/panel'
 import { getPlugin } from '../src/plugins/registry'
 import { detectGame } from '../src/plugins/scope'
-import { runJob } from '../src/plugins/supervisor'
+import { runDueJobs, runJob } from '../src/plugins/supervisor'
+import { seal, token } from '../src/lib/crypto'
 import { api, app, calls, reply, signIn, user, world } from './helpers'
 import { fakeNetwork, manifest, pkg, registrySign, upload } from './plugin-kit'
 
@@ -29,14 +30,18 @@ export default {
       }))
     })
   },
-  jobs: [{ id: 'work', every: '1m', run: async (ctx) => {
+  jobs: [{ id: 'nightly', cron: '30 4 * * *', timezone: 'Europe/Berlin', run: async (ctx) => { await ctx.kv.set('nightly', true) } }, { id: 'work', every: '1m', run: async (ctx) => {
     await ctx.kv.set('caps', await ctx.panel.capabilities())
     const plan = (await ctx.kv.get('plan')) ?? []
     const results = []
     for (const step of plan) results.push(await attempt(() => ctx.panel.call(step.method, step.params ?? {})))
     await ctx.kv.set('results', results)
   } }],
-  events: { 'server.started': async (e, ctx) => { await ctx.kv.set('started', e) } },
+  events: {
+    'server.started': async (e, ctx) => { await ctx.kv.set('started', e) },
+    'server.installed': async (e, ctx) => { await ctx.kv.set('installed', e) },
+    'server.crashed': async (e, ctx) => { await ctx.kv.set('crashed', e) },
+  },
 }
 `
 
@@ -402,5 +407,57 @@ describe('capabilities', () => {
     expect(bg.value.background).toBe(true)
     expect(bg.value.methods).not.toContain('console.socket')
     expect(bg.value.methods).toContain('servers.list')
+  })
+})
+
+describe('daemon events', () => {
+  test('installs and crashes reported by the node reach scoped plugins', async () => {
+    const { w, rust } = await setup(BASE)
+    const secret = token()
+    await sql`update nodes set token_enc = ${await seal(secret)} where id = ${w.node}`
+    const [n] = await sql`select uuid::text from nodes where id = ${w.node}`
+    const headers = { authorization: `Bearer ${n.uuid}.${secret}` }
+    const kv = async (key: string) => (await sql`select value from plugin_kv where plugin_id = 'acme.notes' and key = ${key}`)[0]?.value
+    expect((await api('POST', `/daemon/servers/${w.server.uuid}/install`, { headers, body: { ok: true } })).status).toBe(200)
+    await settled()
+    expect(await kv('installed')).toBeUndefined()
+    await api('POST', `/daemon/servers/${rust.uuid}/install`, { headers, body: { ok: false, error: 'steamcmd failed' } })
+    await settled()
+    expect(await kv('installed')).toMatchObject({ server: 'rust0001', uuid: rust.uuid, name: 'Rust main', ok: false, reinstall: false, error: 'steamcmd failed' })
+    const crash = { server: rust.uuid, file: 'crash-1.log', reason: 'Segfault', exit_code: 139 }
+    expect((await api('POST', '/daemon/crashes', { headers, body: crash })).status).toBe(201)
+    await settled()
+    expect(await kv('crashed')).toMatchObject({ server: 'rust0001', file: 'crash-1.log', reason: 'Segfault', exitCode: 139, oomKilled: false })
+    await sql`delete from plugin_kv where key = 'crashed'`
+    await api('POST', '/daemon/crashes', { headers, body: crash })
+    await settled()
+    expect(await kv('crashed')).toBeUndefined()
+  })
+})
+
+describe('cron jobs', () => {
+  test('run on their schedule in their timezone', async () => {
+    await setup(BASE)
+    const jobs = await sql`select job, every_ms::int, cron, timezone, next_run_at from plugin_jobs order by job`
+    expect(jobs.map((j: any) => [j.job, j.every_ms, j.cron, j.timezone])).toEqual([['nightly', 0, '30 4 * * *', 'Europe/Berlin'], ['work', 60_000, null, null]])
+    const next = new Date(jobs[0].next_run_at)
+    expect(next.getTime()).toBeGreaterThan(Date.now())
+    expect(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' }).format(next)).toBe('04:30')
+    await sql`update plugin_jobs set next_run_at = now() - interval '1 second' where job = 'nightly'`
+    expect(await runDueJobs()).toBe(1)
+    expect((await sql`select value from plugin_kv where key = 'nightly'`)[0].value).toBe(true)
+    const [after] = await sql`select next_run_at, last_error from plugin_jobs where job = 'nightly'`
+    expect(after.last_error).toBeNull()
+    expect(new Date(after.next_run_at).getTime()).toBe(next.getTime())
+  })
+
+  test('bad schedules stop the plugin from starting', async () => {
+    const a = await boss()
+    for (const job of [`{ id: 'x', cron: '61 * * * *', run() {} }`, `{ id: 'x', cron: '0 4 * * *', every: '1h', run() {} }`, `{ id: 'x', cron: '0 4 * * *', timezone: 'Mars/Olympus', run() {} }`, `{ id: 'x', every: '1h', timezone: 'UTC', run() {} }`]) {
+      await sql`delete from plugins`
+      await upload(a.cookie, pkg(manifest({ permissions: BASE, server: 'server.js' }), { 'server.js': `export default { jobs: [${job}] }` }))
+      const e = await api('POST', '/admin/plugins/acme.notes/enable', { cookie: a.cookie })
+      expect(e.status, job).not.toBe(200)
+    }
   })
 })
