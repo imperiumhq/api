@@ -3,6 +3,7 @@ import { admin as requireAdmin } from '../../lib/auth'
 import { sql } from '../../lib/db'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
 import { imageList } from '../../lib/eggs'
+import { lastPlayers, liveOf, snapshots } from '../../lib/live'
 import { fits } from '../../lib/nodes'
 import { pushSpec } from '../../lib/spec'
 import { claim, ensureFree } from '../../lib/work'
@@ -65,7 +66,9 @@ servers.get('/admin/servers', async (c) => {
   if (status && !STATUSES.includes(status)) throw bad(`status must be one of ${STATUSES.join(', ')}.`, 'status')
   const rows = await select(null, cursor, like(c.req.query('q')), optId(c.req.query('node'), 'node'), optId(c.req.query('owner'), 'owner'), status, limit + 1)
   const page = pageOf(rows, limit)
-  return c.json({ items: page.items.map(serverRow), next: page.next })
+  if (c.req.query('live') !== '1') return c.json({ items: page.items.map(serverRow), next: page.next })
+  const [snaps, players] = await Promise.all([snapshots(page.items.map((r: any) => r.node_id)), lastPlayers(page.items.map((r: any) => r.id))])
+  return c.json({ items: page.items.map((r: any) => ({ ...serverRow(r), live: { ...liveOf(snaps, r.node_id, r.uuid), players: players.get(r.id) ?? 0 } })), next: page.next })
 })
 
 const limitKeys = { memoryMiB: 'memory_mib', swapMiB: 'swap_mib', diskMiB: 'disk_mib', cpuPct: 'cpu_pct', databases: 'database_limit', backups: 'backup_limit', ports: 'port_limit' } as const
