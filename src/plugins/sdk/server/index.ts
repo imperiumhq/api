@@ -19,7 +19,9 @@ export type { WaitState } from './protocol'
 
 export type Variable = { env: string; name: string; description: string; value: string; default: string; rules: string; required: boolean; editable: boolean; viewable?: boolean }
 
-export type Startup = { startup: string; templateStartup: string; image: string; images: { label: string; image: string }[]; memoryMiB: number; variables: Variable[] }
+export type InstallScript = { image: string | null; entrypoint: string | null; script: string | null; readOnly: true }
+
+export type Startup = { startup: string; templateStartup: string; image: string; images: { label: string; image: string }[]; memoryMiB: number; variables: Variable[]; install: InstallScript }
 
 export type FileEntry = { name: string; path: string; directory: boolean; size: number; modified: string | null; mode: string | null }
 export type FileStat = FileEntry

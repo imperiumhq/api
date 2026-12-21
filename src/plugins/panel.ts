@@ -1,6 +1,7 @@
 import type { Hono } from 'hono'
 import { INTERNAL, type Auth } from '../lib/auth'
 import { ApiError, bad, str } from '../lib/http'
+import { sql } from '../lib/db'
 import { cleanPath } from '../routes/files'
 import { isService } from './identity'
 import type { PluginRow } from './registry'
@@ -233,6 +234,11 @@ export async function panelCall(row: PluginRow, method: PanelMethod, params: P, 
       return writeBytes(p, auth)
     case 'game.rcon':
       return gameRcon(row, facts, p, auth)
+    case 'servers.startup.get': {
+      const r = await request(routes[method]!(p), auth)
+      const [t] = await sql`select t.install_image, t.install_entry, t.install_script from servers s join templates t on t.id = s.template_id where s.id = ${facts.pk}`
+      return { ...r, install: { image: t?.install_image ?? null, entrypoint: t?.install_entry ?? null, script: t?.install_script ?? null, readOnly: true } }
+    }
   }
   return request(routes[method]!(p), auth, method.startsWith('players.') ? opts : {})
 }
