@@ -89,5 +89,5 @@ Still to do:
 
 1. Swap the mock in the Vue panel for API calls page by page. The mock stays as the demo fallback.
 2. The daemon has to call `POST /daemon/servers/:uuid/transfer` from the target node when a transfer ends. Today it does not report back, so transfers stay `transferring` until it does.
-3. SMTP sending. The setting exists, but only Resend sends today.
+3. ✅ SMTP sending, with STARTTLS or TLS and certificate checks.
 4. Rate limits live in memory, so they reset on restart and are not shared between API processes.

@@ -62,7 +62,8 @@ Without mail set up, verify, reset and invite links are printed to the console s
 | `SEED_LOCATION`, `SEED_LOCATION_NAME` | The seeded location. Defaults to `local` / Local. |
 | `LICENSE_PUBLIC_KEY` | Ed25519 public key (SPKI, base64) that Enterprise licenses are checked against. Release builds bake it in; empty means no license is accepted. |
 | `DATA_DIR` | Where installed plugin and theme packages are kept, under `plugins/`. Defaults to `./data`. |
-| `PLUGIN_SANDBOX` | `auto` (default) runs plugin server code inside bubblewrap (`bwrap`) and refuses untrusted plugin code when it is missing. `bwrap` always requires it. `off` runs plugin code as a plain process, for development only. |
+| `PLUGIN_SANDBOX` | `auto` (default) runs plugin server code in the plugin runner when `PLUGIN_RUNNER_SOCKET` is set, otherwise inside bubblewrap (`bwrap`), and refuses untrusted plugin code when neither works. `bwrap` always requires it. `off` runs plugin code as a plain process, for development only. |
+| `PLUGIN_RUNNER_SOCKET` | The Unix socket of the plugin runner, a second container from the same image that runs `bun /runner/runner/main.ts` with no network, no secrets and a read-only disk. The installer sets it up. `tests/sandbox/run.sh` proves the isolation. |
 | `PLUGINS_VERIFIED_ONLY` | `1` forces "Only allow verified plugins" on, so admins cannot turn it off. For Imperium Cloud. |
 | `PLUGIN_REVOCATION_URL` | Where to fetch the registry's signed `revoked.json` once a day. `off` turns the check off for air-gapped panels. Defaults to the latest `imperiumhq/registry` release. |
 | `PLUGIN_REGISTRY_URL` | Base URL for `{"registry":"<id>","version":"<v>"}` installs. Defaults to `https://github.com/imperiumhq/registry/releases/download`. |
@@ -95,7 +96,7 @@ If a panel has no admin, the API prints a one-time setup code when it starts, an
 
 ## Plugins and themes
 
-Admins install `.imp` packages with `POST /api/admin/plugins` (upload or https link), review the permissions, then turn them on. Plugin server code runs in its own Bun subprocess, sandboxed with bubblewrap, with a stripped environment and its own Postgres role that can only reach the schema `plugin_<id>`. The database user in `DATABASE_URL` therefore needs `CREATEROLE`. The plugin SDK lives in [imperiumhq/plugins](https://github.com/imperiumhq/plugins); `src/plugins/sdk` is a copy made by `scripts/sync-plugin-sdk.sh`.
+Admins install `.imp` packages with `POST /api/admin/plugins` (upload or https link), review the permissions, then turn them on. Plugin server code runs in its own Bun process, sandboxed in the plugin runner or with bubblewrap, with a stripped environment and its own Postgres role that can only reach the schema `plugin_<id>`. The database user in `DATABASE_URL` therefore needs `CREATEROLE`. The plugin SDK lives in [imperiumhq/plugins](https://github.com/imperiumhq/plugins); `src/plugins/sdk` is a copy made by `scripts/sync-plugin-sdk.sh`.
 
 Packages are checked against the Imperium registry's signing keys, which are pinned in `src/plugins/keys.ts`, on install and on every start. A package is verified, unverified (no signature) or invalid (refused). `PUT /api/admin/plugins/policy` turns "Only allow verified plugins" on or off. Once a day the panel fetches the registry's signed `revoked.json` and turns off any revoked plugin; this is the only outbound call the plugin system makes on its own, and `PLUGIN_REVOCATION_URL=off` stops it. The registry key in `keys.ts` today is a test key that is only trusted under `NODE_ENV=test`; the real key is added before plugins ship.
 
