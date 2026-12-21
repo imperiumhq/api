@@ -5,6 +5,7 @@ import { sql } from '../../lib/db'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
 import { publicHost, publicUrl } from '../../lib/remote'
 import { access, log, type Access } from '../../lib/servers'
+import { ensureFree } from '../../lib/work'
 import { daemon, ensureDir, idParam, ip, iso, oneOf } from './common'
 
 export const imports = new Hono()
@@ -169,6 +170,7 @@ imports.post('/servers/:id/imports', async (c) => {
   }
   const url = (await publicUrl(str(b.url, 'url', { max: 2048 }))).toString()
   const extract = b.extract === undefined ? archive.test(new URL(url).pathname) : bool(b.extract, 'extract')
+  await ensureFree(a.server.id)
   const [busy] = await sql`select 1 from imports where server_id = ${a.server.id} and status in ('queued', 'running')`
   if (busy) throw conflict('Another import is still running. Wait for it or cancel it first.')
   const [row] = await sql`insert into imports (server_id, source_url, target_dir, overwrite, status) values (${a.server.id}, ${url}, ${target}, ${overwrite}, 'running') returning id::text`

@@ -5,6 +5,7 @@ import { bad, body, bool, conflict, forbidden, notFound, str } from '../lib/http
 import { relayLink, relayUrl } from '../lib/relay'
 import { daemonOf, mint } from '../lib/server-view'
 import { access, log, type Access } from '../lib/servers'
+import { ensureFree } from '../lib/work'
 import { HOLD } from './files'
 
 export { backupHold, createBackup, resumeBackups } from '../lib/backups'
@@ -115,6 +116,7 @@ backups.delete('/servers/:id/backups/:backup', async (c) => {
   }
   if (r.completed_at === null && r.task) throw conflict('This backup is still being made. Wait for it to finish.')
   if (r.restore_state === 'running') throw conflict('This backup is being restored. Wait for it to finish.')
+  await ensureFree(a.server.id)
   await removeBackup(r)
   await log(a, 'backup.delete', r.name, { backup: r.id, forced: r.locked })
   return c.json({ ok: true })

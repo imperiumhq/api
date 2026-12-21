@@ -5,6 +5,7 @@ import { ApiError, bad, body, bool, int, notFound, str } from '../lib/http'
 import { relayUrl } from '../lib/relay'
 import { allow, camel, daemonOf, mint, raw } from '../lib/server-view'
 import { access, log, type Access } from '../lib/servers'
+import { ensureFree } from '../lib/work'
 
 export const files = new Hono()
 
@@ -67,6 +68,7 @@ files.get('/servers/:id/files/contents', async (c) => {
 
 files.put('/servers/:id/files/contents', async (c) => {
   const a = await access(c, 'files.write')
+  await ensureFree(a.server.id, { writes: true })
   const b = await body<Record<string, unknown>>(c)
   const file = cleanPath(b.file, 'file')
   if (file === '/') throw bad("file can't be the server's folder itself.", 'file')
@@ -90,6 +92,7 @@ export function decodeBase64(v: unknown, field: string, max = MAX_BYTES) {
 
 files.put('/servers/:id/files/bytes', async (c) => {
   const a = await access(c, 'files.write')
+  await ensureFree(a.server.id, { writes: true })
   const b = await body<Record<string, unknown>>(c)
   const file = cleanPath(b.file, 'file')
   if (file === '/') throw bad("file can't be the server's folder itself.", 'file')
@@ -101,6 +104,7 @@ files.put('/servers/:id/files/bytes', async (c) => {
 
 files.post('/servers/:id/files/upload-url', async (c) => {
   const a = await access(c, 'files.write')
+  await ensureFree(a.server.id, { writes: true })
   const b = await body<Record<string, unknown>>(c)
   const directory = cleanPath(b.directory ?? b.path, 'directory', '/')
   const m = await mint(a, 'upload')
@@ -121,6 +125,7 @@ files.get('/servers/:id/files/download-url', async (c) => {
 
 files.post('/servers/:id/files/folder', async (c) => {
   const a = await access(c, 'files.write')
+  await ensureFree(a.server.id, { writes: true })
   const b = await body<Record<string, unknown>>(c)
   const path = cleanPath(b.path ?? b.root, 'path', '/')
   const name = plainName(b.name, 'name')
@@ -132,6 +137,7 @@ files.post('/servers/:id/files/folder', async (c) => {
 
 files.put('/servers/:id/files/rename', async (c) => {
   const a = await access(c, 'files.write')
+  await ensureFree(a.server.id, { writes: true })
   const b = await body<Record<string, unknown>>(c)
   const root = cleanPath(b.root, 'root', '/')
   const items = list(b.files, 'files').map((f, i) => {
@@ -147,6 +153,7 @@ files.put('/servers/:id/files/rename', async (c) => {
 
 files.post('/servers/:id/files/copy', async (c) => {
   const a = await access(c, 'files.write')
+  await ensureFree(a.server.id, { writes: true })
   const b = await body<Record<string, unknown>>(c)
   const location = cleanPath(b.location ?? b.file, 'location')
   if (location === '/') throw bad("location can't be the server's folder itself.", 'location')
@@ -158,6 +165,7 @@ files.post('/servers/:id/files/copy', async (c) => {
 
 files.post('/servers/:id/files/chmod', async (c) => {
   const a = await access(c, 'files.write')
+  await ensureFree(a.server.id, { writes: true })
   const b = await body<Record<string, unknown>>(c)
   const root = cleanPath(b.root, 'root', '/')
   const items = list(b.files, 'files').map((f, i) => {
@@ -174,6 +182,7 @@ files.post('/servers/:id/files/chmod', async (c) => {
 
 files.post('/servers/:id/files/delete', async (c) => {
   const a = await access(c, 'files.delete')
+  await ensureFree(a.server.id, { writes: true })
   const b = await body<Record<string, unknown>>(c)
   const root = cleanPath(b.root, 'root', '/')
   const names = list(b.files, 'files').map((f, i) => relative(f, `files.${i}`))
@@ -199,6 +208,7 @@ const formats = ['tar_gz', 'tar.gz', 'tgz', 'tar_zst', 'tar.zst', 'tar', 'zip', 
 
 files.post('/servers/:id/files/compress', async (c) => {
   const a = await access(c, 'files.archive')
+  await ensureFree(a.server.id)
   const b = await body<Record<string, unknown>>(c)
   const root = cleanPath(b.root, 'root', '/')
   const names = list(b.files, 'files').map((f, i) => relative(f, `files.${i}`))
@@ -215,6 +225,7 @@ files.post('/servers/:id/files/compress', async (c) => {
 
 files.post('/servers/:id/files/decompress', async (c) => {
   const a = await access(c, 'files.archive')
+  await ensureFree(a.server.id)
   const b = await body<Record<string, unknown>>(c)
   const root = cleanPath(b.root, 'root', '/')
   const file = relative(b.file, 'file')
@@ -228,6 +239,7 @@ files.post('/servers/:id/files/decompress', async (c) => {
 
 files.post('/servers/:id/files/pull', async (c) => {
   const a = await access(c, 'files.write')
+  await ensureFree(a.server.id)
   const b = await body<Record<string, unknown>>(c)
   const root = cleanPath(b.root ?? b.directory, 'root', '/')
   const url = str(b.url, 'url', { max: 2048 })
@@ -319,6 +331,7 @@ files.get('/servers/:id/files/trash', async (c) => {
 
 files.post('/servers/:id/files/trash/:item/restore', async (c) => {
   const a = await access(c, 'files.write')
+  await ensureFree(a.server.id, { writes: true })
   const item = c.req.param('item')
   if (!/^[A-Za-z0-9_.-]{1,128}$/.test(item) || item === '.' || item === '..') throw notFound('That trash item')
   const d = await daemonOf(a)
@@ -329,6 +342,7 @@ files.post('/servers/:id/files/trash/:item/restore', async (c) => {
 
 files.delete('/servers/:id/files/trash', async (c) => {
   const a = await access(c, 'files.delete')
+  await ensureFree(a.server.id, { writes: true })
   const d = await daemonOf(a)
   const res = await d.call<{ removed?: number }>('DELETE', at(a, 'trash'))
   await log(a, 'file.trash.empty', '', { removed: res?.removed ?? null }, ip(c))

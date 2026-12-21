@@ -7,6 +7,7 @@ import { sql } from '../../lib/db'
 import { latestCommit, newSecret, parseRepo, branchOk, tarballUrl, verifySignature } from '../../lib/github'
 import { ApiError, bad, body, bool, conflict, notFound, str } from '../../lib/http'
 import { access, log, type Access } from '../../lib/servers'
+import { ensureFree } from '../../lib/work'
 import { ensureDir, idParam, ip, iso, list, oneOf, panelBase, webhookLog } from './common'
 
 export const github = new Hono()
@@ -208,6 +209,7 @@ export async function runDeploy(id: string, run: Run): Promise<DeployRow> {
     await sql`update git_deploys set status = 'failed', error = ${message}, finished_at = now() where id = ${id}`
   }
   try {
+    await ensureFree(server.id)
     await sql`update git_deploys set status = 'running' where id = ${id}`
     const token = repo.token_enc ? await open(repo.token_enc) : null
     if (!run.commit) {
@@ -242,6 +244,7 @@ export async function runDeploy(id: string, run: Run): Promise<DeployRow> {
 github.post('/servers/:id/github/:repo/deploy', async (c) => {
   const a = await access(c, 'settings.github')
   const r = await own(a, c.req.param('repo'))
+  await ensureFree(a.server.id)
   const [busy] = await sql`select 1 from git_deploys where repo_id = ${r.id} and status in ('queued', 'running') and started_at > now() - interval '15 minutes'`
   if (busy) throw conflict('A deploy is already running for this repository.')
   const run: Run = { repo: r, server: a.server, trigger: 'manual', author: a.user.username }

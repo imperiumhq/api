@@ -1,9 +1,11 @@
 import { Hono } from 'hono'
 import { upgradeWebSocket } from 'hono/bun'
 import type { ServerWebSocket } from 'bun'
+import { sql } from '../lib/db'
 import { ApiError } from '../lib/http'
 import { hold, redeem, stillAllowed, upstream } from '../lib/relay'
 import { wsPermissions } from '../lib/server-view'
+import { ensureFree } from '../lib/work'
 
 export const relay = new Hono()
 
@@ -16,6 +18,21 @@ const WINDOW_MS = 10_000
 const MAX_MESSAGES = 200
 
 export const relayTimers = { check: CHECK_MS }
+
+async function free(ref: string, writes = false) {
+  const [s] = await sql`select id::text from servers where short_id = ${ref}`
+  if (s) await ensureFree(s.id, { writes })
+}
+
+function starts(text: string) {
+  if (!text.includes('set state')) return false
+  try {
+    const m = JSON.parse(text) as { event?: unknown; args?: unknown }
+    return m.event === 'set state' && Array.isArray(m.args) && (m.args[0] === 'start' || m.args[0] === 'restart')
+  } catch {
+    return false
+  }
+}
 
 const offline = () => new ApiError(503, 'node_offline', 'The node is not answering right now.')
 
@@ -119,7 +136,12 @@ relay.get(
         if (typeof e.data !== 'string') return ws.close(1003, 'text only')
         if (node.readyState !== WebSocket.OPEN) return
         if (node.bufferedAmount > SLOW_NODE) return ws.close(1013, 'node too slow')
-        node.send(e.data)
+        const said = e.data
+        if (!starts(said)) return node.send(said)
+        free(t.server).then(
+          () => node.readyState === WebSocket.OPEN && node.send(said),
+          (why) => ws.send(JSON.stringify({ event: 'daemon error', args: [why instanceof ApiError ? why.message : 'The server could not be started.'] })),
+        )
       },
       onClose: end,
     }
@@ -195,6 +217,7 @@ relay.post('/relay/upload', async (c) => {
   const type = c.req.header('content-type') ?? ''
   if (!/^multipart\/form-data;/i.test(type) || !c.req.raw.body) throw new ApiError(422, 'invalid', 'Send the files as a form.')
   const t = redeem(c.req.query('token'), ['upload'])
+  await free(t.server, true)
   const url = await upstream(t)
   const release = hold(t.auth.user.id)
   try {
