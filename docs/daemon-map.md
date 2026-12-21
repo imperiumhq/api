@@ -35,13 +35,13 @@ The panel can reach the game API in one of two ways:
 | SFTP | `/sftp` | `sftp/users` | ✅ |
 | Activity | `/activity` | `activity` | 🟡 The panel merges daemon events with its own |
 | Reinstall, change version | `/reinstall`, `/versions` | `reinstall` | ✅ |
-| Switch game | `/game` | `PUT /servers/{uuid}` + `reinstall` | 🟡 Needs "wipe files first" as an option |
+| Switch game | `/game` | `files/delete` + `PUT /servers/{uuid}` + `reinstall` | ✅ Runs in the panel's background. `files/delete` takes `offline: true` to refuse while the server is up and `spare` to use the trash only when that many bytes stay free |
 | Templates (eggs) | `/admin/templates/import` | `eggs/parse` | ✅ |
-| Transfers between nodes | `/admin/servers/:id/transfer` | `transfer`, `transfers/token` | ✅ |
+| Transfers between nodes | `/admin/servers/:id/transfer` | `transfer`, `transfers/token` | ✅ The panel asks both nodes once a minute how the move ended |
 | Resource limits, startup, image | `/startup/*`, admin edit | `PUT /servers/{uuid}` | ✅ |
 | Extra ports | `/network/ports` | `PUT /servers/{uuid}` | 🟡 The daemon must take more than one allocation and map each to an env variable |
 | Plugins, mods, datapacks | `/content` | `files/pull` | ✅ The node checks `sha256` and `sha512` and deletes a file that does not match |
-| Modpacks | `/content/modpack` | - | ⬜ A job: download the mrpack, check hashes, place files, skip client-only mods, report progress |
+| Modpacks | `/content/modpack` | `files/pull`, `files/decompress`, `files/rename` | ✅ Runs in the panel's background |
 | Workshop (Garry's Mod) | `/content/workshop/*`, `/workshop/collection` | `files/write`, `PUT /servers/{uuid}` | 🟡 Writes `workshop.lua`. Collections resolve through Steam's public API and are saved as `host_workshop_collection` (a startup variable when the template has one). Downloads happen in game |
 | Usage history | `/usage` | - | ⬜ Per-server samples every minute, sent over the link as Telemetry. The panel keeps 30 days in `usage_samples` |
 | Game admin for Rust, FiveM and Garry's Mod | `/players/:player/actions`, `/bans` | `commands` | 🟡 Kick, ban and say work through console commands. Ping, identifiers and position need RCON (Rust WebRCON) or the companion resource |
@@ -63,7 +63,7 @@ The panel can reach the game API in one of two ways:
 2. **Per-server telemetry**: one sample a minute for each server over the link.
 3. ✅ **Hash-checked pulls**: `sha256` and `sha512` on `files/pull`.
 4. **Several ports per server**: allocations mapped to env variables.
-5. **Jobs**: modpack install, remote import, git deploy. Each reports progress as a `JobUpdate`.
+5. **Jobs**: remote import and git deploy. Each reports progress as a `JobUpdate`.
 6. **Split**: create the child and lower the parent's limits in one step.
 7. **Schedules**: take the `timezone` field the panel already sends (today they run in UTC, and the panel shifts whole-hour offsets, which drift by an hour when daylight saving changes), and add a `delete_files` task.
 8. ✅ **Long backups and restores**: `?background=true` answers at once with a job, and the panel polls `tasks/{id}`. Older nodes still answer when the work is done.
@@ -88,6 +88,6 @@ Done:
 Still to do:
 
 1. Swap the mock in the Vue panel for API calls page by page. The mock stays as the demo fallback.
-2. The daemon has to call `POST /daemon/servers/:uuid/transfer` from the target node when a transfer ends. Today it does not report back, so transfers stay `transferring` until it does.
+2. ✅ Transfers end without the daemon calling back: the panel reads `GET /api/servers/{uuid}/transfer` on the old node and looks for the server on the new one. A node may still report `POST /daemon/servers/:uuid/transfer` to end it sooner.
 3. ✅ SMTP sending, with STARTTLS or TLS and certificate checks.
 4. Rate limits live in memory, so they reset on restart and are not shared between API processes.
