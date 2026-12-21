@@ -24,13 +24,16 @@ export async function access(c: Context, perm?: Permission): Promise<Access> {
   return accessFor({ ...c.get('auth')!, user }, c.req.param('id'), perm)
 }
 
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+
 export async function accessFor(auth: Auth, ref: string | undefined, perm?: Permission): Promise<Access> {
   const user = auth.user
   if (!ref) throw notFound('Server')
+  const uuid = UUID.test(ref) ? ref : null
   const rows = await sql`
     select s.id::text, s.uuid::text, s.short_id, s.owner_id::text, s.node_id::text, s.name, s.game, s.software, s.status, m.permissions
     from servers s left join server_members m on m.server_id = s.id and m.user_id = ${user.id}
-    where s.short_id = ${ref} or s.uuid::text = ${ref}`
+    where s.short_id = ${ref} or s.uuid = ${uuid}::uuid`
   const r = rows[0]
   if (!r) throw notFound('Server')
   const owner = r.owner_id === user.id
