@@ -7,7 +7,7 @@ const A = 'a'.repeat(40)
 const B = 'b'.repeat(40)
 
 const add = async (server: string, gameId: string, name: string, identifiers: Record<string, string> = {}, secs = 0) => (await sql`insert into game_players (server_id, game_id, name, identifiers, playtime_secs) values (${server}, ${gameId}, ${name}, ${identifiers}, ${secs}) returning id::text`)[0].id as string
-const all = () => sql`select id::text, game_id, name, playtime_secs::int as secs, watched from game_players order by game_players.id`
+const all = async () => [...(await sql`select id::text, game_id, name, playtime_secs::int as secs, watched from game_players order by game_players.id`)]
 
 describe('player keys', () => {
   test('only a real licence makes a key, and names cannot pose as one', () => {
