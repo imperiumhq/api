@@ -1,6 +1,6 @@
-import { runWork } from '../../daemon/tasks'
 import { Hono } from 'hono'
 import { daemonFor } from '../../daemon/client'
+import { createBackup } from '../../lib/backups'
 import { sql } from '../../lib/db'
 import { imageList } from '../../lib/eggs'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
@@ -70,11 +70,10 @@ game.post('/servers/:id/game', async (c) => {
   if (up(await powerOf(a))) throw conflict('Stop the server before switching games.')
   const d = await daemon(a)
   if (backupFirst) {
-    const [s] = await sql`select backup_limit, (select count(*)::int from backups where server_id = ${a.server.id}) as used from servers where id = ${a.server.id}`
+    const [s] = await sql`select backup_limit, (select count(*)::int from backups where server_id = ${a.server.id} and ok is distinct from false and (source = 'manual' or locked)) as used from servers where id = ${a.server.id}`
     if (Number(s.backup_limit) === 0) throw conflict('This server has no backups on its plan. Switch without a backup, or ask for a plan with backups.')
     if (Number(s.used) >= Number(s.backup_limit)) throw conflict('Your backup slots are full. Delete a backup first, or switch without one.')
-    const made = await runWork<{ id?: string; uuid?: string; bytes?: number } | null>(d, a.server.uuid, 'backup', { adapter: 'local' })
-    await sql`insert into backups (server_id, name, ok, bytes, completed_at, daemon_id) values (${a.server.id}, ${`Before switching to ${t.name}`}, true, ${made?.bytes ?? null}, now(), ${made?.id ?? made?.uuid ?? null})`
+    await createBackup(a, { name: `Before switching to ${t.name}`, wait: true, anyLimit: true })
   }
   if (!keepFiles) {
     const entries = (await d.call<{ name?: string }[] | null>('GET', `/api/servers/${a.server.uuid}/files/list-directory`, undefined, { directory: '/' })) ?? []

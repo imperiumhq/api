@@ -494,13 +494,11 @@ content.post('/servers/:id/content/updates', async (c) => {
   return c.json({ checked: rows.length, items })
 })
 
-async function backup(a: Access, d: Daemon) {
-  const [b] = await sql`insert into backups (server_id, name) values (${a.server.id}, 'Before modpack install') returning id::text`
+async function backup(a: Access) {
   try {
-    const r = await d.call<{ id?: string; bytes?: number; size?: number; checksum?: string }>('POST', at(a, 'backup'), { adapter: 'local' })
-    await sql`update backups set ok = true, completed_at = now(), daemon_id = ${r?.id ?? null}, bytes = ${r?.bytes ?? r?.size ?? null}, checksum = ${r?.checksum ?? null} where id = ${b.id}`
+    await createBackup(a, { name: 'Before modpack install', wait: true, anyLimit: true })
   } catch (e) {
-    await sql`update backups set ok = false, completed_at = now(), error = ${e instanceof Error ? e.message : 'failed'} where id = ${b.id}`
+    if (e instanceof ApiError && e.status === 409) throw e
     throw new ApiError(502, 'backup_failed', 'The backup before the install failed, so nothing was changed.')
   }
 }
@@ -568,7 +566,7 @@ content.post('/servers/:id/content/modpack', async (c) => {
   const { index, overrides } = readPack(bytes)
   const { keep, skipped } = serverFiles(index)
   const d = await daemon(a)
-  if (backupFirst) await backup(a, d)
+  if (backupFirst) await backup(a)
   if (clean) {
     const old = (await sql`select ${cols} from content_installs where server_id = ${a.server.id} and (kind = 'modpack' or kind = 'mod')`) as Row[]
     for (const r of old) {
