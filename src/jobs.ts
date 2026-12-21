@@ -3,9 +3,12 @@ import { CronError, nextRun } from './lib/cron'
 import { sql, type Sql } from './lib/db'
 import { adminGame, unbanIdCommand } from './lib/gamecmd'
 import { enterprise } from './lib/license'
-import { adoptScheduled, clearRemovals, pruneBackups, resumeBackups } from './lib/backups'
+import { adoptScheduled, clearRemovals, newRound, pruneBackups, resumeBackups } from './lib/backups'
 import { ONLINE } from './lib/nodes'
 import { updateJobs } from './lib/updates'
+import { serviceIdentity } from './plugins/identity'
+import { providerAction, providerOn } from './plugins/providers'
+import { getPlugin } from './plugins/registry'
 import { runDueSchedules } from './plugins/schedules'
 import { runDueJobs } from './plugins/supervisor'
 import { ApiError } from './lib/http'
@@ -13,7 +16,7 @@ import { expireWork, pruneWork, settleWork } from './lib/work'
 import { finishInstall, finishTransfer, type InstallTarget } from './routes/daemon'
 import { checkRevocations } from './plugins/verify'
 
-type BanRow = { id: string; server_id: string; player_id: string | null; identifier: string; name: string; uuid: string; node_id: string; game: string; software: string; online: boolean }
+type BanRow = { id: string; server_id: string; player_id: string | null; identifier: string; name: string; uuid: string; short_id: string; identifiers: Record<string, string> | null; node_id: string; game: string; software: string; online: boolean }
 
 function unbanFor(r: BanRow) {
   const g = adminGame(r.game, r.software)
@@ -27,16 +30,25 @@ function unbanFor(r: BanRow) {
 
 export async function liftExpiredBans(db: Sql = sql) {
   const rows = (await db`
-    select b.id::text, b.server_id::text, b.player_id::text, b.identifier, b.name, s.uuid::text, s.node_id::text, s.game, s.software,
+    select b.id::text, b.server_id::text, b.player_id::text, b.identifier, b.name, p.identifiers, s.uuid::text, s.short_id, s.node_id::text, s.game, s.software,
       coalesce(n.last_seen_at > now() - ${ONLINE}::interval, false) as online
-    from game_bans b join servers s on s.id = b.server_id join nodes n on n.id = s.node_id
+    from game_bans b join servers s on s.id = b.server_id join nodes n on n.id = s.node_id left join game_players p on p.id = b.player_id
     where b.lifted_at is null and b.expires_at is not null and b.expires_at <= now()
     order by b.expires_at, b.id limit 500`) as BanRow[]
   let lifted = 0
   let waiting = 0
   for (const r of rows) {
-    const command = unbanFor(r)
-    if (command) {
+    const pv = await providerOn(r.short_id)
+    const plugin = pv?.actions.includes('unban') ? await getPlugin(pv.id) : null
+    let command = plugin ? '' : unbanFor(r)
+    if (plugin) {
+      try {
+        command = (await providerAction(pv!, serviceIdentity(plugin), r.short_id, { action: 'unban', player: { name: r.name, gameId: r.identifier, identifiers: r.identifiers ?? {} }, reason: 'The ban ran out.' })).command
+      } catch {
+        waiting++
+        continue
+      }
+    } else if (command) {
       if (!r.online) {
         waiting++
         continue
@@ -220,7 +232,8 @@ export async function pluginRevocations() {
 }
 
 export async function backups() {
-  return { resumed: await resumeBackups(), adopted: await adoptScheduled(), pruned: await pruneBackups(), cleared: await clearRemovals() }
+  const round = newRound()
+  return { resumed: await resumeBackups(), adopted: await adoptScheduled(), pruned: await pruneBackups(round), cleared: await clearRemovals(round) }
 }
 
 export async function updates(db: Sql = sql) {

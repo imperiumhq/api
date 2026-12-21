@@ -192,6 +192,9 @@ nodes.delete('/admin/nodes/:node', async (c) => {
   if (n.servers > 0) throw conflict(`${n.name} still has ${n.servers} server${n.servers === 1 ? '' : 's'}. Move or delete ${n.servers === 1 ? 'it' : 'them'} first.`)
   const [moving] = await sql`select 1 from server_transfers where (from_node = ${id} or to_node = ${id}) and finished_at is null limit 1`
   if (moving) throw conflict(`A server is moving to or from ${n.name}. Wait for it to finish.`)
+  const force = c.req.query('force') === '1'
+  const [{ only }] = await sql`select count(*)::int as only from backups where node_id = ${id} and on_node and ok and upload_state is distinct from 'stored'`
+  if (only > 0 && !force) throw new ApiError(409, 'only_backups', `${only} backup${only === 1 ? ' of a server that moved away is' : 's of servers that moved away are'} only on ${n.name}. Send ${only === 1 ? 'it' : 'them'} to backup storage first, or remove the node anyway and lose ${only === 1 ? 'it' : 'them'}.`)
   await sql.begin(async (tx) => {
     await tx`delete from nodes where id = ${id}`
     await audit(c, 'nodes.delete', n.name, plain(n), null, tx)

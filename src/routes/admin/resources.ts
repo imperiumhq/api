@@ -5,7 +5,7 @@ import { sql } from '../../lib/db'
 import { bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
 import { checkConfig, destination, endpointOf, isSecret, secretFields, unseal, type Config } from '../../lib/storage'
 import { testStorage } from '../../lib/storage-test'
-import { audit, idParam, isObj, list, optId } from './common'
+import { audit, idParam, isObj, iso, list, optId } from './common'
 
 export const resources = new Hono()
 
@@ -74,19 +74,22 @@ const KINDS = ['local', 's3', 'b2'] as const
 
 const shown = (c: Config) => Object.fromEntries(Object.entries(c).map(([k, v]) => [k, isSecret(k) ? { set: v !== '' && v !== null } : v]))
 
+const REMOVAL_TRIES = 11
+
 async function destinations() {
-  const rows = await sql`select d.id::text, d.name, d.kind, d.config_enc, d.is_default, (select count(*)::int from backups b where b.destination_id = d.id) as backups,
+  const rows = await sql`select d.id::text, d.name, d.kind, d.config_enc, d.is_default, d.failing_since, d.failing_error, (select count(*)::int from backups b where b.destination_id = d.id) as backups,
     (select count(*)::int from backups b where b.destination_id = d.id and b.object is not null) as held,
+    (select count(*)::int from backup_removals x where x.destination_id = d.id and x.tries < ${REMOVAL_TRIES}) as leaving,
     array(select n.id::text from nodes n where n.backup_destination_id = d.id order by n.id) as nodes from backup_destinations d order by d.id`
   const out = []
   for (const d of rows) {
     const raw = await unseal(d.config_enc)
-    out.push({ id: d.id as string, name: d.name as string, kind: d.kind as string, isDefault: d.is_default as boolean, config: shown(raw), backups: d.backups as number, nodes: [...d.nodes] as string[], held: d.held as number, raw })
+    out.push({ id: d.id as string, name: d.name as string, kind: d.kind as string, isDefault: d.is_default as boolean, config: shown(raw), backups: d.backups as number, nodes: [...d.nodes] as string[], held: d.held as number, leaving: d.leaving as number, failing: d.failing_since ? { since: iso(d.failing_since)!, error: (d.failing_error as string | null) ?? '' } : null, raw })
   }
   return out
 }
 
-const destRow = ({ raw: _raw, held: _held, ...d }: Awaited<ReturnType<typeof destinations>>[number]) => d
+const destRow = ({ raw: _raw, held: _held, leaving: _leaving, ...d }: Awaited<ReturnType<typeof destinations>>[number]) => d
 
 resources.get('/admin/backup-destinations', async (c) => c.json((await destinations()).map(destRow)))
 
@@ -119,6 +122,8 @@ resources.put('/admin/backup-destinations', async (c) => {
   const gone = current.filter((d) => !keep.includes(d.id))
   const busy = gone.find((d) => d.held > 0)
   if (busy) throw conflict(`${busy.name} still holds ${busy.held} backup${busy.held === 1 ? '' : 's'}. Delete them first.`)
+  const leaving = gone.find((d) => d.leaving > 0)
+  if (leaving) throw conflict(`${leaving.leaving} deleted backup${leaving.leaving === 1 ? ' is' : 's are'} still being removed from ${leaving.name}. Try again in a few minutes.`)
   const chosen = input.flatMap((d) => d.nodes ?? [])
   if (new Set(chosen).size !== chosen.length) throw bad('A node can only use one storage.', 'destinations')
   await nodesExist(chosen, 'destinations')

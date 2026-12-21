@@ -4,7 +4,7 @@ import { followTask, taskError } from '../daemon/tasks'
 import { emit } from '../plugins/events'
 import { sql, type Sql } from './db'
 import { ApiError, conflict, notFound } from './http'
-import { abandon, begin, complete, explain, look, missing, partSize, passing, presign, remove, sentParts, StorageError, wholeEtag, type Bucket, type Fault } from './s3'
+import { abandon, begin, complete, explain, look, missing, partSize, passing, presign, remove, sentParts, StorageError, versionOf, whole, type Bucket, type Fault } from './s3'
 import { log, type Access } from './servers'
 import { destination, destinationFor, type Destination, type Keep } from './storage'
 import { claim, ensureFree, settleWork } from './work'
@@ -371,15 +371,14 @@ async function sendParts(d: Daemon, r: Row, b: Bucket) {
     for (const p of u?.parts ?? []) fresh.add(p.number)
     listed = await sentParts(b, key, uploadId)
   }
-  const plain = listed.every((p) => p.etag === md5![p.number - 1])
   try {
-    await complete(b, key, uploadId, listed)
+    await complete(b, key, uploadId, listed.filter((p) => p.number <= total))
   } catch (e) {
     if (!missing(e)) throw e
   }
   const there = await look(b, key)
   if (!there) throw new StorageError({ kind: 'network' })
-  if (there.bytes !== bytes || (plain && /^[0-9a-f]{32}-\d+$/.test(there.etag) && there.etag !== wholeEtag(md5!))) {
+  if (!whole(there, bytes, total)) {
     await remove(b, key, there.version)
     await sql`update backups set upload_id = null, uploaded = 0 where id = ${r.id}`
     throw new Refused('The storage kept something other than what was sent, so the copy there was removed. Try again.')
@@ -393,16 +392,28 @@ async function stored(r: Row, object: Stored | null) {
     update backups set upload_state = 'stored', upload_id = null, upload_error = null, upload_tries = 0, upload_next_at = null, stored_at = now(), uploaded = coalesce(bytes, 0), object = ${object}
     where id = ${r.id} returning id`
   if (!kept) return false
+  if (r.destination_id) await sql`update backup_destinations set failing_since = null, failing_error = null, told_at = null where id = ${r.destination_id} and failing_since is not null`
   await sql`insert into activity (server_id, actor_kind, event, subject, properties) values (${r.server_id}, 'system', 'backup.stored', ${r.name}, ${{ backup: r.id, storage: r.storage }})`
   await announce(r, true, null)
   return true
 }
 
-function reason(e: unknown, dest: Destination | null) {
-  if (e instanceof StorageError && dest?.bucket) return { text: explain(e.fault, dest.bucket, e.who), again: passing(e.fault) || e.fault.code === 'NoSuchUpload' }
+async function reportFailing(destinationId: string, why: string) {
+  const [d] = await sql`
+    update backup_destinations set failing_since = coalesce(failing_since, now()), failing_error = ${why.slice(0, 500)}, told_at = case when told_at is null or told_at < now() - interval '1 day' then now() else told_at end
+    where id = ${destinationId} returning name, told_at = now() as tell`
+  if (!d?.tell) return
+  await sql`
+    insert into notifications (user_id, kind, title, body)
+    select id, 'backup', ${`Backups can't be sent to ${d.name}`}::text, ${`${why} Until this works again they stay on the nodes, and each server keeps only its newest ${FAILED_KEPT} unsent scheduled backups there.`}::text
+    from users where admin and suspended_at is null`
+}
+
+function reason(e: unknown, dest: Destination | null): { text: string; again: boolean; storage?: boolean } {
+  if (e instanceof StorageError && dest?.bucket) return { text: explain(e.fault, dest.bucket, e.who), again: passing(e.fault) || e.fault.code === 'NoSuchUpload', storage: e.fault.kind !== 'file' && e.fault.code !== 'Damaged' }
   if (e instanceof Refused) return { text: e.message, again: false }
   if (e instanceof ApiError) {
-    if (/no s3 bucket/i.test(e.message)) return { text: 'This storage has no access key, and the node has no storage of its own. Add a key under Admin, Backup storage.', again: false }
+    if (/no s3 bucket/i.test(e.message)) return { text: 'This storage has no access key, and the node has no storage of its own. Add a key under Admin, Backup storage.', again: false, storage: true }
     if (e.status === 404 && !/not found/i.test(e.message)) return { text: OLD_NODE, again: false }
     if (gone(e)) return { text: 'The node no longer has its copy of this backup.', again: false }
     return { text: e.message, again: true }
@@ -436,6 +447,7 @@ export async function send(id: string) {
       await sql`insert into activity (server_id, actor_kind, event, subject, properties) values (${r.server_id}, 'system', 'backup.upload_failed', ${r.name}, ${{ backup: id, storage: r.storage, error: why.text }})`
       await tell(r, `${r.name} was not sent to ${r.storage ?? 'the storage'}. ${why.text}`)
       await announce(r, false, why.text)
+      if (why.storage && r.destination_id) await reportFailing(r.destination_id, why.text)
     }
   } finally {
     await release()
@@ -444,16 +456,14 @@ export async function send(id: string) {
 }
 
 async function tidy(id: string) {
-  const r = await load(id)
-  if (!r || r.via !== 'panel' || r.upload_state !== 'stored' || !r.on_node || r.restore_state === 'running') return
-  if (r.daemon_id) {
-    try {
-      await (await daemonFor(r.node_id ?? r.server_node)).call('DELETE', at(r, `backups/${encodeURIComponent(r.daemon_id)}`))
-    } catch (e) {
-      if (!gone(e)) return
-    }
+  const [mine] = await sql`update backups set on_node = false where id = ${id} and via = 'panel' and upload_state = 'stored' and on_node and restore_state is distinct from 'running' returning id`
+  const r = mine ? await load(id) : null
+  if (!r?.daemon_id) return
+  try {
+    await (await daemonFor(r.node_id ?? r.server_node)).call('DELETE', at(r, `backups/${encodeURIComponent(r.daemon_id)}`))
+  } catch (e) {
+    if (!gone(e)) await sql`update backups set on_node = true where id = ${id}`
   }
-  await sql`update backups set on_node = false where id = ${id}`
 }
 
 export function kick(id: string) {
@@ -490,17 +500,18 @@ async function fromStorage<T>(b: Bucket, work: () => Promise<T>): Promise<T> {
   try {
     return await work()
   } catch (e) {
-    if (e instanceof StorageError) throw new ApiError(502, 'storage_error', explain(e.fault, b))
+    if (e instanceof StorageError) throw new ApiError(502, passing(e.fault) ? 'storage_offline' : 'storage_error', explain(e.fault, b))
     throw e
   }
 }
 
 export async function link(r: Row, seconds: number) {
   const b = await bucketFor(r)
-  const there = await fromStorage(b, () => look(b, r.object!.key))
+  const kept = r.object!.version ?? null
+  const there = await fromStorage(b, () => look(b, r.object!.key, kept))
   if (!there) throw conflict('This backup is no longer in the storage. Someone may have deleted it there.')
   if (r.bytes !== null && there.bytes !== Number(r.bytes)) throw conflict('The copy in the storage is not the size it should be, so it was not used.')
-  return presign(b, 'GET', r.object!.key, r.object!.version ? { versionId: r.object!.version } : {}, seconds)
+  return presign(b, 'GET', r.object!.key, versionOf(b, there.version && kept), seconds)
 }
 
 export const inStorage = (r: Row) => r.via === 'panel' && r.upload_state === 'stored' && !!r.object
@@ -564,11 +575,11 @@ async function settleRestore(r: Row, error: string | null) {
 }
 
 export async function removeBackup(r: Row) {
-  if (r.object) {
+  if (r.object && r.upload_state !== 'failed') {
     const b = await bucketFor(r)
     await fromStorage(b, async () => {
       if (r.upload_id) await abandon(b, r.object!.key, r.upload_id)
-      if (r.upload_state === 'stored') await remove(b, r.object!.key, r.object!.version ?? null)
+      await remove(b, r.object!.key, r.object!.version ?? null)
     })
     await sql`update backups set object = null, upload_id = null, upload_state = null where id = ${r.id}`
   }
@@ -586,7 +597,7 @@ async function resumePack(r: Row) {
   const release = await hold(r.id)
   if (!release) return
   try {
-    const d = await daemonFor(r.server_node)
+    const d = await daemonFor(r.node_id ?? r.server_node)
     const made = await finishPack(r, d, r.task!)
     await settlePack(r, made, await destination(r.destination_id), { stored: made?.adapter === 's3' })
   } catch (e) {
@@ -611,11 +622,12 @@ async function resumeRestore(r: Row) {
   }
 }
 
-const mine = new Set<string>()
+const mine = new Map<string, string>()
+const PER_NODE = 5
 
-function once(key: string, work: () => Promise<unknown>) {
-  if (mine.has(key) || mine.size >= 20) return
-  mine.add(key)
+function once(key: string, node: string, work: () => Promise<unknown>) {
+  if (mine.has(key) || mine.size >= 100 || [...mine.values()].filter((n) => n === node).length >= PER_NODE) return
+  mine.set(key, node)
   background(() => work().finally(() => mine.delete(key)))
 }
 
@@ -628,14 +640,17 @@ export async function resumeBackups() {
     if (r) await settleRestore(r, 'The panel stopped while this backup was being restored. Restore it again.')
   }
   const rows = (await sql`
-    select b.id::text, b.task, b.completed_at, b.upload_state, b.restore_state, b.restore_task from backups b
+    select id::text, node, task, completed_at, upload_state, restore_state, restore_task from (
+    select b.id, coalesce(b.node_id, s.node_id)::text as node, b.task, b.completed_at, b.upload_state, b.restore_state, b.restore_task,
+      row_number() over (partition by coalesce(b.node_id, s.node_id) order by (b.restore_state is not distinct from 'running') desc, b.id) as turn
+    from backups b join servers s on s.id = b.server_id
     where (b.busy_until is null or b.busy_until < now())
       and ((b.completed_at is null and b.task is not null) or (b.upload_state in ('waiting', 'sending') and coalesce(b.upload_next_at, now()) <= now()) or (b.restore_state = 'running' and b.restore_task is not null)
         or (b.via = 'panel' and b.upload_state = 'stored' and b.on_node))
-    order by b.id limit 100`) as Pick<Row, 'id' | 'task' | 'completed_at' | 'upload_state' | 'restore_state' | 'restore_task'>[]
+    ) x where turn <= ${PER_NODE * 2} order by turn, id limit 200`) as { id: string; node: string }[]
   for (const x of rows) {
     if (restoring.has(x.id)) continue
-    once(x.id, async () => {
+    once(x.id, x.node, async () => {
       const r = await load(x.id)
       if (!r) return
       if (!r.completed_at && r.task) await resumePack(r)
@@ -682,7 +697,9 @@ export async function adoptScheduled() {
   return adopted
 }
 
-type Kept = { id: string; made: Date; offsite: boolean; locked: boolean }
+type Kept = { id: string; made: Date; offsite: boolean; locked: boolean; failed?: boolean }
+
+const FAILED_KEPT = 3
 
 const day = (d: Date) => d.toISOString().slice(0, 10)
 const month = (d: Date) => d.toISOString().slice(0, 7)
@@ -694,24 +711,27 @@ const week = (d: Date) => {
 
 export function expired(rows: Kept[], keep: Keep, room: number): string[] {
   const newest = [...rows].sort((a, b) => b.made.getTime() - a.made.getTime())
-  const safe = new Set([newest[0]?.id, newest.find((r) => r.offsite)?.id, ...newest.filter((r) => r.locked).map((r) => r.id)].filter(Boolean) as string[])
+  const good = newest.filter((r) => !r.failed)
+  const unsent = newest.filter((r) => r.failed)
+  const safe = new Set([newest[0]?.id, good[0]?.id, newest.find((r) => r.offsite)?.id, ...newest.filter((r) => r.locked).map((r) => r.id)].filter(Boolean) as string[])
   const out = new Set<string>()
   if (keep.daily || keep.weekly || keep.monthly) {
     const held = new Set<string>()
     for (const [n, bucket] of [[keep.daily, day], [keep.weekly, week], [keep.monthly, month]] as const) {
       const seen = new Set<string>()
-      for (const r of newest) {
+      for (const r of good) {
         if (seen.size >= n) break
         if (seen.has(bucket(r.made))) continue
         seen.add(bucket(r.made))
         held.add(r.id)
       }
     }
-    for (const r of newest) if (!held.has(r.id) && !safe.has(r.id)) out.add(r.id)
+    for (const r of good) if (!held.has(r.id) && !safe.has(r.id)) out.add(r.id)
   }
+  for (const r of unsent.slice(FAILED_KEPT)) if (!safe.has(r.id)) out.add(r.id)
   const most = Math.min(keep.most || Infinity, Math.max(room, 1))
   let left = newest.filter((r) => !out.has(r.id) && !r.locked).length
-  for (const r of [...newest].reverse()) {
+  for (const r of [...unsent.reverse(), ...good.reverse()]) {
     if (left <= most) break
     if (out.has(r.id) || safe.has(r.id)) continue
     out.add(r.id)
@@ -720,34 +740,56 @@ export function expired(rows: Kept[], keep: Keep, room: number): string[] {
   return [...out]
 }
 
-export async function pruneBackups() {
+export type Round = { down: Set<string>; until: number }
+
+export const newRound = (ms = 5 * 60_000): Round => ({ down: new Set(), until: Date.now() + ms })
+
+type Scheduled = Kept & { destination: string | null }
+
+const NO_RULES: Keep = { daily: 0, weekly: 0, monthly: 0, most: 0 }
+
+async function overdue(rows: Scheduled[], room: number, rules: Map<string, Keep>) {
+  const out = new Set<string>()
+  for (const id of new Set(rows.map((r) => r.destination))) {
+    if (id && !rules.has(id)) rules.set(id, (await destination(id))?.keep ?? NO_RULES)
+    for (const x of expired(rows.filter((r) => r.destination === id), id ? rules.get(id)! : NO_RULES, Infinity)) out.add(x)
+  }
+  for (const x of expired(rows.filter((r) => !out.has(r.id)), NO_RULES, room)) out.add(x)
+  return rows.filter((r) => out.has(r.id)).sort((x, y) => x.made.getTime() - y.made.getTime()).map((r) => r.id)
+}
+
+export async function pruneBackups(round = newRound()) {
   const rows = await sql`
-    select b.id::text, b.server_id::text, b.destination_id::text, b.created_at, b.locked, coalesce(b.upload_state = 'stored', false) as offsite, d.kind, s.backup_limit,
+    select b.id::text, b.server_id::text, b.destination_id::text, b.created_at, b.locked, coalesce(b.upload_state = 'stored', false) as offsite, coalesce(b.upload_state = 'failed', false) as failed, s.backup_limit,
       (select count(*)::int from backups m where m.server_id = b.server_id and m.ok is distinct from false and (m.source = 'manual' or m.locked)) as pinned
-    from backups b join servers s on s.id = b.server_id left join backup_destinations d on d.id = b.destination_id
-    where b.source = 'schedule' and b.ok and (b.upload_state is null or b.upload_state = 'stored') and b.restore_state is distinct from 'running' and (b.busy_until is null or b.busy_until < now())
+    from backups b join servers s on s.id = b.server_id
+    where b.source = 'schedule' and b.ok and (b.upload_state is null or b.upload_state in ('stored', 'failed')) and b.restore_state is distinct from 'running' and (b.busy_until is null or b.busy_until < now())
+      and not exists (select 1 from server_work w where w.server_id = b.server_id and w.finished_at is null)
     order by b.id`
-  const groups = new Map<string, { destination: string | null; room: number; rows: Kept[] }>()
+  const servers = new Map<string, { room: number; rows: Scheduled[] }>()
   for (const r of rows) {
-    const key = `${r.server_id}:${r.destination_id ?? ''}`
-    const g = groups.get(key) ?? { destination: r.destination_id as string | null, room: Number(r.backup_limit) - r.pinned, rows: [] }
-    g.rows.push({ id: r.id, made: new Date(r.created_at), offsite: r.offsite, locked: r.locked })
-    groups.set(key, g)
+    const g = servers.get(r.server_id) ?? { room: Number(r.backup_limit) - r.pinned, rows: [] }
+    g.rows.push({ id: r.id, made: new Date(r.created_at), offsite: r.offsite, locked: r.locked, failed: r.failed, destination: r.destination_id })
+    servers.set(r.server_id, g)
   }
   const rules = new Map<string, Keep>()
   let pruned = 0
-  for (const g of groups.values()) {
-    const none = { daily: 0, weekly: 0, monthly: 0, most: 0 }
-    if (g.destination && !rules.has(g.destination)) rules.set(g.destination, (await destination(g.destination))?.keep ?? none)
-    for (const id of expired(g.rows, g.destination ? rules.get(g.destination)! : none, g.room)) {
-      if (pruned >= 100) return pruned
+  for (const g of servers.values()) {
+    for (const id of await overdue(g.rows, g.room, rules)) {
+      if (pruned >= 100 || Date.now() > round.until) return pruned
       const r = await load(id)
       if (!r || r.locked) continue
+      const storage = `storage ${r.destination_id}`
+      const node = `node ${r.node_id ?? r.server_node}`
+      if ((r.object && r.upload_state !== 'failed' && round.down.has(storage)) || (r.on_node && round.down.has(node))) continue
       try {
         await removeBackup(r)
       } catch (e) {
-        if (e instanceof ApiError) break
-        throw e
+        if (!(e instanceof ApiError)) throw e
+        if (e.code === 'storage_offline') round.down.add(storage)
+        else if (offline(e)) round.down.add(node)
+        else break
+        continue
       }
       await sql`insert into activity (server_id, actor_kind, event, subject, properties) values (${r.server_id}, 'system', 'backup.delete', ${r.name}, ${{ backup: r.id, retention: true }})`
       pruned++
@@ -756,10 +798,13 @@ export async function pruneBackups() {
   return pruned
 }
 
-export async function clearRemovals() {
+export async function clearRemovals(round = newRound()) {
   const rows = await sql`select id::text, destination_id::text, object, upload_id, tries from backup_removals where next_at <= now() order by next_at limit 100`
   let done = 0
   for (const x of rows) {
+    if (Date.now() > round.until) break
+    const storage = `storage ${x.destination_id}`
+    if (round.down.has(storage)) continue
     const b = (await destination(x.destination_id))?.bucket
     const object = x.object as Stored
     try {
@@ -768,10 +813,12 @@ export async function clearRemovals() {
       await remove(b, object.key, object.version ?? null)
       await sql`delete from backup_removals where id = ${x.id}`
       done++
-    } catch {
+    } catch (e) {
       await sql`update backup_removals set tries = tries + 1, next_at = now() + make_interval(mins => ${Math.min(1440, 2 ** Math.min(x.tries, 11))}) where id = ${x.id}`
+      if (!(e instanceof StorageError) || !passing(e.fault)) continue
+      round.down.add(storage)
+      await sql`update backup_removals set next_at = now() + interval '5 minutes' where destination_id = ${x.destination_id} and next_at <= now()`
     }
   }
   return done
 }
-
