@@ -4,6 +4,7 @@ export type Id = string
 export type Time = string
 
 export type Page<T> = { items: T[]; next: string | null }
+export type PeopleCounts = { active: number; invited: number; suspended: number; staffWithoutTwoFactor: number }
 export type ApiError = { error: { code: string; message: string; field?: string } }
 
 export type Power = 'running' | 'starting' | 'stopping' | 'offline'

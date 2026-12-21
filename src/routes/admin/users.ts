@@ -4,13 +4,15 @@ import { sql, type Sql } from '../../lib/db'
 import { ApiError, bad, body, bool, conflict, forbidden, str } from '../../lib/http'
 import { issue, mailInvite } from '../../lib/account-mail'
 import { later, mails, send } from '../../lib/mail'
+import { people, peopleCounts, peopleFilter } from '../../lib/people-list'
 import { deleteServers } from '../../lib/removal'
-import { audit, idParam, like, needRight, optId, pageOf, paging } from './common'
+import { audit, idParam, needRight, optId, pageOf, paging } from './common'
 import { hook } from '../../lib/webhooks'
 import { emit } from '../../plugins/events'
 import { password as newPassword } from '../account'
+import { freeUsername } from '../auth'
 import { userAccess } from './user-access'
-import { mayServers, mayTakeOver, one, select, staffOnly, userRow } from './user-view'
+import { mayServers, mayTakeOver, one, staffOnly, userRow } from './user-view'
 
 export const users = new Hono()
 
@@ -29,19 +31,20 @@ async function extFree(id: string | null, except: string | null) {
 
 users.get('/admin/users', async (c) => {
   const { limit, cursor } = paging(c, 500)
-  const status = c.req.query('status') || null
-  if (status && !['suspended', 'admin', 'active'].includes(status)) throw bad('status must be active, suspended or admin.', 'status')
-  const rows = await select(null, cursor, like(c.req.query('q')), status, limit + 1)
-  return c.json(pageOf(rows.map(userRow), limit))
+  const filter = peopleFilter((name) => c.req.query(name))
+  const [rows, counts] = await Promise.all([people({ cursor, filter, limit: limit + 1 }), cursor ? null : peopleCounts(filter)])
+  return c.json({ ...pageOf(rows.map(userRow), limit), ...(counts ? { counts } : {}) })
 })
+
+users.get('/admin/users/:user', async (c) => c.json(await one(idParam(c, 'user', 'User'))))
 
 users.post('/admin/users', async (c) => {
   const actor = requireAdmin(c)
   const b = await body(c)
-  const username = str(b.username, 'username', { max: 32 })
-  if (!USERNAME.test(username)) throw bad('Usernames are 2 to 32 letters, numbers, dots, dashes or underscores.', 'username')
   const email = str(b.email, 'email', { max: 254 }).toLowerCase()
   if (!EMAIL.test(email)) throw bad('That email address does not look right.', 'email')
+  const username = b.username === undefined ? await freeUsername(email.split('@')[0] ?? '') : str(b.username, 'username', { max: 32 })
+  if (!USERNAME.test(username)) throw bad('Usernames are 2 to 32 letters, numbers, dots, dashes or underscores.', 'username')
   const name = str(b.name, 'name', { max: 100, optional: true }) || username
   const isAdmin = b.admin === undefined ? false : bool(b.admin, 'admin')
   if (isAdmin && !actor.admin) throw forbidden('Only full admins can make admins.')
@@ -49,8 +52,8 @@ users.post('/admin/users', async (c) => {
   const externalId = b.externalId === undefined ? null : extId(b.externalId)
   await extFree(externalId, null)
   const taken = await sql`select username::text, email::text from users where username = ${username} or email = ${email}`
-  if (taken.some((t: { username: string }) => t.username.toLowerCase() === username.toLowerCase())) throw conflict('That username is taken.')
-  if (taken.length) throw conflict('Someone already uses that email address.')
+  if (taken.some((t: { username: string }) => t.username.toLowerCase() === username.toLowerCase())) throw conflict('That username is taken.', 'conflict', 'username')
+  if (taken.length) throw conflict('Someone already uses that email address.', 'conflict', 'email')
   const pw = password ? await Bun.password.hash(password) : null
   const made = await sql.begin(async (tx) => {
     const [u] = await tx`insert into users (username, email, name, password_hash, admin, email_verified_at, external_id) values (${username}, ${email}, ${name}, ${pw}, ${isAdmin}, ${password ? new Date() : null}, ${externalId}) returning id::text`
@@ -78,7 +81,7 @@ users.patch('/admin/users/:user', async (c) => {
     email = str(b.email, 'email', { max: 254 }).toLowerCase()
     if (!EMAIL.test(email)) throw bad('That email address does not look right.', 'email')
     const [t] = await sql`select 1 from users where email = ${email} and id <> ${id}`
-    if (t) throw conflict('Someone already uses that email address.')
+    if (t) throw conflict('Someone already uses that email address.', 'conflict', 'email')
     if (!self && email !== before.email.toLowerCase()) await mayTakeOver(c, before)
   }
   let username: string | undefined
@@ -86,7 +89,7 @@ users.patch('/admin/users/:user', async (c) => {
     username = str(b.username, 'username', { max: 32 })
     if (!USERNAME.test(username)) throw bad('Usernames are 2 to 32 letters, numbers, dots, dashes or underscores.', 'username')
     const [t] = await sql`select 1 from users where username = ${username} and id <> ${id}`
-    if (t) throw conflict('That username is taken.')
+    if (t) throw conflict('That username is taken.', 'conflict', 'username')
   }
   const externalId = b.externalId === undefined ? undefined : extId(b.externalId)
   if (externalId !== undefined) await extFree(externalId, id)

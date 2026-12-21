@@ -2,6 +2,7 @@ import { r } from '../route'
 
 export const people = [
   r('GET', '/admin/users', 'admin.users.read'),
+  r('GET', '/admin/users/:user', 'admin.users.read'),
   r('POST', '/admin/users', 'admin.users.edit'),
   r('PATCH', '/admin/users/:user', 'admin.users.edit'),
   r('DELETE', '/admin/users/:user', 'admin.users.delete'),
