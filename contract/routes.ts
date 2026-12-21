@@ -100,6 +100,8 @@ export const files = [
   s('POST', '/files/compress', 'files.archive', 'daemon', 'POST /api/servers/{uuid}/files/compress'),
   s('POST', '/files/decompress', 'files.archive', 'daemon', 'POST /api/servers/{uuid}/files/decompress'),
   s('POST', '/files/pull', 'files.write', 'daemon', 'POST /api/servers/{uuid}/files/pull'),
+  s('GET', '/files/tasks/:task', 'files.read', 'daemon', 'GET /api/servers/{uuid}/tasks/{id}'),
+  s('GET', '/files/bytes', 'files.read-content', 'daemon', 'GET /api/servers/{uuid}/files/bytes'),
   s('GET', '/files/search', 'files.read', 'daemon', 'GET /api/servers/{uuid}/files/search'),
   s('GET', '/files/sizes', 'files.read', 'daemon', 'GET /api/servers/{uuid}/files/directory-sizes'),
   s('GET', '/files/trash', 'files.read', 'daemon', 'GET /api/servers/{uuid}/files/trash'),
@@ -144,6 +146,7 @@ export const players = [
 
 export const backups = [
   s('GET', '/backups', 'backups.read'),
+  s('GET', '/backups/:backup', 'backups.read'),
   s('POST', '/backups', 'backups.create', 'both', 'POST /api/servers/{uuid}/backup'),
   s('PATCH', '/backups/:backup', 'backups.create'),
   s('POST', '/backups/:backup/restore', 'backups.restore', 'both', 'POST /api/servers/{uuid}/backups/{id}/restore'),

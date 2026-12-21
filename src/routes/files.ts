@@ -1,8 +1,9 @@
 import { Hono } from 'hono'
 import type { Context } from 'hono'
-import { bad, body, bool, int, notFound, str } from '../lib/http'
+import { holdWork, readTask, taskError, taskId } from '../daemon/tasks'
+import { ApiError, bad, body, bool, int, notFound, str } from '../lib/http'
 import { relayUrl } from '../lib/relay'
-import { camel, daemonOf, mint, raw } from '../lib/server-view'
+import { allow, camel, daemonOf, mint, raw } from '../lib/server-view'
 import { access, log, type Access } from '../lib/servers'
 
 export const files = new Hono()
@@ -183,6 +184,17 @@ files.post('/servers/:id/files/delete', async (c) => {
   return c.json({ ok: true })
 })
 
+const READ_MAX = 4 * 1024 * 1024
+
+export const HOLD = Symbol('imperium.hold')
+
+export const holdMs = { request: 20_000 }
+
+const holdFor = (c: Context) => {
+  const given = (c.env as Record<symbol, unknown> | undefined)?.[HOLD]
+  return typeof given === 'number' ? given : holdMs.request
+}
+
 const formats = ['tar_gz', 'tar.gz', 'tgz', 'tar_zst', 'tar.zst', 'tar', 'zip', 'tar_xz', 'tar.xz', 'txz', 'tar_bz2', 'tar.bz2', 'tbz2']
 
 files.post('/servers/:id/files/compress', async (c) => {
@@ -194,8 +206,10 @@ files.post('/servers/:id/files/compress', async (c) => {
   if (!formats.includes(format)) throw bad('format must be zip, tar, tar.gz, tar.zst, tar.xz or tar.bz2.', 'format')
   const name = b.name === undefined || b.name === null || b.name === '' ? undefined : plainName(b.name, 'name')
   const d = await daemonOf(a)
-  const res = await d.call<{ path?: string }>('POST', at(a, 'compress'), { root, files: names, format, ...(name ? { name } : {}) })
+  const w = await holdWork<{ path?: string }>(d, a.server.uuid, 'files/compress', { root, files: names, format, ...(name ? { name } : {}) }, holdFor(c))
+  const res = 'result' in w ? w.result : null
   await log(a, 'file.compress', root, { files: names, path: res?.path ?? null }, ip(c))
+  if ('task' in w) return c.json({ task: w.task, state: 'running' }, 202)
   return c.json({ path: res?.path ?? null })
 })
 
@@ -205,8 +219,10 @@ files.post('/servers/:id/files/decompress', async (c) => {
   const root = cleanPath(b.root, 'root', '/')
   const file = relative(b.file, 'file')
   const d = await daemonOf(a)
-  const res = await d.call<{ entries?: number }>('POST', at(a, 'decompress'), { root, file })
+  const w = await holdWork<{ entries?: number }>(d, a.server.uuid, 'files/decompress', { root, file }, holdFor(c))
+  const res = 'result' in w ? w.result : null
   await log(a, 'file.decompress', `${root === '/' ? '' : root}/${file}`, { entries: res?.entries ?? null }, ip(c))
+  if ('task' in w) return c.json({ task: w.task, state: 'running' }, 202)
   return c.json({ entries: res?.entries ?? null })
 })
 
@@ -231,9 +247,47 @@ files.post('/servers/:id/files/pull', async (c) => {
   const sha256 = hash(b.sha256, 'sha256', 64)
   const sha512 = hash(b.sha512, 'sha512', 128)
   const d = await daemonOf(a)
-  const res = await d.call<{ path?: string; bytes?: number; verified?: boolean }>('POST', at(a, 'pull'), { root, url, ...(fileName ? { file_name: fileName } : {}), ...(sha256 ? { sha256 } : {}), ...(sha512 ? { sha512 } : {}) })
+  const w = await holdWork<{ path?: string; bytes?: number; verified?: boolean }>(d, a.server.uuid, 'files/pull', { root, url, ...(fileName ? { file_name: fileName } : {}), ...(sha256 ? { sha256 } : {}), ...(sha512 ? { sha512 } : {}) }, holdFor(c))
+  const res = 'result' in w ? w.result : null
   await log(a, 'file.pull', url, { root, path: res?.path ?? null }, ip(c))
+  if ('task' in w) return c.json({ task: w.task, state: 'running' }, 202)
   return c.json({ path: res?.path ?? null, bytes: res?.bytes ?? null, ...(sha256 || sha512 ? { verified: res?.verified === true } : {}) })
+})
+
+const NEEDS = { pull: 'files.write', compress: 'files.archive', decompress: 'files.archive' } as const
+
+files.get('/servers/:id/files/tasks/:task', async (c) => {
+  const a = await access(c, 'files.read')
+  const id = taskId(c.req.param('task'))
+  const waitQ = c.req.query('wait')
+  const wait = waitQ === undefined ? 0 : int(waitQ, 'wait', { min: 0, max: 20 })
+  const t = await readTask<{ path?: string; bytes?: number; verified?: boolean; entries?: number }>(await daemonOf(a), a.server.uuid, id, wait)
+  if (!Object.hasOwn(NEEDS, t.kind)) throw notFound('That job')
+  allow(c, a, NEEDS[t.kind as keyof typeof NEEDS])
+  const r = t.result
+  return c.json({
+    id,
+    kind: t.kind,
+    state: t.state,
+    result: t.state === 'done' ? (t.kind === 'decompress' ? { entries: r?.entries ?? null } : { path: r?.path ?? null, ...(t.kind === 'pull' ? { bytes: r?.bytes ?? null, verified: r?.verified === true } : {}) }) : null,
+    error: t.state === 'failed' ? taskError(t).message : null,
+  })
+})
+
+files.get('/servers/:id/files/bytes', async (c) => {
+  const a = await access(c, 'files.read-content')
+  const file = cleanPath(c.req.query('file'), 'file')
+  if (file === '/') throw bad("file can't be the server's folder itself.", 'file')
+  const offset = c.req.query('offset') === undefined ? 0 : int(c.req.query('offset'), 'offset', { min: 0, max: Number.MAX_SAFE_INTEGER })
+  const length = c.req.query('length') === undefined ? READ_MAX : int(c.req.query('length'), 'length', { min: 1, max: READ_MAX })
+  const d = await daemonOf(a)
+  const r = await d.call<{ data?: string; size?: number }>('GET', at(a, 'bytes'), undefined, { file, offset: String(offset), length: String(length) }).catch((e) => {
+    if (e instanceof ApiError && e.status === 404) throw new ApiError(502, 'node_too_old', 'This node cannot read parts of files yet. Update imperiumd on it.')
+    throw e
+  })
+  if (typeof r?.data !== 'string' || typeof r.size !== 'number') throw new ApiError(502, 'daemon_error', 'The node did not send the file.')
+  const got = Buffer.from(r.data, 'base64').length
+  return c.json({ file, data: r.data, offset, length: got, size: r.size, end: offset + got >= r.size })
 })
 
 files.get('/servers/:id/files/search', async (c) => {
