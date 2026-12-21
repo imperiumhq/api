@@ -362,8 +362,8 @@ account.delete('/me/passkeys/:key', async (c) => {
 account.get('/me/sessions', async (c) => {
   const u = me(c)
   const current = c.get('auth')?.sessionId
-  const rows = await sql`select id, host(ip) as ip, user_agent, city, created_at, seen_at, expires_at from sessions where user_id = ${u.id} and expires_at > now() and two_factor_ok order by seen_at desc`
-  return c.json(rows.map((r: any) => ({ id: r.id, ip: r.ip, userAgent: r.user_agent, city: r.city, createdAt: iso(r.created_at), seenAt: iso(r.seen_at), expiresAt: iso(r.expires_at), current: r.id === current })))
+  const rows = await sql`select s.id, host(s.ip) as ip, s.user_agent, s.city, s.created_at, s.seen_at, s.expires_at, i.username::text as staff from sessions s left join users i on i.id = s.impersonator_id where s.user_id = ${u.id} and s.expires_at > now() and s.two_factor_ok order by s.seen_at desc`
+  return c.json(rows.map((r: any) => ({ id: r.id, ip: r.staff ? null : r.ip, userAgent: r.user_agent, city: r.city, createdAt: iso(r.created_at), seenAt: iso(r.seen_at), expiresAt: iso(r.expires_at), current: r.id === current, staff: r.staff ?? null })))
 })
 
 account.delete('/me/sessions/:session', async (c) => {
