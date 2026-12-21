@@ -1,5 +1,5 @@
 import { Hono, type Context } from 'hono'
-import { backupHold, createBackup, inStorage, inTime, link, load, loadAll, onItsNode, removeBackup, retryUpload, startRestore, view, type DaemonBackup } from '../lib/backups'
+import { backupHold, bucketFor, createBackup, inStorage, inTime, link, load, loadAll, onItsNode, removeBackup, retryUpload, startRestore, view, type DaemonBackup } from '../lib/backups'
 import { sql } from '../lib/db'
 import { bad, body, bool, conflict, forbidden, notFound, str } from '../lib/http'
 import { relayLink, relayUrl } from '../lib/relay'
@@ -95,7 +95,7 @@ backups.get('/servers/:id/backups/:backup/download-url', async (c) => {
   if (inStorage(r)) {
     const to = await link(r, 3600)
     await log(a, 'backup.download', r.name, { backup: r.id })
-    const { url, expiresAt } = await relayLink(c, a, to, `backup-${r.uuid}.tar.zst`)
+    const { url, expiresAt } = await relayLink(c, a, to, `backup-${r.uuid}.tar.zst`, (await bucketFor(r)).allowPrivate === true)
     return c.json({ url, expiresAt })
   }
   await onItsNode(r)

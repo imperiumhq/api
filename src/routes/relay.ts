@@ -3,6 +3,7 @@ import { upgradeWebSocket } from 'hono/bun'
 import type { ServerWebSocket } from 'bun'
 import { sql } from '../lib/db'
 import { ApiError } from '../lib/http'
+import { addressesOf, fetchAt } from '../lib/net'
 import { hold, redeem, stillAllowed, upstream } from '../lib/relay'
 import { wsPermissions } from '../lib/server-view'
 import { ensureFree } from '../lib/work'
@@ -188,7 +189,8 @@ relay.get('/relay/download', async (c) => {
   const timer = setTimeout(() => stop.abort(), CONNECT_MS * 3)
   let r: Response
   try {
-    r = await fetch(url, { redirect: 'error', signal: AbortSignal.any([stop.signal, c.req.raw.signal]), headers: { 'accept-encoding': 'identity' } })
+    const init: RequestInit = { redirect: 'error', signal: AbortSignal.any([stop.signal, c.req.raw.signal]), headers: { 'accept-encoding': 'identity' } }
+    r = t.link ? await fetchAt(url, init, await addressesOf(url.hostname, t.link.allowPrivate)) : await fetch(url, init)
   } catch {
     release()
     throw offline()

@@ -5,7 +5,7 @@ import { hash } from './crypto'
 import { ApiError, forbidden } from './http'
 
 export type User = { id: string; uuid: string; username: string; email: string; name: string; admin: boolean; suspended: boolean; adminRoleId: string | null; plugin?: string }
-export type Auth = { user: User; via: 'session' | 'api'; sessionId?: string; scopes?: string[] }
+export type Auth = { user: User; via: 'session' | 'api'; sessionId?: string; keyId?: string; scopes?: string[] }
 
 declare module 'hono' {
   interface ContextVariableMap {
@@ -38,13 +38,13 @@ async function fromApiKey(key: string): Promise<Auth | undefined> {
   const [prefix, secret] = key.split('.')
   if (!prefix || !secret) return undefined
   const rows = await sql`
-    select u.id::text, u.uuid::text, u.username, u.email, u.name, u.admin, u.suspended_at is not null as suspended, u.admin_role_id::text as admin_role_id, k.secret_hash, k.scopes, k.id as key_id
+    select u.id::text, u.uuid::text, u.username, u.email, u.name, u.admin, u.suspended_at is not null as suspended, u.admin_role_id::text as admin_role_id, k.secret_hash, k.scopes, k.id::text as key_id
     from api_keys k join users u on u.id = k.user_id
     where k.prefix = ${prefix} and (k.expires_at is null or k.expires_at > now())`
   const r = rows[0]
   if (!r || r.secret_hash !== hash(secret)) return undefined
   await sql`update api_keys set used_at = now() where id = ${r.key_id}`
-  return { user: { id: r.id, uuid: r.uuid, username: r.username, email: r.email, name: r.name, admin: r.admin, suspended: r.suspended, adminRoleId: r.admin_role_id ?? null }, via: 'api', scopes: r.scopes }
+  return { user: { id: r.id, uuid: r.uuid, username: r.username, email: r.email, name: r.name, admin: r.admin, suspended: r.suspended, adminRoleId: r.admin_role_id ?? null }, via: 'api', keyId: r.key_id, scopes: r.scopes }
 }
 
 export const INTERNAL = Symbol('imperium.internal-auth')

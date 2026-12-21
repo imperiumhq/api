@@ -9,7 +9,7 @@ import { panelUrl } from './settings'
 
 export type RelayKind = 'console' | 'download' | 'backup' | 'upload'
 
-export type Ticket = { kind: RelayKind; node: string; server: string; uuid: string; token: string; auth: Auth; permissions: string[]; directory?: string; link?: { url: string; name: string }; expires: number }
+export type Ticket = { kind: RelayKind; node: string; server: string; uuid: string; token: string; auth: Auth; permissions: string[]; directory?: string; link?: { url: string; name: string; allowPrivate: boolean }; expires: number }
 
 const TTL: Record<RelayKind, number> = { console: 60_000, download: 300_000, backup: 300_000, upload: 300_000 }
 const MAX_TICKETS = 20_000
@@ -25,7 +25,7 @@ function prune(now: number) {
   for (const [k, t] of tickets) if (t.expires <= now) tickets.delete(k)
 }
 
-export async function relayUrl(c: Context, a: Access, kind: RelayKind, minted: { token: string }, extra: { permissions?: string[]; directory?: string; link?: { url: string; name: string } } = {}) {
+export async function relayUrl(c: Context, a: Access, kind: RelayKind, minted: { token: string }, extra: { permissions?: string[]; directory?: string; link?: { url: string; name: string; allowPrivate: boolean } } = {}) {
   const now = Date.now()
   prune(now)
   const mine = [...tickets].filter(([, t]) => t.auth.user.id === a.user.id)
@@ -39,7 +39,7 @@ export async function relayUrl(c: Context, a: Access, kind: RelayKind, minted: {
   return { url: `${kind === 'console' ? base.replace(/^http/i, 'ws') : base}/api/relay/${path}?token=${key}`, token: key, expiresAt: new Date(expires).toISOString() }
 }
 
-export const relayLink = (c: Context, a: Access, url: string, name: string) => relayUrl(c, a, 'backup', { token: '' }, { link: { url, name } })
+export const relayLink = (c: Context, a: Access, url: string, name: string, allowPrivate: boolean) => relayUrl(c, a, 'backup', { token: '' }, { link: { url, name, allowPrivate } })
 
 export function redeem(key: string | undefined, kinds: RelayKind[]): Ticket {
   const t = key ? tickets.get(key) : undefined
@@ -81,12 +81,16 @@ export async function upstream(t: Ticket): Promise<URL> {
 }
 
 export async function stillAllowed(t: Ticket, permissions: (a: Access) => string[]): Promise<boolean> {
-  const { user, via, sessionId } = t.auth
+  const { user, via, sessionId, keyId } = t.auth
   const [u] = await sql`select admin, suspended_at is not null as suspended from users where id = ${user.id}`
   if (!u || u.suspended) return false
   if (via === 'session') {
     const [s] = await sql`select 1 from sessions where id = ${sessionId ?? ''} and expires_at > now()`
     if (!s) return false
+  }
+  if (keyId) {
+    const [k] = await sql`select 1 from api_keys where id = ${keyId} and (expires_at is null or expires_at > now())`
+    if (!k) return false
   }
   try {
     const a = await accessFor({ ...t.auth, user: { ...user, admin: u.admin } }, t.server, 'console.read')

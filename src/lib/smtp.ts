@@ -1,5 +1,7 @@
-import { createTransport, type SentMessageInfo } from 'nodemailer'
+import { isIP } from 'node:net'
+import { createTransport, type SendMailOptions, type SentMessageInfo } from 'nodemailer'
 import { ApiError } from './http'
+import { addressesOf, PrivateAddress, privateAllowed } from './net'
 
 export type SmtpConfig = { host: string; port: number; secure: string; user: string; password: string | null; from: string; replyTo: string }
 
@@ -33,6 +35,7 @@ function hello() {
 function explain(e: unknown, cfg: SmtpConfig) {
   const err = e as { code?: string; message?: string; response?: string; responseCode?: number; cause?: { code?: string } }
   const text = `${err.code ?? ''} ${err.cause?.code ?? ''} ${err.message ?? ''}`
+  if (e instanceof PrivateAddress) return `${cfg.host} is on a private network, which this panel does not connect to.`
   const said = err.response ? ` It said: ${oneLine(err.response).slice(0, 200)}` : ''
   if (/CERT|self.signed|unable to (verify|get)|altname|hostname/i.test(text)) return `The certificate of ${cfg.host} is not valid for that name or not signed by an authority this panel trusts.`
   if (err.code === 'EAUTH') return `${cfg.host} refused the username or password.${said}`
@@ -51,14 +54,39 @@ export async function sendSmtp(cfg: SmtpConfig, m: { to: string; subject: string
   if (!to || to.name) throw new ApiError(422, 'invalid', 'That is not an email address mail can be sent to.', 'to')
   if (!smtpHost(cfg.host)) throw new ApiError(422, 'invalid', 'mail.host must be a host name like smtp.example.com.', 'mail.host')
   if (cfg.user && cfg.secure === 'none') throw new ApiError(422, 'invalid', 'Signing in needs TLS or STARTTLS, or the password would travel unprotected.', 'mail.secure')
+  const message = {
+    from,
+    to,
+    ...(replyTo ? { replyTo } : {}),
+    envelope: { from: from.address, to: [to.address] },
+    subject: oneLine(m.subject),
+    text: m.text,
+    ...(m.html ? { html: m.html } : {}),
+  }
+  try {
+    const ips = await addressesOf(cfg.host, privateAllowed())
+    for (let i = 0; ; i++) {
+      try {
+        return { id: (await deliverTo(ips[i]!, cfg, message)).messageId ?? null }
+      } catch (e) {
+        const { command, code } = e as { command?: string; code?: string }
+        if (i + 1 >= ips.length || command !== 'CONN' || (code !== 'ESOCKET' && code !== 'ECONNECTION' && code !== 'ECONNREFUSED' && code !== 'ETIMEDOUT')) throw e
+      }
+    }
+  } catch (e) {
+    throw new ApiError(502, 'mail_failed', explain(e, cfg))
+  }
+}
+
+async function deliverTo(ip: string, cfg: SmtpConfig, message: SendMailOptions): Promise<SentMessageInfo> {
   const transport = createTransport({
-    host: cfg.host,
+    host: ip,
     port: cfg.port,
     name: hello(),
     secure: cfg.secure === 'tls',
     requireTLS: cfg.secure === 'starttls',
     ignoreTLS: cfg.secure === 'none',
-    tls: { rejectUnauthorized: true, minVersion: 'TLSv1.2', ...(smtp.ca ? { ca: smtp.ca } : {}) },
+    tls: { rejectUnauthorized: true, minVersion: 'TLSv1.2', ...(isIP(cfg.host) ? {} : { servername: cfg.host }), ...(smtp.ca ? { ca: smtp.ca } : {}) },
     ...(cfg.user ? { auth: { user: cfg.user, pass: cfg.password ?? '' } } : {}),
     connectionTimeout: 10_000,
     greetingTimeout: 10_000,
@@ -69,21 +97,10 @@ export async function sendSmtp(cfg: SmtpConfig, m: { to: string; subject: string
   })
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    const sending: Promise<SentMessageInfo> = transport.sendMail({
-      from,
-      to,
-      ...(replyTo ? { replyTo } : {}),
-      envelope: { from: from.address, to: [to.address] },
-      subject: oneLine(m.subject),
-      text: m.text,
-      ...(m.html ? { html: m.html } : {}),
-    })
+    const sending: Promise<SentMessageInfo> = transport.sendMail(message)
     const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error('timeout')), 45_000)))
     sending.catch(() => {})
-    const r = await Promise.race([sending, late])
-    return { id: r.messageId ?? null }
-  } catch (e) {
-    throw new ApiError(502, 'mail_failed', explain(e, cfg))
+    return await Promise.race([sending, late])
   } finally {
     clearTimeout(timer)
     transport.close()
