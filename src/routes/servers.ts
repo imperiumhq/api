@@ -15,6 +15,7 @@ import {
   daemonOf,
   diagnose,
   exceptionOf,
+  liveOne,
   livePower,
   liveUsage,
   mint,
@@ -252,12 +253,12 @@ servers.get('/servers/:id', async (c) => {
     from servers s join templates t on t.id = s.template_id join nodes n on n.id = s.node_id left join servers p on p.id = s.parent_id
     where s.id = ${a.server.id}`,
     sql`select short_id, name from servers where parent_id = ${a.server.id} order by id`,
-    isLive ? livePower([a.server]) : null,
+    isLive ? liveOne(a.server) : null,
     isLive ? liveUsage([a.server.id]) : null,
     currentWork(a.server.id),
   ])
   const out: Server = {
-    ...toCard(row, a.user.id, live?.get(a.server.uuid) ?? 'unknown', used?.get(a.server.id)),
+    ...toCard(row, a.user.id, live ?? 'unknown', used?.get(a.server.id)),
     uuid: a.server.uuid,
     description: x.description,
     limits: { memoryMiB: x.memory_mib, swapMiB: x.swap_mib, diskMiB: x.disk_mib, cpuPct: x.cpu_pct, databases: x.database_limit, backups: x.backup_limit, ports: x.port_limit },

@@ -15,7 +15,7 @@ const WIDTH = 16
 
 const known: readonly string[] = ['running', 'starting', 'stopping', 'offline', 'crashed']
 
-const powerOf = (state: unknown): LivePower => (typeof state === 'string' && known.includes(state) ? (state as LivePower) : state === 'installing' ? 'offline' : 'unknown')
+export const powerOf = (state: unknown): LivePower => (typeof state === 'string' && known.includes(state) ? (state as LivePower) : state === 'installing' ? 'offline' : 'unknown')
 
 export function readServers(list: unknown): Map<string, LiveServer> {
   const out = new Map<string, LiveServer>()

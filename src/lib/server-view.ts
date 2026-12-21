@@ -4,7 +4,7 @@ import type { LivePower, Power, ServerCard, ServerStatus, Stats } from '../../co
 import { daemonFor, type Method } from '../daemon/client'
 import { sql } from './db'
 import { ApiError, bad, forbidden } from './http'
-import { liveOf, snapshots } from './live'
+import { liveOf, noteStates, powerOf, snapshots } from './live'
 import { keyAllows } from './scopes'
 import type { Access } from './servers'
 
@@ -109,6 +109,16 @@ export const LIVE_TIMEOUT_MS = 4000
 export async function livePower(rows: { uuid: string; node_id: string }[]): Promise<Map<string, LivePower>> {
   const snaps = await snapshots(rows.map((r) => r.node_id), LIVE_TIMEOUT_MS)
   return new Map(rows.map((r) => [r.uuid, liveOf(snaps, r.node_id, r.uuid).power]))
+}
+
+export async function liveOne(server: { uuid: string; node_id: string }): Promise<LivePower> {
+  try {
+    const s = await (await daemonFor(server.node_id)).call<{ state?: unknown } | null>('GET', `/api/servers/${server.uuid}`, undefined, undefined, LIVE_TIMEOUT_MS)
+    if (typeof s?.state === 'string') noteStates(server.node_id, [{ uuid: server.uuid, state: s.state }])
+    return powerOf(s?.state)
+  } catch {
+    return 'unknown'
+  }
 }
 
 export async function liveUsage(ids: string[]): Promise<Map<string, { cpuPct: number | null; memMiB: number | null; players: number | null }>> {
