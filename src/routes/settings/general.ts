@@ -3,7 +3,8 @@ import type { Activity, UsagePoint } from '../../../contract/types'
 import { clearRemovals, queueServerDatabases } from '../../lib/databases'
 import { sql, type Sql } from '../../lib/db'
 import { ApiError, bad, body, bool, forbidden, str } from '../../lib/http'
-import { pushSpec } from '../../lib/spec'
+import { sendSpec } from '../../lib/spec'
+import { syncStateVars } from '../../lib/state-vars'
 import { access, log } from '../../lib/servers'
 import { startInstall } from '../../lib/swap'
 import { claim } from '../../lib/work'
@@ -46,16 +47,11 @@ general.patch('/servers/:id/settings', async (c) => {
       updated_at = now()
     where id = ${a.server.id} returning name, description, icon, auto_update, crash_restart`
   let synced = true
-  if (row.crash_restart !== before.crash_restart) {
-    try {
-      await pushSpec(a.server.id)
-    } catch (e) {
-      if (!(e instanceof ApiError)) throw e
-      synced = false
-    }
-  }
+  const auto = changes.autoUpdate === undefined ? null : await syncStateVars(sql, a.server.id, 'steam', { autoUpdate: changes.autoUpdate })
+  if (auto) synced = auto.synced
+  if (row.crash_restart !== before.crash_restart) synced = (await sendSpec(a.server.id, sql, { anyError: true })).synced
   await log(a, 'server.settings', row.name, { changed: Object.keys(changes) }, ip(c))
-  return c.json({ name: row.name, description: row.description, icon: row.icon, autoUpdate: row.auto_update, crashRestart: row.crash_restart, synced })
+  return c.json({ name: row.name, description: row.description, icon: row.icon, autoUpdate: row.auto_update, crashRestart: row.crash_restart, autoUpdateVariable: auto?.applied.autoUpdate ?? null, synced })
 })
 
 general.get('/servers/:id/sftp', async (c) => {

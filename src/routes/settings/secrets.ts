@@ -3,7 +3,7 @@ import { seal } from '../../lib/crypto'
 import { sql } from '../../lib/db'
 import { bad, body, notFound, str } from '../../lib/http'
 import { access, log, type Access } from '../../lib/servers'
-import { pushSpec } from '../../lib/spec'
+import { sendSpec } from '../../lib/spec'
 import { ip, iso, type Db } from './common'
 
 export const secrets = new Hono()
@@ -37,7 +37,7 @@ async function setVariable(db: Db, a: Access, key: string, value: string | null)
   if (!v) return null
   if (value === null) await db`delete from server_variables where server_id = ${a.server.id} and variable_id = ${v.id}`
   else await db`insert into server_variables (server_id, variable_id, value) values (${a.server.id}, ${v.id}, ${value}) on conflict (server_id, variable_id) do update set value = excluded.value`
-  await pushSpec(a.server.id, db)
+  await sendSpec(a.server.id, db)
   return v.env
 }
 

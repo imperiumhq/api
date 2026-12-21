@@ -1,11 +1,11 @@
 import { Hono } from 'hono'
 import type { Allocation, CustomDomain, DnsRecord } from '../../../contract/types'
 import { token } from '../../lib/crypto'
-import { sql } from '../../lib/db'
+import { sql, type Sql } from '../../lib/db'
 import { domainOk, domainRecords, labelOk, nodeIps, subdomainRecords, verifyDomain, bare } from '../../lib/dns'
 import { bad, body, conflict, int, notFound, str } from '../../lib/http'
 import { access, log, type Access } from '../../lib/servers'
-import { pushSpec } from '../../lib/spec'
+import { sendSpec } from '../../lib/spec'
 import { idParam, ip, oneOf, type Db } from './common'
 
 export const network = new Hono()
@@ -104,7 +104,7 @@ network.post('/servers/:id/network/ports', async (c) => {
     if (!free) throw conflict(port ? `Port ${port} isn't free on this node. Pick another or let us choose.` : 'This node has no free ports left. Ask an admin to add more.')
     await tx`update allocations set server_id = ${a.server.id}, note = ${note} where id = ${free.id}`
     if (variable) await tx`insert into extra_ports (server_id, variable, allocation_id) values (${a.server.id}, ${variable}, ${free.id})`
-    await pushSpec(a.server.id, tx)
+    await sendSpec(a.server.id, tx as unknown as Sql)
     return free.id as string
   })
   const row = (await allocations(a.server.id)).find((r) => r.id === made)!
@@ -130,7 +130,7 @@ network.patch('/servers/:id/network/ports/:port', async (c) => {
     await sql.begin(async (tx) => {
       await tx`delete from extra_ports where server_id = ${a.server.id} and allocation_id = ${id}`
       await tx`update servers set allocation_id = ${id}, updated_at = now() where id = ${a.server.id}`
-      await pushSpec(a.server.id, tx)
+      await sendSpec(a.server.id, tx as unknown as Sql)
     })
     await log(a, 'network.port.primary', `${r.ip}:${r.port}`, { port: Number(r.port) }, ip(c))
   } else if (b.primary !== undefined && b.primary !== true && b.primary !== r.primary) throw bad('Pick another port to be the game port instead.', 'primary')
@@ -145,7 +145,7 @@ network.delete('/servers/:id/network/ports/:port', async (c) => {
   await sql.begin(async (tx) => {
     await tx`delete from extra_ports where server_id = ${a.server.id} and allocation_id = ${id}`
     await tx`update allocations set server_id = null, note = '' where id = ${id} and server_id = ${a.server.id}`
-    await pushSpec(a.server.id, tx)
+    await sendSpec(a.server.id, tx as unknown as Sql)
   })
   await log(a, 'network.port.remove', `${r.ip}:${r.port}`, { port: Number(r.port), variable: r.variable }, ip(c))
   return c.body(null, 204)

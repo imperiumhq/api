@@ -5,7 +5,7 @@ import { hash, open, seal, token } from '../lib/crypto'
 import { sql, type Sql } from '../lib/db'
 import { ApiError, bad, body, forbidden, notFound, str } from '../lib/http'
 import { limit } from '../lib/ratelimit'
-import { pushSpec, specs } from '../lib/spec'
+import { sendSpec, specs } from '../lib/spec'
 import { daemonFor } from '../daemon/client'
 import { clientIp, httpUrl, panelUrl } from '../lib/settings'
 import { emit } from '../plugins/events'
@@ -238,13 +238,7 @@ export async function finishTransfer(toNode: string, uuid: string, ok: boolean, 
     return { ok: true as const, serverId: t.server_id as string }
   })
   if (!done?.ok) return done
-  let synced = true
-  try {
-    await pushSpec(done.serverId)
-  } catch (e) {
-    if (!(e instanceof ApiError)) throw e
-    synced = false
-  }
+  const { synced } = await sendSpec(done.serverId, sql, { anyError: true })
   return { ...done, synced }
 }
 

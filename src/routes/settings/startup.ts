@@ -1,10 +1,10 @@
 import { Hono } from 'hono'
-import { sql } from '../../lib/db'
+import { sql, type Sql } from '../../lib/db'
 import { imageList } from '../../lib/eggs'
 import { bad, body, forbidden, str } from '../../lib/http'
 import { check } from '../../lib/rules'
 import { access, log, type Access } from '../../lib/servers'
-import { pushSpec } from '../../lib/spec'
+import { sendSpec, type Sent } from '../../lib/spec'
 import { ip, type Db } from './common'
 
 export const startup = new Hono()
@@ -61,19 +61,19 @@ export async function changeVariables(serverId: string, raw: unknown, opts: { ad
     if (err) throw bad(err, `variables.${env}`)
     changes.push({ v, value })
   }
-  await sql.begin(async (tx) => {
+  const sent = await sql.begin(async (tx): Promise<Sent> => {
     for (const ch of changes) await tx`insert into server_variables (server_id, variable_id, value) values (${serverId}, ${ch.v.id}, ${ch.value}) on conflict (server_id, variable_id) do update set value = excluded.value`
-    await pushSpec(serverId, tx)
+    return sendSpec(serverId, tx as unknown as Sql)
   })
-  return changes.map((x) => x.v.env)
+  return { changed: changes.map((x) => x.v.env), synced: sent.synced }
 }
 
 startup.put('/servers/:id/startup/variables', async (c) => {
   const a = await access(c, 'startup.write')
   const b = await body(c)
-  const changed = await changeVariables(a.server.id, b.variables, { admin: false })
+  const { changed, synced } = await changeVariables(a.server.id, b.variables, { admin: false })
   await log(a, 'startup.variables', changed.join(', '), { variables: changed }, ip(c))
-  return c.json({ variables: (await variables(sql, a.server.id)).map(view) })
+  return c.json({ variables: (await variables(sql, a.server.id)).map(view), synced })
 })
 
 startup.put('/servers/:id/startup/image', async (c) => {
@@ -83,10 +83,10 @@ startup.put('/servers/:id/startup/image', async (c) => {
   const s = await info(a)
   const choice = imageList(s.images).find((x) => x.image === wanted || x.label === wanted)
   if (!choice) throw bad('Pick one of the images this game offers.', 'image')
-  await sql.begin(async (tx) => {
+  const sent = await sql.begin(async (tx) => {
     await tx`update servers set image = ${choice.image}, updated_at = now() where id = ${a.server.id}`
-    await pushSpec(a.server.id, tx)
+    return sendSpec(a.server.id, tx as unknown as Sql)
   })
   await log(a, 'startup.image', choice.label, { image: choice.image }, ip(c))
-  return c.json({ image: choice.image, label: choice.label })
+  return c.json({ image: choice.image, label: choice.label, synced: sent.synced })
 })
