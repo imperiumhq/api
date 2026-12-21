@@ -1,5 +1,5 @@
 import { daemonFor } from '../../daemon/client'
-import { hash, seal, token } from '../crypto'
+import { hash, open, seal, token } from '../crypto'
 import { sql, type Sql } from '../db'
 import { ApiError, bad, conflict, notFound } from '../http'
 import { fetchAt } from '../net'
@@ -64,9 +64,23 @@ export async function makeTakeover(nodeId: string, actor: string) {
 
 type Takeover = { node_id: string; uuid: string; name: string; fqdn: string; state: TakeoverState; servers: Record<string, unknown>; created_by: string | null }
 
+async function byNodeKey(given: string): Promise<Takeover | null> {
+  const m = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.(.+)$/.exec(given)
+  if (!m) return null
+  const [t] = await sql`select t.node_id::text, n.uuid::text, n.name, n.fqdn, t.state, t.servers, t.created_by::text, n.token_enc from ptero_takeovers t join nodes n on n.id = t.node_id where n.uuid = ${m[1]!}::uuid and n.token_enc is not null`
+  if (!t) return null
+  const { token_enc, ...rest } = t
+  const real = await open(new Uint8Array(token_enc)).catch(() => '')
+  return real && hash(real) === hash(m[2]!) ? (rest as Takeover) : null
+}
+
 export async function byToken(header: string | undefined, opts: { late?: boolean } = {}): Promise<Takeover> {
   const denied = () => new ApiError(401, 'takeover_token', 'That token is wrong or too old. Open the import in the panel and copy the command again.')
   if (!header?.startsWith('Bearer ')) throw denied()
+  if (opts.late) {
+    const own = await byNodeKey(header.slice(7).trim())
+    if (own) return own
+  }
   const [t] = await sql`
     select t.node_id::text, n.uuid::text, n.name, n.fqdn, t.state, t.servers, t.created_by::text from ptero_takeovers t join nodes n on n.id = t.node_id
     where t.token_hash = ${hash(header.slice(7).trim())} and (t.expires_at > now() or (${!!opts.late} and t.state <> 'waiting' and t.changed_at > now() - interval '60 days'))`

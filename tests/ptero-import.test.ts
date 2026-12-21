@@ -299,7 +299,8 @@ describe('moving a machine', () => {
 
   test('sends schedules only for servers that moved, blocks undo, and rolls back', async () => {
     const m = await command()
-    expect((await box(m.token, 'pair', { wingsUuid: NODE, apiUrl: 'http://node1.example.com:8090', version: '1.0.0', cpuThreads: 8 })).data.nodeUuid).toBe(NODE)
+    const paired = await box(m.token, 'pair', { wingsUuid: NODE, apiUrl: 'http://node1.example.com:8090', version: '1.0.0', cpuThreads: 8 })
+    expect(paired.data.nodeUuid).toBe(NODE)
     reply('GET /api/system', { version: '1.0.0' })
     expect((await box(m.token, 'reach')).data).toEqual({ reached: true, why: null })
     await box(m.token, 'report', { state: 'moving', servers: { [SERVER]: { state: 'moving' } } })
@@ -315,7 +316,11 @@ describe('moving a machine', () => {
     await run(m.cookie)
     expect((await sql`select name from servers where uuid = ${SERVER}::uuid`)[0].name).toBe('Survival')
 
-    await box(m.token, 'report', { state: 'rolled_back' })
+    const again = await api('POST', `/admin/import/machines/${m.node}/takeover`, { cookie: m.cookie, body: {} })
+    expect(again.status).toBe(201)
+    expect((await box(m.token, 'report', { state: 'rolled_back' })).status).toBe(401)
+    expect((await box(`${NODE}.wrong`, 'report', { state: 'rolled_back' })).status).toBe(401)
+    expect((await box(`${NODE}.${paired.data.token}`, 'report', { state: 'rolled_back' })).status).toBe(200)
     expect((await sql`select token_enc, api_url from nodes where id = ${m.node}`)[0]).toEqual({ token_enc: null, api_url: null })
     expect((await api('GET', '/admin/import', { cookie: m.cookie })).data.undoBlocked).toBeNull()
   })
