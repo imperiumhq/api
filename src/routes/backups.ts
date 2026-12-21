@@ -1,5 +1,5 @@
 import { Hono, type Context } from 'hono'
-import { backupHold, bucketFor, createBackup, inStorage, inTime, link, load, loadAll, onItsNode, removeBackup, retryUpload, startRestore, view, type DaemonBackup } from '../lib/backups'
+import { backupHold, bucketFor, createBackup, howFar, inStorage, inTime, link, load, loadAll, onItsNode, removeBackup, retryUpload, startRestore, view, type DaemonBackup } from '../lib/backups'
 import { sql } from '../lib/db'
 import { bad, body, bool, conflict, forbidden, notFound, str } from '../lib/http'
 import { relayLink, relayUrl } from '../lib/relay'
@@ -43,12 +43,14 @@ backups.get('/servers/:id/backups', async (c) => {
       for (const b of Array.isArray(list) ? list : []) if (b?.id) live.set(String(b.id), b)
     } catch {}
   }
-  return c.json(rows.map((r) => view(r, r.daemon_id ? live.get(r.daemon_id) : undefined)))
+  const pcts = await Promise.all(rows.map(howFar))
+  return c.json(rows.map((r, i) => view(r, r.daemon_id ? live.get(r.daemon_id) : undefined, pcts[i])))
 })
 
 backups.get('/servers/:id/backups/:backup', async (c) => {
   const a = await access(c, 'backups.read')
-  return c.json(view(await find(a, c.req.param('backup'))))
+  const r = await find(a, c.req.param('backup'))
+  return c.json(view(r, undefined, await howFar(r)))
 })
 
 backups.post('/servers/:id/backups', async (c) => {

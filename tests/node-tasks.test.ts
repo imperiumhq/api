@@ -121,6 +121,26 @@ describe('long backups', () => {
     expect((await api('GET', `/servers/smp00001/backups/${r.data.id}`, { cookie: w.cookie })).data).toMatchObject({ ok: true, bytes: 77 })
   })
 
+  test('say how far they are while the node packs', async () => {
+    const w = await world()
+    await sql`update servers set backup_limit = 3`
+    let progress: Record<string, unknown> | undefined = { bytes_done: 10, bytes_total: 40, files_done: 1 }
+    reply('POST /api/servers/.*/backup', { task: TASK, kind: 'backup', state: 'running' })
+    reply(`GET /api/servers/.*/tasks/${TASK}`, () => ({ task: TASK, kind: 'backup', state: 'running', progress }))
+    const made = await api('POST', '/servers/smp00001/backups', { cookie: w.cookie, body: {} })
+    const making = async () => (await api('GET', '/servers/smp00001/backups', { cookie: w.cookie })).data[0].making
+    await until(async () => (await making())?.pct === 25)
+    expect(await making()).toEqual({ pct: 25 })
+    expect((await api('GET', `/servers/smp00001/backups/${made.data.id}`, { cookie: w.cookie })).data.making).toEqual({ pct: 25 })
+    progress = { bytes_done: 40, bytes_total: 40 }
+    expect(await making()).toEqual({ pct: 99 })
+    progress = undefined
+    expect(await making()).toEqual({ pct: null })
+    reply(`GET /api/servers/.*/tasks/${TASK}`, { task: TASK, kind: 'backup', state: 'done', result: { id: 'x', bytes: 5 } })
+    await until(async () => (await making()) === null)
+    expect(await making()).toBeNull()
+  })
+
   test('a late failure tells the owner', async () => {
     const w = await setup()
     later('backup', 1e9, {})

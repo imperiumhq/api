@@ -129,6 +129,7 @@ export type Backup = {
   error: string | null
   createdAt: Time
   completedAt: Time | null
+  making: { pct: number | null } | null
   source: 'manual' | 'schedule'
   offsite: boolean
   upload: BackupUpload | null

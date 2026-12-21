@@ -1,6 +1,6 @@
 import type { Backup } from '../../contract/types'
 import { daemonFor, type Daemon } from '../daemon/client'
-import { followTask, taskError } from '../daemon/tasks'
+import { followTask, readTask, taskError } from '../daemon/tasks'
 import { emit } from '../plugins/events'
 import { sql, type Sql } from './db'
 import { ApiError, conflict, notFound } from './http'
@@ -75,7 +75,19 @@ export async function loadAll(serverId: string): Promise<Row[]> {
   return (await sql`select ${columns()} from backups b join servers s on s.id = b.server_id left join backup_destinations d on d.id = b.destination_id where b.server_id = ${serverId} order by b.created_at desc, b.id desc`) as Row[]
 }
 
-export function view(r: Row, live?: DaemonBackup): Backup {
+export async function howFar(r: Row): Promise<number | null> {
+  if (!r.task || r.completed_at) return null
+  try {
+    const t = await readTask(await daemonFor(r.node_id ?? r.server_node), r.server_uuid, r.task)
+    const done = Number(t.progress?.bytes_done)
+    const total = Number(t.progress?.bytes_total)
+    return total > 0 && done >= 0 ? Math.min(99, Math.floor((done / total) * 100)) : null
+  } catch {
+    return null
+  }
+}
+
+export function view(r: Row, live?: DaemonBackup, pct: number | null = null): Backup {
   const bytes = r.bytes !== null ? Number(r.bytes) : live ? Number(live.bytes ?? live.total_bytes ?? 0) : null
   return {
     id: r.id,
@@ -86,6 +98,7 @@ export function view(r: Row, live?: DaemonBackup): Backup {
     error: r.error,
     createdAt: new Date(r.created_at).toISOString(),
     completedAt: iso(r.completed_at),
+    making: r.completed_at || r.ok !== null ? null : { pct },
     source: r.source,
     offsite: r.upload_state === 'stored' || live?.adapter === 's3' || live?.adapter === 'restic',
     upload: r.upload_state
