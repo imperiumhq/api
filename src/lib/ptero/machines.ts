@@ -62,13 +62,13 @@ export async function makeTakeover(nodeId: string, actor: string) {
   return { token: t, name: n.name as string }
 }
 
-type Takeover = { node_id: string; uuid: string; name: string; state: TakeoverState; servers: Record<string, unknown>; created_by: string | null }
+type Takeover = { node_id: string; uuid: string; name: string; fqdn: string; state: TakeoverState; servers: Record<string, unknown>; created_by: string | null }
 
 export async function byToken(header: string | undefined, opts: { late?: boolean } = {}): Promise<Takeover> {
   const denied = () => new ApiError(401, 'takeover_token', 'That token is wrong or too old. Open the import in the panel and copy the command again.')
   if (!header?.startsWith('Bearer ')) throw denied()
   const [t] = await sql`
-    select t.node_id::text, n.uuid::text, n.name, t.state, t.servers, t.created_by::text from ptero_takeovers t join nodes n on n.id = t.node_id
+    select t.node_id::text, n.uuid::text, n.name, n.fqdn, t.state, t.servers, t.created_by::text from ptero_takeovers t join nodes n on n.id = t.node_id
     where t.token_hash = ${hash(header.slice(7).trim())} and (t.expires_at > now() or (${!!opts.late} and t.state <> 'waiting' and t.changed_at > now() - interval '60 days'))`
   if (!t) throw denied()
   return t as Takeover
@@ -85,7 +85,7 @@ export async function takeoverPlan(t: Takeover, wingsUuid: unknown, facts: unkno
   const kept = facts && typeof facts === 'object' && !Array.isArray(facts) ? j(facts) : '{}'
   await sql`update ptero_takeovers set facts = ${kept.length < 20_000 ? kept : '{}'}::text::jsonb, state = case when state = 'waiting' then 'checked' else state end, changed_at = now() where node_id = ${t.node_id}`
   return {
-    node: { uuid: t.uuid, name: t.name },
+    node: { uuid: t.uuid, name: t.name, address: t.fqdn },
     servers: list.map(({ config: _, installed: __, ...s }) => s),
     backups: backups.map((b: any) => ({ server: b.server, id: b.uuid, bytes: Number(b.bytes ?? 0), createdAt: Math.floor(new Date(b.created_at).getTime() / 1000) })),
   }
