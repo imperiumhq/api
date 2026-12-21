@@ -116,6 +116,12 @@ Admins add S3 compatible storage at `/api/admin/backup-destinations`: one defaul
 
 A failed upload keeps the copy on the node and tries again after 1, 5, 15, 60 and 180 minutes, sending only the missing parts. `POST /api/servers/:id/backups/:backup/upload` tries at once. Retention from the storage settings applies to backups that schedules made; backups made by hand and locked ones stay until someone deletes them. When uploads keep failing, each server keeps its newest three unsent scheduled backups on the node, and admins are told once a day. An endpoint on a private network needs `privateNetwork: true` in the storage's config. Storage saved without a key makes nodes use their own `targets.json`.
 
+## Databases and subdomains
+
+Admins add MySQL or MariaDB servers at `/api/admin/database-hosts`, for one node, a location or everywhere. The login needs the right to create databases and users, with the grant option. The panel tries it by making and dropping a small database, and shows the result. Databases that older versions only wrote down are made in the background with the same name and password, or marked when half of one is there. Deleted ones that a host could not drop are tried again.
+
+Subdomains need a zone and a Cloudflare token with the right to edit DNS, in the panel settings or as `DOMAIN_ZONES` and `CLOUDFLARE_TOKEN`. Without both, nobody is offered one. The panel writes the A, AAAA or CNAME and SRV records, follows port changes and moves, and only ever touches records it made itself.
+
 ## Updates
 
 `GET /api/admin/updates` has the installed version, the next one, the nodes and the history. The API reads a signed list of releases from GitHub every six hours (`src/lib/releases.ts`, keys pinned there); admins can turn that off or pick stable or beta. Starting an update takes a full admin, a browser session and the password or a passkey again, and only one runs at a time.
