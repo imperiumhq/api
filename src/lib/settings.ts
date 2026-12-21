@@ -2,6 +2,7 @@ import { isIP } from 'node:net'
 import { sql, type Sql } from './db'
 import { open, seal } from './crypto'
 import { ApiError, bad } from './http'
+import { mailbox, sendSmtp, smtpHost, type SmtpConfig } from './smtp'
 import { ID_RE } from '../plugins/sdk/manifest'
 
 type Field =
@@ -79,7 +80,7 @@ const off = { enabled: false, clientId: '' }
 export const defaults: Record<SettingKey, unknown> = {
   general: { name: 'Imperium', url: '' },
   branding: { logo: '', favicon: '', accent: '', theme: 'system', hideAttribution: false },
-  mail: { provider: 'resend', from: '', replyTo: '', host: '', port: 587, user: '', secure: 'tls' },
+  mail: { provider: 'resend', from: '', replyTo: '', host: '', port: 587, user: '', secure: 'starttls' },
   registration: 'invite',
   creation: 'admins',
   oauth: { discord: off, github: off, google: off },
@@ -268,30 +269,37 @@ export async function updateSettings(input: Record<string, unknown>, userId: str
 }
 
 function checkMail(m: Record<string, unknown>) {
-  if (m.from && !/^[^<>]*<?[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+>?$/.test(String(m.from))) throw bad('mail.from must be an email address, like Panel <panel@example.com>.', 'mail.from')
+  if (m.from && (!mailbox(String(m.from)) || !/\.[^\s@<>.]+>?$/.test(String(m.from).trim()))) throw bad('mail.from must be an email address, like Panel <panel@example.com>.', 'mail.from')
+  if (m.replyTo && !mailbox(String(m.replyTo))) throw bad('mail.replyTo must be an email address.', 'mail.replyTo')
+  if (m.host && !smtpHost(String(m.host))) throw bad('mail.host must be a host name like smtp.example.com.', 'mail.host')
+  if (m.provider === 'smtp' && m.user && m.secure === 'none') throw bad('Signing in needs TLS or STARTTLS, or the password would travel unprotected.', 'mail.secure')
 }
 
 export const mailer = { fetch: (input: string | URL | Request, init?: RequestInit) => fetch(input, init) }
 
 export type Mail = { to: string; subject: string; text: string; html?: string }
 
-export type MailConfig = { provider: string; from: string; replyTo: string; key: string | null }
+export type MailConfig = { provider: string; from: string; replyTo: string; key: string | null; smtp: Omit<SmtpConfig, 'from' | 'replyTo'> }
 
 export async function mailConfig(db: Sql = sql): Promise<MailConfig> {
-  const cfg = await setting<{ provider: string; from: string; replyTo: string; key: string | null }>('mail', db)
-  const env = !cfg.key && !!process.env.RESEND_API_KEY
+  const cfg = await setting<{ provider: string; from: string; replyTo: string; key: string | null; host: string; port: number; secure: string; user: string; password: string | null }>('mail', db)
+  const env = !cfg.key && !!process.env.RESEND_API_KEY && !(cfg.provider === 'smtp' && cfg.host)
   return {
     provider: env ? 'resend' : cfg.provider,
     from: cfg.from || process.env.MAIL_FROM || '',
     replyTo: cfg.replyTo || '',
     key: cfg.key || process.env.RESEND_API_KEY || null,
+    smtp: { host: cfg.host || '', port: cfg.port, secure: cfg.secure, user: cfg.user || '', password: cfg.password },
   }
 }
 
 export async function sendMail(m: Mail, db: Sql = sql): Promise<{ id: string | null }> {
   const cfg = await mailConfig(db)
   if (!cfg.from) throw new ApiError(422, 'mail_unconfigured', 'Set a from address for mail first.', 'mail.from')
-  if (cfg.provider === 'smtp') throw new ApiError(422, 'mail_unsupported', 'Sending over SMTP is not ready yet. Use Resend for now.', 'mail.provider')
+  if (cfg.provider === 'smtp') {
+    if (!cfg.smtp.host) throw new ApiError(422, 'mail_unconfigured', 'Add the address of your mail server first.', 'mail.host')
+    return sendSmtp({ ...cfg.smtp, from: cfg.from, replyTo: cfg.replyTo }, m)
+  }
   if (!cfg.key) throw new ApiError(422, 'mail_unconfigured', 'Add a Resend API key first.', 'mail.key')
   let res: Response
   try {
@@ -311,7 +319,7 @@ export async function sendMail(m: Mail, db: Sql = sql): Promise<{ id: string | n
 
 export async function mailReady(db: Sql = sql) {
   const cfg = await mailConfig(db)
-  return cfg.provider === 'resend' && !!cfg.from && !!cfg.key
+  return !!cfg.from && (cfg.provider === 'smtp' ? !!cfg.smtp.host : !!cfg.key)
 }
 
 export async function panelUrl(fallback?: string, db: Sql = sql) {
