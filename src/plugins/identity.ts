@@ -6,8 +6,12 @@ export const SERVICE_UUID = '00000000-0000-0000-0000-000000000000'
 const CORE: Record<string, string[]> = {
   'servers.read': ['console.read'],
   'servers.power': ['power.start', 'power.stop', 'power.restart', 'power.kill'],
-  'servers.startup': ['startup.read', 'startup.write'],
+  'servers.startup': ['startup.read', 'startup.write', 'startup.image'],
   'servers.reinstall': ['settings.reinstall'],
+  'servers.backups': ['backups.read', 'backups.create'],
+  'servers.content': ['content.read'],
+  'databases.read': ['databases.read'],
+  'databases.passwords': ['databases.view-password'],
   'console.read': ['console.read'],
   'console.write': ['console.send'],
   'game.rcon': ['console.send'],

@@ -1,5 +1,7 @@
 import { readOnly } from '../demo/guard'
 import { isDemo } from '../demo/mode'
+import type { Permission } from '../../contract/permissions'
+import { daemonFor } from '../daemon/client'
 import type { Auth } from '../lib/auth'
 import { sql } from '../lib/db'
 import { ApiError } from '../lib/http'
@@ -37,10 +39,24 @@ export async function rconTarget(row: PluginRow, f: ServerFacts) {
   return { protocol: profile.protocol, host: ANY.has(alloc.ip) ? alloc.fqdn : alloc.ip, port, password }
 }
 
-export async function gameRcon(row: PluginRow, f: ServerFacts, params: Record<string, unknown>, auth: Auth) {
+export type ProviderGrant = { server: string; perm: Permission }
+
+export const needFor = (f: ServerFacts, grant?: ProviderGrant): Permission => (grant && grant.server === f.id ? grant.perm : 'console.send')
+
+export async function providerCommand(row: PluginRow, f: ServerFacts, params: Record<string, unknown>, auth: Auth, grant: ProviderGrant) {
   if (isDemo()) throw readOnly()
   const command = cleanCommand(params.command)
-  const a = await accessFor(auth, f.id, 'console.send')
+  const a = await accessFor(auth, f.id, needFor(f, grant))
+  limit(`plugin-command:${row.id}:${f.pk}`, 120, 60_000)
+  await (await daemonFor(a.server.node_id)).call('POST', `/api/servers/${a.server.uuid}/commands`, { commands: [command] })
+  await log(a, 'server.console.command', command.slice(0, 200), { via: 'players', ...(auth.user.plugin ? {} : { plugin: row.id }) })
+  return { ok: true }
+}
+
+export async function gameRcon(row: PluginRow, f: ServerFacts, params: Record<string, unknown>, auth: Auth, grant?: ProviderGrant) {
+  if (isDemo()) throw readOnly()
+  const command = cleanCommand(params.command)
+  const a = await accessFor(auth, f.id, needFor(f, grant))
   limit(`plugin-rcon:${row.id}:${f.pk}`, 120, 60_000)
   const n = busy.get(row.id) ?? 0
   if (n >= 8) throw new ApiError(429, 'plugin_busy', 'This plugin already has 8 RCON commands running.')

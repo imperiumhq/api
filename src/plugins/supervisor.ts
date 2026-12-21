@@ -4,9 +4,11 @@ import type { Auth } from '../lib/auth'
 import { token } from '../lib/crypto'
 import { sql } from '../lib/db'
 import { ApiError } from '../lib/http'
+import { permFor } from '../lib/gamecmd'
 import { publicUrl } from '../lib/remote'
 import { connect, ensureRole, migrateSchema } from './db'
 import { nextRun, normalise as normaliseCron, validTimezone } from '../lib/cron'
+import type { ProviderGrant } from './game'
 import { isPanelMethod, panelCall, permissionFor } from './panel'
 import { serviceIdentity } from './identity'
 import { getPlugin, revealSettings, type PluginRow } from './registry'
@@ -14,13 +16,13 @@ import { connectRunner, runInSandbox, runnerSocket, type Child } from './runner/
 import { inScope, scopedServer, serverFacts } from './scope'
 import { serverKvDelete, serverKvGet, serverKvList, serverKvSet, serverSettings } from './server-data'
 import type { PluginManifest } from './sdk/manifest'
-import { decode, encode, lines, jobProblem, PANEL_METHODS, parseEvery, PROTOCOL, type PanelMethod, type PlayerActionInput, type ProviderPlayer, type ScheduleRun, type ChildCall, type ChildMessage, type Hello, type HostCall, type HostMessage, type PluginUser, type RouteRequest, type RouteResponse, type RpcError } from './sdk/server/protocol'
+import { decode, encode, lines, jobProblem, PANEL_METHODS, parseEvery, PROTOCOL, readActionFields, type ActionField, type PanelMethod, type PlayerActionInput, type ProviderPlayer, type ScheduleRun, type ChildCall, type ChildMessage, type Hello, type HostCall, type HostMessage, type PluginUser, type RouteRequest, type RouteResponse, type RpcError } from './sdk/server/protocol'
 import { packageDir } from './store'
 import { checkHop, MAX_HOPS, nextHop } from './redirects'
 import { deleteSchedule, getSchedule, listSchedules, setSchedule } from './schedules'
 import { guard } from './verify'
 
-type Ctx = ({ kind: 'user'; auth: Auth } | { kind: 'plugin' }) & { provider?: boolean }
+type Ctx = ({ kind: 'user'; auth: Auth } | { kind: 'plugin' }) & { provider?: ProviderGrant }
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
 
@@ -298,7 +300,7 @@ async function childCall(p: Proc, m: ChildCall): Promise<unknown> {
       const perm = permissionFor(method)
       if (!has(p, perm)) throw deny(`This plugin does not have the ${perm} permission.`)
       const inner = params.params && typeof params.params === 'object' && !Array.isArray(params.params) ? (params.params as Record<string, unknown>) : {}
-      return panelCall(p.row, method, inner, asIdentity(p, ctx), { skipProvider: !!ctx.provider })
+      return panelCall(p.row, method, inner, asIdentity(p, ctx), { skipProvider: !!ctx.provider, provider: ctx.provider })
     }
     case 'capabilities': {
       const background = ctx.kind !== 'user'
@@ -347,6 +349,16 @@ async function childCall(p: Proc, m: ChildCall): Promise<unknown> {
 
 const errOf = (e: unknown): RpcError => (e instanceof ApiError ? { code: e.code, message: e.message, status: e.status } : { code: 'host_error', message: 'The panel could not finish that call.' })
 
+function actionInputs(raw: unknown) {
+  const out: Record<string, ActionField[]> = {}
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  for (const [action, fields] of Object.entries(raw).slice(0, 50)) {
+    const read = readActionFields(fields)
+    if (/^[a-z_]{1,32}$/.test(action) && typeof read !== 'string') out[action] = read
+  }
+  return out
+}
+
 async function onHello(p: Proc, h: Hello) {
   if (h.protocol !== PROTOCOL) throw new Error(`The plugin speaks protocol ${h.protocol}; this panel speaks ${PROTOCOL}.`)
   const migrations = Array.isArray(h.migrations) ? h.migrations.filter((x) => typeof x === 'string') : []
@@ -379,7 +391,7 @@ async function onHello(p: Proc, h: Hello) {
       on conflict (plugin_id, job) do update set every_ms = excluded.every_ms, cron = null, timezone = null`
   }
   await sql`delete from plugin_jobs where plugin_id = ${p.id} and not (job = any(${ids}))`
-  const players = h.players && typeof h.players === 'object' && has(p, 'players.read') ? { actions: has(p, 'players.manage') && Array.isArray(h.players.actions) ? h.players.actions.filter((a) => typeof a === 'string' && /^[a-z_]{1,32}$/.test(a)).slice(0, 50) : [] } : null
+  const players = h.players && typeof h.players === 'object' && has(p, 'players.read') ? { actions: has(p, 'players.manage') && Array.isArray(h.players.actions) ? h.players.actions.filter((a) => typeof a === 'string' && /^[a-z_]{1,32}$/.test(a)).slice(0, 50) : [], inputs: actionInputs(h.players.inputs) } : null
   if (h.players && !players) note(p.id, 'warn: ignoring its players provider because players.read was not granted')
   if (h.schedules && !has(p, 'jobs')) note(p.id, 'warn: ignoring its schedule handler because jobs was not granted')
   p.hello = { ...h, migrations, jobs, players, schedules: !!h.schedules && has(p, 'jobs'), routes: !!h.routes && has(p, 'routes'), events: has(p, 'events') && Array.isArray(h.events) ? h.events.filter((e) => typeof e === 'string') : [] }
@@ -653,7 +665,7 @@ export async function runSchedule(id: string, run: ScheduleRun) {
 const PROVIDER_TIMEOUT = 10_000
 
 export function playerProviders() {
-  return [...procs.values()].filter((p) => p.state === 'running' && p.hello?.players).map((p) => ({ id: p.id, manifest: p.row.manifest, actions: p.hello!.players!.actions })).sort((a, b) => a.id.localeCompare(b.id))
+  return [...procs.values()].filter((p) => p.state === 'running' && p.hello?.players).map((p) => ({ id: p.id, manifest: p.row.manifest, actions: p.hello!.players!.actions, inputs: p.hello!.players!.inputs ?? {} })).sort((a, b) => a.id.localeCompare(b.id))
 }
 
 const asUser = (auth: Auth): PluginUser | null => (auth.user.plugin ? null : { id: auth.user.id, username: auth.user.username, admin: auth.user.admin })
@@ -661,14 +673,14 @@ const asUser = (auth: Auth): PluginUser | null => (auth.user.plugin ? null : { i
 export async function providePlayers(id: string, auth: Auth, server: string): Promise<ProviderPlayer[]> {
   const p = procs.get(id)
   if (!p || p.state !== 'running' || !p.hello?.players) throw new ApiError(503, 'plugin_stopped', 'The players provider is not running.')
-  const r = await withCtx(p, { kind: 'user', auth, provider: true }, (ctx) => hostCall(p, { t: 'call', kind: 'players', ctx, op: 'list', server, user: asUser(auth) }, PROVIDER_TIMEOUT))
+  const r = await withCtx(p, { kind: 'user', auth, provider: { server, perm: 'players.read' } }, (ctx) => hostCall(p, { t: 'call', kind: 'players', ctx, op: 'list', server, user: asUser(auth) }, PROVIDER_TIMEOUT))
   return Array.isArray(r) ? (r as ProviderPlayer[]).slice(0, 1000) : []
 }
 
 export async function providePlayerAction(id: string, auth: Auth, server: string, input: PlayerActionInput): Promise<{ command?: string }> {
   const p = procs.get(id)
   if (!p || p.state !== 'running' || !p.hello?.players?.actions.includes(input.action)) throw new ApiError(503, 'plugin_stopped', 'The players provider is not running.')
-  const r = await withCtx(p, { kind: 'user', auth, provider: true }, (ctx) => hostCall(p, { t: 'call', kind: 'players', ctx, op: 'action', server, input, user: asUser(auth) }, PROVIDER_TIMEOUT))
+  const r = await withCtx(p, { kind: 'user', auth, provider: { server, perm: permFor(input.action) } }, (ctx) => hostCall(p, { t: 'call', kind: 'players', ctx, op: 'action', server, input, user: asUser(auth) }, PROVIDER_TIMEOUT))
   return r && typeof r === 'object' ? (r as { command?: string }) : {}
 }
 
