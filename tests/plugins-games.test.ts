@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { sql } from '../src/lib/db'
 import { runJob } from '../src/plugins/supervisor'
 import { emit, settled } from '../src/plugins/events'
+import { runDueSchedules } from '../src/plugins/schedules'
 import { network } from '../src/plugins/supervisor'
 import { api, calls, reply, signIn, user, world } from './helpers'
 import { manifest, outbound, pkg, raw, upload } from './plugin-kit'
@@ -505,5 +506,77 @@ describe('console commands from background code', () => {
     emit('server.started', { server: w.server.short_id, uuid: w.server.uuid, name: 'Survival SMP' })
     await settled()
     expect((await sql`select value from plugin_kv where key = ${`sent:${w.server.short_id}`}`)[0]).toBeUndefined()
+  })
+})
+
+describe('plugin schedules', () => {
+  const SCHED = SERVER.replace(
+    'export default {',
+    `export default {
+  schedule: async (run, ctx) => { await ctx.kv.set('ran:' + run.key, run) },`,
+  ).replace("jobs: [{ id: 'work'", `jobs: [{ id: 'mk', every: '1m', run: async (ctx) => {
+    const t = await ctx.kv.get('target')
+    await ctx.kv.set('made', await attempt(() => ctx.schedules.set(t, 'bg', { cron: '0 * * * *' })))
+  } }, { id: 'work'`).replace("r.post('/call'", `r.post('/sched', async (c) => c.json(await attempt(async () => { const b = await c.req.json(); return c.schedules.set(b.server, b.key, b) })))
+    r.get('/sched', async (c) => c.json(await attempt(() => c.schedules.list(c.query('server')))))
+    r.post('/call'`)
+
+  const make = (cookie: string, body: Record<string, unknown>) => api('POST', '/plugins/acme.notes/sched', { cookie, body }).then((r) => r.data)
+  const due = () => sql`update plugin_schedules set next_run_at = now() - interval '1 second'`
+  const kv = async (k: string) => (await sql`select value from plugin_kv where plugin_id = 'acme.notes' and user_id is null and key = ${k}`)[0]?.value
+
+  test('a schedule made by a person runs while they keep the permission, and is skipped and recorded once they lose it', async () => {
+    const { w, rust } = await setup(BASE, { games: ['rust'] }, SCHED)
+    const sub = await user({ username: 'mod' })
+    const subCookie = await signIn(sub.id)
+    await sql`insert into server_members (server_id, user_id, permissions) values (${rust.id}, ${sub.id}, ${['console.read']})`
+    expect(await make(subCookie, { server: rust.short_id, key: 'wipe', cron: '0 18 * * 4', timezone: 'Europe/London', permission: 'power.stop' })).toMatchObject({ ok: false, status: 403 })
+    await sql`update server_members set permissions = ${['console.read', 'power.stop']} where user_id = ${sub.id}`
+    const made = await make(subCookie, { server: rust.short_id, key: 'wipe', cron: '0 18 * * 4', timezone: 'Europe/London', permission: 'power.stop', payload: { type: 'map' } })
+    expect(made).toMatchObject({ ok: true, value: { server: rust.short_id, key: 'wipe', timezone: 'Europe/London', permission: 'power.stop', createdBy: { username: 'mod' }, enabled: true, lastStatus: null, payload: { type: 'map' } } })
+    await due()
+    expect(await runDueSchedules()).toBe(1)
+    expect(await kv('ran:wipe')).toMatchObject({ server: rust.short_id, key: 'wipe', payload: { type: 'map' }, createdBy: { username: 'mod' } })
+    await sql`delete from plugin_kv where key = 'ran:wipe'`
+    await sql`update server_members set permissions = ${['console.read']} where user_id = ${sub.id}`
+    await due()
+    expect(await runDueSchedules()).toBe(0)
+    expect(await kv('ran:wipe')).toBeUndefined()
+    const [row] = await sql`select last_status, last_error, next_run_at from plugin_schedules where key = 'wipe'`
+    expect(row).toMatchObject({ last_status: 'skipped', last_error: 'mod no longer has power.stop on this server.' })
+    expect(new Date(row.next_run_at).getTime()).toBeGreaterThan(Date.now())
+    const [act] = await sql`select actor_kind, event, subject, properties from activity where event = 'plugin.schedule.skipped'`
+    expect(act).toMatchObject({ actor_kind: 'plugin', subject: 'wipe', properties: { plugin: 'acme.notes', by: 'mod' } })
+    await sql`delete from users where id = ${sub.id}`
+    await due()
+    await runDueSchedules()
+    expect((await sql`select last_error from plugin_schedules where key = 'wipe'`)[0].last_error).toBe('The person who made this schedule no longer has an account.')
+    const list = (await api('GET', `/plugins/acme.notes/sched?server=${rust.short_id}`, { cookie: w.cookie })).data
+    expect(list.value).toEqual([expect.objectContaining({ key: 'wipe', lastStatus: 'skipped', createdBy: null })])
+  })
+
+  test('schedules made in the background have no person to check, and suspended makers are skipped', async () => {
+    const { w, rust } = await setup(BASE, { games: ['rust'] }, SCHED)
+    await sql`insert into plugin_kv (plugin_id, user_id, key, value) values ('acme.notes', null, 'target', ${JSON.stringify(rust.short_id)}::text::jsonb)`
+    await runJob('acme.notes', 'mk')
+    expect(await kv('made')).toMatchObject({ ok: true, value: { key: 'bg', createdBy: null } })
+    await make(w.cookie, { server: rust.short_id, key: 'owned', cron: '*/5 * * * *' })
+    await sql`update users set suspended_at = now() where id = ${w.owner.id}`
+    await due()
+    expect(await runDueSchedules()).toBe(1)
+    expect(await kv('ran:bg')).toMatchObject({ key: 'bg', createdBy: null })
+    expect((await sql`select last_error from plugin_schedules where key = 'owned'`)[0].last_error).toBe('owner is suspended.')
+  })
+
+  test('schedules are checked, capped and scoped', async () => {
+    const { w, rust } = await setup(BASE, { games: ['rust'] }, SCHED)
+    expect(await make(w.cookie, { server: rust.short_id, key: 'x', cron: '61 * * * *' })).toMatchObject({ ok: false, code: 'invalid' })
+    expect(await make(w.cookie, { server: rust.short_id, key: 'x', cron: '0 * * * *', timezone: 'Mars/Olympus' })).toMatchObject({ ok: false, code: 'invalid' })
+    expect(await make(w.cookie, { server: rust.short_id, key: 'x', cron: '0 * * * *', permission: 'root' })).toMatchObject({ ok: false, code: 'invalid' })
+    expect(await make(w.cookie, { server: rust.short_id, key: 'Bad Key', cron: '0 * * * *' })).toMatchObject({ ok: false, code: 'invalid' })
+    expect(await make(w.cookie, { server: w.server.short_id, key: 'x', cron: '0 * * * *' })).toMatchObject({ ok: false, code: 'plugin_scope' })
+    for (let i = 0; i < 20; i++) expect((await make(w.cookie, { server: rust.short_id, key: `k${i}`, cron: '0 * * * *' })).ok).toBe(true)
+    expect(await make(w.cookie, { server: rust.short_id, key: 'k20', cron: '0 * * * *' })).toMatchObject({ ok: false, code: 'invalid' })
+    expect((await make(w.cookie, { server: rust.short_id, key: 'k3', cron: '5 * * * *' })).value.cron).toBe('5 * * * *')
   })
 })
