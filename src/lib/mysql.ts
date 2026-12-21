@@ -111,22 +111,27 @@ export function explain(e: unknown): ApiError {
 
 const LOCAL = new Set(['localhost', '127.0.0.1', '::1'])
 
-export async function connect(login: HostLogin): Promise<Conn> {
-  const ips = await addressesOf(login.host, privateAllowed())
+export function options(login: HostLogin, ip: string) {
   const name = login.host.replace(/^\[|\]$/g, '')
   const serverName = isIP(name) ? {} : { serverName: name }
-  const db = new SQL({
+  return {
     adapter: 'mariadb',
-    hostname: ips[0]!,
+    hostname: ip,
     port: login.port,
     username: login.username,
     password: login.password,
+    database: 'information_schema',
     max: 1,
     connectionTimeout: CONNECT_SECS,
     idleTimeout: 30,
     allowPublicKeyRetrieval: LOCAL.has(name),
-    tls: login.tls === 'off' ? false : login.tls === 'require' ? { rejectUnauthorized: false, ...serverName } : { rejectUnauthorized: true, ...serverName, ...(login.ca ? { ca: login.ca } : {}) },
-  } as unknown as Bun.SQL.PostgresOrMySQLOptions)
+    tls: login.tls === 'off' ? 'disable' : login.tls === 'require' ? { rejectUnauthorized: false, ...serverName } : { rejectUnauthorized: true, ...serverName, ...(login.ca ? { ca: login.ca } : {}) },
+  } as unknown as Bun.SQL.PostgresOrMySQLOptions
+}
+
+export async function connect(login: HostLogin): Promise<Conn> {
+  const ips = await addressesOf(login.host, privateAllowed())
+  const db = new SQL(options(login, ips[0]!))
   return {
     run: async (text) => [...((await db.unsafe(text)) as Record<string, unknown>[])],
     close: () => db.close({ timeout: 1 }).catch(() => {}),

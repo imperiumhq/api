@@ -1,6 +1,7 @@
+import { SQL } from 'bun'
 import { describe, expect, test } from 'bun:test'
 import { ApiError } from '../src/lib/http'
-import { account, explain, grantIdent, ident, provisioner, remoteOk, secret, statements, type Conn, type HostLogin } from '../src/lib/mysql'
+import { account, explain, grantIdent, ident, options, provisioner, remoteOk, secret, statements, type Conn, type HostLogin } from '../src/lib/mysql'
 
 const login: HostLogin = { host: '127.0.0.1', port: 3306, username: 'root', password: 'root', tls: 'off', ca: null }
 const PW = 'abcdefghijkmnopqrstuvwxy'
@@ -126,4 +127,18 @@ describe('errors', () => {
     const mine = new ApiError(409, 'x', 'y')
     expect(explain(mine)).toBe(mine)
   })
+})
+
+test("the panel's own DATABASE_URL never leaks into a connection to a database host", () => {
+  const was = process.env.DATABASE_URL
+  process.env.DATABASE_URL = 'postgres://panel:secret@10.9.8.7:5432/imperium?sslmode=require'
+  try {
+    const seen = (l: HostLogin) => (new SQL(options(l, '127.0.0.1')) as unknown as { options: { database: string; hostname: string; username: string; password: string; port: number; sslMode: number } }).options
+    expect(seen(login)).toMatchObject({ database: 'information_schema', hostname: '127.0.0.1', username: 'root', password: 'root', port: 3306, sslMode: 0 })
+    expect(seen({ ...login, tls: 'require' }).sslMode).toBeGreaterThan(0)
+    expect(seen({ ...login, tls: 'verify' }).sslMode).toBeGreaterThan(seen({ ...login, tls: 'require' }).sslMode)
+  } finally {
+    if (was === undefined) delete process.env.DATABASE_URL
+    else process.env.DATABASE_URL = was
+  }
 })
