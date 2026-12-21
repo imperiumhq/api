@@ -5,6 +5,8 @@ import { deliver, runningPlugins } from './supervisor'
 const needs: Record<PanelEvent, string> = {
   'server.started': 'servers.read',
   'server.stopped': 'servers.read',
+  'server.installed': 'servers.read',
+  'server.crashed': 'servers.read',
   'backup.finished': 'servers.read',
   'user.created': 'users.read',
 }
@@ -12,6 +14,8 @@ const needs: Record<PanelEvent, string> = {
 export type EventPayloads = {
   'server.started': { server: string; uuid: string; name: string; at: string }
   'server.stopped': { server: string; uuid: string; name: string; signal: 'stop' | 'kill'; at: string }
+  'server.installed': { server: string; uuid: string; name: string; ok: boolean; reinstall: boolean; error: string | null; at: string }
+  'server.crashed': { server: string; uuid: string; name: string; report: string; file: string; reason: string | null; exitCode: number | null; oomKilled: boolean; at: string }
   'backup.finished': { server: string; uuid: string; name: string; backup: string; backupName: string; ok: boolean; bytes: number | null; error: string | null; at: string }
   'user.created': { user: string; username: string; at: string }
 }

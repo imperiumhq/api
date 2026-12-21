@@ -130,7 +130,7 @@ link.post('/daemon/servers/:uuid/install', async (c) => {
   return c.json({ ok: true })
 })
 
-export type InstallTarget = { id: string; uuid: string; name: string; owner_id: string; status: string | null; installed_at: Date | null }
+export type InstallTarget = { id: string; uuid: string; name: string; owner_id: string; status: string | null; installed_at: Date | null; short_id?: string }
 
 export async function finishInstall(nodeId: string, s: InstallTarget, ok: boolean, error: string | null) {
   const reinstall = !!s.installed_at
@@ -145,6 +145,8 @@ export async function finishInstall(nodeId: string, s: InstallTarget, ok: boolea
       ${ok ? (reinstall ? 'The reinstall finished. You can start it now.' : starting ? 'The install finished. It is starting now.' : 'The install finished. You can start it now.') : `The install script failed${error ? `: ${error}` : '.'} Check the console for details.`})`
     return starting
   })
+  const [ref] = s.short_id ? [{ short_id: s.short_id }] : await sql`select short_id from servers where id = ${s.id}`
+  if (ref) emit('server.installed', { server: ref.short_id, uuid: s.uuid, name: s.name, ok, reinstall, error })
   if (boot) startAfterInstall(nodeId, s.id, s.uuid).catch(() => {})
 }
 
@@ -239,9 +241,9 @@ link.post('/daemon/servers/:uuid/transfer', async (c) => {
 
 async function serversOn(nodeId: string, uuids: string[]) {
   const valid = [...new Set(uuids.filter((u) => UUID.test(u)).map((u) => u.toLowerCase()))]
-  if (!valid.length) return new Map<string, { id: string; owner_id: string; name: string }>()
-  const rows = await sql`select id::text, uuid::text, owner_id::text, name from servers where node_id = ${nodeId} and uuid::text = any(${valid})`
-  return new Map<string, { id: string; owner_id: string; name: string }>(rows.map((r: any) => [r.uuid, r]))
+  if (!valid.length) return new Map<string, { id: string; owner_id: string; name: string; short_id: string }>()
+  const rows = await sql`select id::text, uuid::text, owner_id::text, name, short_id from servers where node_id = ${nodeId} and uuid::text = any(${valid})`
+  return new Map<string, { id: string; owner_id: string; name: string; short_id: string }>(rows.map((r: any) => [r.uuid, r]))
 }
 
 const batch = (b: Record<string, unknown>, key: string, max: number) => {
@@ -319,6 +321,7 @@ link.post('/daemon/crashes', async (c) => {
   const known = await serversOn(node.id, list.map((x) => String(pick(x, 'server', 'serverUuid', 'server_uuid') ?? '')))
   const ids: string[] = []
   const rejected: string[] = []
+  const crashed: { server: string; uuid: string; name: string; report: string; file: string; reason: string | null; exitCode: number | null; oomKilled: boolean }[] = []
   await sql.begin(async (tx) => {
     for (const x of list) {
       const uuid = String(pick(x, 'server', 'serverUuid', 'server_uuid') ?? '').toLowerCase()
@@ -340,12 +343,14 @@ link.post('/daemon/crashes', async (c) => {
         returning id::text, (xmax = 0) as fresh`
       ids.push(r.id)
       if (!r.fresh) continue
+      crashed.push({ server: s.short_id, uuid, name: s.name, report: r.id, file, reason: reason || null, exitCode: exit, oomKilled: oom })
       const first = diagnoses.find(isObj) as Record<string, unknown> | undefined
       const hint = first && typeof first.title === 'string' ? first.title : reason || exception.split('\n')[0]
       await tx`insert into activity (server_id, actor_kind, event, subject, properties) values (${s.id}, 'daemon', 'server.crashed', ${file}, ${{ report: r.id }})`
       await tx`insert into notifications (user_id, server_id, kind, title, body) values (${s.owner_id}, ${s.id}, 'crash', ${`${s.name} crashed`}, ${hint ? hint.slice(0, 300) : 'Open the crash report to see what happened.'})`
     }
   })
+  for (const e of crashed) emit('server.crashed', e)
   if (!ids.length && rejected.length) throw notFound('Server')
   return c.json({ stored: ids.length, ids, rejected }, 201)
 })

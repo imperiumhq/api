@@ -28,7 +28,7 @@ export const SETTING_TYPES = ['text', 'number', 'toggle', 'select', 'color', 'se
 
 export type SettingType = (typeof SETTING_TYPES)[number]
 
-export const EVENTS = ['server.started', 'server.stopped', 'backup.finished', 'user.created'] as const
+export const EVENTS = ['server.started', 'server.stopped', 'server.installed', 'server.crashed', 'backup.finished', 'user.created'] as const
 
 export type PanelEvent = (typeof EVENTS)[number]
 
