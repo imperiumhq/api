@@ -16,6 +16,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,7 +48,8 @@ jobs:
           esac
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -71,7 +74,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          DIGEST: ${{ needs.image.outputs.digest }}
         run: |
+          jq -n --arg v "${TAG#v}" --arg d "$DIGEST" '{image: "ghcr.io/imperiumhq/api", version: $v, digest: $d}' > image.json
           pre=""
           case "$TAG" in *-*) pre="--prerelease" ;; esac
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Imperium API $TAG" --notes-file RELEASE_NOTES.md $pre
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Imperium API $TAG" --notes-file RELEASE_NOTES.md $pre image.json
