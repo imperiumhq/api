@@ -104,11 +104,17 @@ Admins install `.imp` packages with `POST /api/admin/plugins` (upload or https l
 
 Packages are checked against the Imperium registry's signing keys, which are pinned in `src/plugins/keys.ts`, on install and on every start. A package is verified, unverified (no signature) or invalid (refused). `PUT /api/admin/plugins/policy` turns "Only allow verified plugins" on or off. Once a day the panel fetches the registry's signed `revoked.json` and turns off any revoked plugin; this is the only outbound call the plugin system makes on its own, and `PLUGIN_REVOCATION_URL=off` stops it. The registry key in `keys.ts` today is a test key that is only trusted under `NODE_ENV=test`; the real key is added before plugins ship.
 
+## One long job at a time
+
+Switching games, changing version, installing a modpack, reinstalling, restoring and moving a server each claim the server first, in `server_work`. Only one row per server can be open. While it is, power starts, file changes, file tasks, backups, imports and deploys answer 409 and say what is running. The panel renews its claim every 15 seconds; when it stops, the claim ends a minute later and the job is marked as failed. Work that was handed to a node ends when the node is done.
+
+The game, version, modpack and reinstall routes answer 202 with `{ "task": "<id>", "state": "running" }`. `GET /api/servers/:id/tasks/:task?wait=15` waits for news, `GET /api/servers/:id/tasks` lists the latest, and `GET /api/servers/:id` carries the open one in `task`.
+
 ## Backup storage
 
-Admins add S3 compatible storage at `/api/admin/backup-destinations`: one default, and one per node if it should differ. The access key is sealed with `APP_KEY`, comes back only as `{ "set": true }`, and never leaves the API. For each backup the panel starts a multipart upload, signs a link for every part and hands those to the node, which sends the parts with their MD5. The panel then closes the upload and compares the object's size and checksum. Only then is a backup marked `offsite`, and only then does the node delete its copy.
+Admins add S3 compatible storage at `/api/admin/backup-destinations`: one default, and one per node if it should differ. The access key is sealed with `APP_KEY`, comes back only as `{ "set": true }`, and never leaves the API. For each backup the panel starts a multipart upload, signs a link for every part and hands those to the node, which sends the parts with their MD5. The panel then checks every part's size and MD5, closes the upload with a request signed in its header, and checks the size and number of parts of the finished object. Only then is a backup marked `offsite`, and only then does the node delete its copy.
 
-A failed upload keeps the copy on the node and tries again after 1, 5, 15, 60 and 180 minutes, sending only the missing parts. `POST /api/servers/:id/backups/:backup/upload` tries at once. Retention from the storage settings applies to backups that schedules made; backups made by hand and locked ones stay until someone deletes them. Storage saved without a key makes nodes use their own `targets.json`.
+A failed upload keeps the copy on the node and tries again after 1, 5, 15, 60 and 180 minutes, sending only the missing parts. `POST /api/servers/:id/backups/:backup/upload` tries at once. Retention from the storage settings applies to backups that schedules made; backups made by hand and locked ones stay until someone deletes them. When uploads keep failing, each server keeps its newest three unsent scheduled backups on the node, and admins are told once a day. An endpoint on a private network needs `privateNetwork: true` in the storage's config. Storage saved without a key makes nodes use their own `targets.json`.
 
 ## Updates
 
