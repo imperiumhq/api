@@ -1,10 +1,11 @@
 import type { Context } from 'hono'
+import type { Place } from '../daemon/place'
 import { accessFor, type Access } from './servers'
 import type { Auth } from './auth'
 import { token } from './crypto'
 import { sql } from './db'
 import { ApiError } from './http'
-import { nodeUrl } from './server-view'
+import { nodePlace } from './server-view'
 import { panelUrl } from './settings'
 
 export type RelayKind = 'console' | 'download' | 'backup' | 'upload'
@@ -66,15 +67,15 @@ export function hold(user: string) {
 
 export const openRelays = () => total
 
-export async function upstream(t: Ticket): Promise<URL> {
-  if (t.link) return new URL(t.link.url)
-  const base = await nodeUrl(t.node)
+export async function upstream(t: Ticket): Promise<Place & { at: URL }> {
+  if (t.link) return { url: t.link.url, cert: null, at: new URL(t.link.url) }
+  const place = await nodePlace(t.node)
   const path = { console: `/api/servers/${t.uuid}/ws`, download: '/download/file', backup: '/download/backup', upload: '/upload/file' }[t.kind]
-  const u = new URL(`${base}${path}`)
+  const u = new URL(`${place.url}${path}`)
   if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new ApiError(503, 'node_unlinked', 'This node has no usable address.')
   u.searchParams.set('token', t.token)
   if (t.directory !== undefined) u.searchParams.set('directory', t.directory)
-  return u
+  return { ...place, at: u }
 }
 
 export async function stillAllowed(t: Ticket, permissions: (a: Access) => string[]): Promise<boolean> {

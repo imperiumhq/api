@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { upgradeWebSocket } from 'hono/bun'
 import type { ServerWebSocket } from 'bun'
+import { nodeFetch, pinned } from '../daemon/place'
 import { sql } from '../lib/db'
 import { ApiError } from '../lib/http'
 import { addressesOf, fetchAt } from '../lib/net'
@@ -43,9 +44,9 @@ function starts(text: string) {
 
 const offline = () => new ApiError(503, 'node_offline', 'The node is not answering right now.')
 
-async function dial(url: URL) {
-  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-  const node = new WebSocket(url.toString()) as WebSocket & { ping(): void }
+async function dial({ at, cert }: Awaited<ReturnType<typeof upstream>>) {
+  at.protocol = at.protocol === 'https:' ? 'wss:' : 'ws:'
+  const node = new WebSocket(at.toString(), (cert ? { tls: pinned(cert) } : undefined) as never) as WebSocket & { ping(): void }
   const early: string[] = []
   const state: { onText: (s: string) => void; onClose: () => void; heard: number } = { onText: (s) => void (early.length < 1000 && early.push(s)), onClose: () => {}, heard: Date.now() }
   node.onmessage = (e) => {
@@ -189,14 +190,14 @@ function counted(body: ReadableStream<Uint8Array>, done: () => void) {
 
 relay.get('/relay/download', async (c) => {
   const t = redeem(c.req.query('token'), ['download', 'backup'])
-  const url = await upstream(t)
+  const place = await upstream(t)
   const release = hold(t.auth.user.id)
   const stop = new AbortController()
   const timer = setTimeout(() => stop.abort(), CONNECT_MS * 3)
   let r: Response
   try {
     const init: RequestInit = { redirect: 'error', signal: AbortSignal.any([stop.signal, c.req.raw.signal]), headers: { 'accept-encoding': 'identity' } }
-    r = t.link ? await fetchAt(url, init, await addressesOf(url.hostname, t.link.allowPrivate)) : await fetch(url, init)
+    r = t.link ? await fetchAt(place.at, init, await addressesOf(place.at.hostname, t.link.allowPrivate)) : await nodeFetch(place, place.at, init)
   } catch {
     release()
     throw offline()
@@ -226,10 +227,10 @@ relay.post('/relay/upload', async (c) => {
   if (!/^multipart\/form-data;/i.test(type) || !c.req.raw.body) throw new ApiError(422, 'invalid', 'Send the files as a form.')
   const t = redeem(c.req.query('token'), ['upload'])
   await free(t.server, true)
-  const url = await upstream(t)
+  const place = await upstream(t)
   const release = hold(t.auth.user.id)
   try {
-    const r = await fetch(url, { method: 'POST', body: c.req.raw.body, redirect: 'error', signal: c.req.raw.signal, headers: { 'content-type': type } }).catch(() => {
+    const r = await nodeFetch(place, place.at, { method: 'POST', body: c.req.raw.body, redirect: 'error', signal: c.req.raw.signal, headers: { 'content-type': type } }).catch(() => {
       throw offline()
     })
     if (!r.ok) throw await failed(r, 'The node did not take the upload.')

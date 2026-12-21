@@ -3,6 +3,7 @@ import type { Permission } from '../../contract/permissions'
 import { nodeSays } from './node-says'
 import type { LivePower, NodeSays, Power, ServerCard, ServerStatus, Stats } from '../../contract/types'
 import { daemonFor, type Method } from '../daemon/client'
+import { placeOf } from '../daemon/place'
 import { sql } from './db'
 import { ApiError, bad, forbidden } from './http'
 import { liveOf, noteStates, powerOf, snapshots } from './live'
@@ -27,10 +28,10 @@ export function camel(v: unknown): unknown {
   return v
 }
 
-export async function nodeUrl(nodeId: string) {
-  const [n] = await sql`select api_url from nodes where id = ${nodeId}`
+export async function nodePlace(nodeId: string) {
+  const [n] = await sql`select api_url, tls_cert from nodes where id = ${nodeId}`
   if (!n?.api_url) throw new ApiError(503, 'node_unlinked', 'This node has not finished connecting yet.')
-  return String(n.api_url).replace(/\/+$/, '')
+  return placeOf(String(n.api_url), n.tls_cert)
 }
 
 export const wsPermissions = (perms: string[]) => {
@@ -48,7 +49,7 @@ export async function mint(a: Access, kind: 'websocket' | 'download' | 'backup_d
   const d = await daemonOf(a)
   const res = await d.call<Minted>('POST', `/api/servers/${a.server.uuid}/tokens`, { kind, user: a.user.uuid, ...extra })
   if (!res?.token) throw new ApiError(502, 'daemon_error', 'The node did not hand out a link. Try again.')
-  const base = await nodeUrl(a.server.node_id)
+  const { url: base } = await nodePlace(a.server.node_id)
   return { token: res.token, path: res.path ?? '', base, expiresAt: res.expires_at ? new Date(res.expires_at * 1000).toISOString() : null }
 }
 
