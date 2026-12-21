@@ -33,7 +33,7 @@ describe('me', () => {
   test('shows the account', async () => {
     const { id, cookie } = await person()
     const r = await api('GET', '/me', { cookie })
-    expect(r.data).toEqual({ id, username: 'alex', email: 'alex@example.com', name: 'alex', admin: false, twoFactor: false, emailVerified: true, appearance: {}, hasPassword: true, createdAt: expect.any(String), avatar: null, locale: 'en', timeZone: 'UTC', pendingEmail: null, adminRole: null })
+    expect(r.data).toEqual({ id, username: 'alex', email: 'alex@example.com', name: 'alex', admin: false, twoFactor: false, emailVerified: true, appearance: {}, hasPassword: true, createdAt: expect.any(String), avatar: null, locale: 'en', timeZone: 'UTC', pendingEmail: null, adminRole: null, canCreate: false, staff: null })
   })
 
   test('updates name and username', async () => {
