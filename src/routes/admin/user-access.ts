@@ -1,9 +1,14 @@
 import { Hono, type Context } from 'hono'
+import type { UserLimits } from '../../../contract/types'
 import { admin as requireAdmin } from '../../lib/auth'
 import { issue, mailInvite, mailReset, type Mailed } from '../../lib/account-mail'
-import { sql } from '../../lib/db'
-import { conflict, notFound } from '../../lib/http'
+import { sql, type Sql } from '../../lib/db'
+import { body, conflict, forbidden, notFound } from '../../lib/http'
+import { defaultLimits, isStaff, limitInput, ownLimits, saveOwnLimits, usedBy } from '../../lib/limits'
 import { limit } from '../../lib/ratelimit'
+import { log } from '../../lib/servers'
+import { ACT_MINUTES, actAs } from '../../lib/sessions'
+import { browser, meView } from '../account'
 import { audit, idParam, iso } from './common'
 import { one, staffOnly } from './user-view'
 
@@ -56,4 +61,39 @@ userAccess.delete('/admin/users/:user/sessions/:session', async (c) => {
   if (!gone) throw notFound('Session')
   await audit(c, 'users.session_revoke', user.username, { ip: gone.ip }, null)
   return c.body(null, 204)
+})
+
+const limitsView = async (id: string): Promise<UserLimits> => {
+  const [defaults, own, used, staff] = await Promise.all([defaultLimits(), ownLimits(id), usedBy(id), isStaff(id)])
+  return { defaults, own, used, staff }
+}
+
+userAccess.get('/admin/users/:user/limits', async (c) => c.json(await limitsView((await target(c)).id)))
+
+userAccess.put('/admin/users/:user/limits', async (c) => {
+  const { actor, id, user } = await target(c)
+  if (id === actor.id && !actor.admin) throw forbidden('You can not change your own limits.')
+  const change = limitInput(await body(c))
+  await sql.begin(async (tx) => {
+    const db = tx as unknown as Sql
+    const before = await ownLimits(id, db)
+    const after = await saveOwnLimits(id, change, actor.id, db)
+    await audit(c, 'users.limits', user.username, before, after, tx)
+  })
+  return c.json(await limitsView(id))
+})
+
+userAccess.post('/admin/users/:user/sign-in-as', async (c) => {
+  const { user: actor, sessionId } = browser(c)
+  if (!actor.admin) throw forbidden('Only full admins can sign in as someone else.')
+  const id = idParam(c, 'user', 'User')
+  const user = await one(id)
+  if (id === actor.id) throw conflict('That is your own account.')
+  if (user.admin || user.adminRole) throw forbidden('You can not sign in as staff. Take the role away first.')
+  if (user.status !== 'active') throw conflict(user.status === 'suspended' ? `${user.username} is suspended.` : `${user.username} has not accepted the invite yet.`)
+  limit(`admin:sign-in-as:${actor.id}`, 30, HOUR)
+  await actAs(c, { actor, sessionId, userId: id })
+  await audit(c, 'users.sign_in_as', user.username, null, { minutes: ACT_MINUTES })
+  await log({ server: null, user: { id } }, 'auth.staff_login', '', { by: actor.username })
+  return c.json({ ...(await meView(id)), staff: actor.username })
 })

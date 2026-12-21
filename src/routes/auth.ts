@@ -14,6 +14,7 @@ import { authenticationOptions, verifyAuthentication } from '../lib/passkeys'
 import { DEMO_USERNAME, isDemo } from '../demo/mode'
 import { clientIp, limit } from '../lib/ratelimit'
 import { log } from '../lib/servers'
+import { comeBack, forgetReturn, lifetime, startSession } from '../lib/sessions'
 import { claimLock, codeMatches, setupRow, unclaimed } from '../lib/setup'
 import { normalizeRecovery, verifyTotp } from '../lib/totp'
 import { email, meView, password, username } from './account'
@@ -22,8 +23,6 @@ import { emit } from '../plugins/events'
 export const auth = new Hono()
 
 const MINUTE = 60_000
-const DAYS = 30
-const SHORT_HOURS = 12
 
 const invalidLogin = () => new ApiError(401, 'invalid_login', 'That username or password is not right.')
 const suspended = () => new ApiError(403, 'suspended', 'This account is suspended.')
@@ -33,16 +32,6 @@ const dummyHash = () => (dummy ??= Bun.password.hash(token()))
 
 const audit = (c: Context, userId: string, event: string, subject = '', properties: Record<string, unknown> = {}) =>
   log({ server: null, user: { id: userId } }, event, subject, properties, clientIp(c) ?? undefined)
-
-const lifetime = (remember: boolean) => (remember ? `${DAYS} days` : `${SHORT_HOURS} hours`)
-
-async function startSession(c: Context, userId: string, pending = false, remember = true) {
-  const t = token()
-  const ua = (c.req.header('user-agent') ?? '').slice(0, 512)
-  const ttl = pending ? '10 minutes' : lifetime(remember)
-  await sql`insert into sessions (id, user_id, ip, user_agent, two_factor_ok, remember, expires_at) values (${hash(t)}, ${userId}, ${clientIp(c)}, ${ua}, ${!pending}, ${remember}, now() + ${ttl}::interval)`
-  setCookie(c, COOKIE, t, { httpOnly: true, sameSite: 'Lax', secure: cookieSecure(c), path: '/', ...(remember ? { maxAge: DAYS * 86400 } : {}) })
-}
 
 export const ssoRequired = (name: string) => new ApiError(403, 'sso_required', `Your organisation signs in through ${name}. Use that button instead.`)
 
@@ -465,13 +454,23 @@ auth.post('/auth/resend-verification', async (c) => {
   return c.body(null, 204)
 })
 
+auth.post('/auth/return', async (c) => {
+  limit(`return:ip:${clientIp(c) ?? 'unknown'}`, 60, 15 * MINUTE)
+  const r = await comeBack(c)
+  if (!r) throw new ApiError(401, 'unauthenticated', 'Your own sign-in has ended. Sign in again.')
+  await sql`insert into audit_log (actor_id, action, target, ip) values (${r.admin}, 'users.sign_in_as_end', ${r.was ?? ''}, ${clientIp(c)})`
+  return c.json(await meView(r.admin))
+})
+
 auth.post('/auth/logout', async (c) => {
   const u = me(c)
   const a = c.get('auth')
   if (a?.via === 'session' && a.sessionId) {
+    if (a.staff) await sql`delete from sessions where id = (select return_id from sessions where id = ${a.sessionId})`
     await sql`delete from sessions where id = ${a.sessionId}`
     deleteCookie(c, COOKIE, { path: '/' })
-    await audit(c, u.id, 'auth.logout')
+    forgetReturn(c)
+    if (!a.staff) await audit(c, u.id, 'auth.logout')
   }
   return c.body(null, 204)
 })
