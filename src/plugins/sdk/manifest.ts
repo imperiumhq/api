@@ -9,6 +9,7 @@ export const PERMISSIONS = [
   'servers.reinstall',
   'console.read',
   'console.write',
+  'game.rcon',
   'files.read',
   'files.write',
   'players.read',
@@ -78,6 +79,14 @@ export const GAMES = ['minecraft', 'bedrock', 'rust', 'fivem', 'gmod', 'cs2', 's
 
 export type Game = (typeof GAMES)[number]
 
+export const RCON_PROTOCOLS = ['source', 'webrcon', 'telnet', 'battleye'] as const
+
+export type RconProtocol = (typeof RCON_PROTOCOLS)[number]
+
+export type RconProfile = { protocol: RconProtocol; portVar?: string[]; passwordVar: string[]; games?: Game[] }
+
+export const VAR_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+
 export const MATCH_KEYS = ['egg', 'image', 'startup'] as const
 
 export type ServerMatch = Partial<Record<(typeof MATCH_KEYS)[number], string>>
@@ -117,6 +126,8 @@ export type PluginManifest = Base & {
   settings: SettingDef[]
   games?: Game[]
   match?: ServerMatch
+  images?: string[]
+  rcon?: RconProfile[]
 }
 
 export type ThemeTokens = Record<string, string>
@@ -148,7 +159,7 @@ export const MANIFEST_FILE = 'imperium.json'
 
 const KNOWN = {
   common: ['id', 'name', 'version', 'kind', 'engine', 'author', 'description', 'icon', 'homepage', 'license'],
-  plugin: ['permissions', 'network', 'client', 'server', 'settings', 'games', 'match'],
+  plugin: ['permissions', 'network', 'client', 'server', 'settings', 'games', 'match', 'images', 'rcon'],
   theme: ['tweaks', 'tokens', 'fonts', 'css', 'logo'],
 }
 
@@ -390,8 +401,12 @@ export function validateManifest(input: unknown, opts: { files?: Iterable<string
     if (permissions.includes('servers.startup.admin') && !permissions.includes('servers.startup')) fail('permissions', 'servers.startup.admin needs servers.startup too.')
     const games = validateGames(m.games, fail)
     const match = validateMatch(m.match, fail)
+    const images = validateDomains(m.images, 'images', 16, fail)
+    const rcon = validateRcon(m.rcon, fail)
+    if (rcon && !permissions.includes('game.rcon')) fail('rcon', 'rcon profiles need the game.rcon permission.')
+    if (permissions.includes('game.rcon') && !rcon) fail('permissions', 'game.rcon needs at least one profile in rcon, so the panel knows how to reach the game.')
     if (problems.length) return { ok: false, problems }
-    return { ok: true, manifest: { ...base, kind: 'plugin', permissions, network, ...(client ? { client } : {}), ...(server ? { server } : {}), settings, ...(games ? { games } : {}), ...(match ? { match } : {}) } }
+    return { ok: true, manifest: { ...base, kind: 'plugin', permissions, network, ...(client ? { client } : {}), ...(server ? { server } : {}), settings, ...(games ? { games } : {}), ...(match ? { match } : {}), ...(images ? { images } : {}), ...(rcon ? { rcon } : {}) } }
   }
 
   const tweaks: Record<string, string> = {}
@@ -467,6 +482,62 @@ function validateGames(input: unknown, fail: (path: string, message: string) => 
     else out.push(g as Game)
   }
   return out
+}
+
+function validateDomains(input: unknown, field: string, max: number, fail: (path: string, message: string) => void): string[] | undefined {
+  if (input === undefined) return undefined
+  if (!Array.isArray(input) || !input.length || input.length > max) {
+    fail(field, `${field} must be a list of 1 to ${max} domains.`)
+    return undefined
+  }
+  const out: string[] = []
+  for (const [i, d] of input.entries()) {
+    const v = typeof d === 'string' ? d.trim().toLowerCase() : ''
+    if (!DOMAIN_RE.test(v)) fail(`${field}.${i}`, `${String(d)} is not a domain like images.example.net or *.example.net.`)
+    else if (!out.includes(v)) out.push(v)
+  }
+  return out
+}
+
+function validateRcon(input: unknown, fail: (path: string, message: string) => void): RconProfile[] | undefined {
+  if (input === undefined) return undefined
+  const list = isObj(input) ? [input] : input
+  if (!Array.isArray(list) || !list.length || list.length > 16) {
+    fail('rcon', 'rcon must be a profile or a list of 1 to 16 profiles.')
+    return undefined
+  }
+  const out: RconProfile[] = []
+  const vars = (v: unknown, at: string, required: boolean) => {
+    if (v === undefined && !required) return undefined
+    if (!Array.isArray(v) || (required && !v.length) || v.length > 8 || !v.every((x) => typeof x === 'string' && VAR_RE.test(x))) {
+      fail(at, `${at} must list ${required ? '1' : '0'} to 8 startup variable names like RCON_PASSWORD.`)
+      return undefined
+    }
+    return [...new Set(v as string[])]
+  }
+  for (const [i, p] of list.entries()) {
+    const at = Array.isArray(input) ? `rcon.${i}` : 'rcon'
+    if (!isObj(p)) {
+      fail(at, `${at} must be an object with protocol and passwordVar.`)
+      continue
+    }
+    for (const k of Object.keys(p)) if (!['protocol', 'portVar', 'passwordVar', 'games'].includes(k)) fail(`${at}.${k}`, `${at}.${k} is not a field. Use protocol, portVar, passwordVar or games.`)
+    if (!RCON_PROTOCOLS.includes(p.protocol as RconProtocol)) fail(`${at}.protocol`, `${at}.protocol must be one of ${RCON_PROTOCOLS.join(', ')}.`)
+    const portVar = vars(p.portVar, `${at}.portVar`, false)
+    const passwordVar = vars(p.passwordVar, `${at}.passwordVar`, true)
+    let games: Game[] | undefined
+    if (p.games !== undefined) {
+      if (!Array.isArray(p.games) || !p.games.length || !p.games.every((g) => GAMES.includes(g as Game))) fail(`${at}.games`, `${at}.games must list game keys like rust or gmod.`)
+      else games = [...new Set(p.games as Game[])]
+    }
+    if (passwordVar && RCON_PROTOCOLS.includes(p.protocol as RconProtocol)) out.push({ protocol: p.protocol as RconProtocol, ...(portVar ? { portVar } : {}), passwordVar, ...(games ? { games } : {}) })
+  }
+  return out.length ? out : undefined
+}
+
+export function rconProfile(m: Pick<PluginManifest, 'rcon'>, game: string): RconProfile | null {
+  const list = m.rcon ?? []
+  return list.find((p) => p.games?.includes(game as Game)) ?? list.find((p) => !p.games) ?? null
 }
 
 export function safePattern(v: unknown): RegExp | null {
