@@ -12,7 +12,7 @@ test('templates list public fields for any signed-in user', async () => {
   const r = await api('GET', '/templates', { cookie: await signIn(u.id) })
   expect(r.status).toBe(200)
   expect(r.data).toEqual([
-    { id: w.template, game: 'minecraft', software: 'paper', name: 'Paper', description: '', images: [{ label: 'java21', image: 'ghcr.io/imperiumhq/java:21' }], variables: [{ env: 'MAX_PLAYERS', name: 'Max players', description: '', defaultValue: '20', rules: 'required|integer', userEditable: true }] },
+    { id: w.template, game: 'minecraft', software: 'paper', name: 'Paper', description: '', images: [{ label: 'java21', image: 'ghcr.io/imperiumhq/java:21' }], defaults: {}, variables: [{ env: 'MAX_PLAYERS', name: 'Max players', description: '', defaultValue: '20', rules: 'required|integer', userEditable: true }] },
   ])
   expect((await api('GET', '/templates')).status).toBe(401)
 })
