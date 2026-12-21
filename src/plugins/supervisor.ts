@@ -13,9 +13,10 @@ import { getPlugin, revealSettings, type PluginRow } from './registry'
 import { inScope, scopedServer, serverFacts } from './scope'
 import { serverKvDelete, serverKvGet, serverKvList, serverKvSet, serverSettings } from './server-data'
 import type { PluginManifest } from './sdk/manifest'
-import { decode, encode, lines, jobProblem, PANEL_METHODS, parseEvery, PROTOCOL, type PanelMethod, type PlayerActionInput, type ProviderPlayer, type ChildCall, type ChildMessage, type Hello, type HostCall, type HostMessage, type PluginUser, type RouteRequest, type RouteResponse, type RpcError } from './sdk/server/protocol'
+import { decode, encode, lines, jobProblem, PANEL_METHODS, parseEvery, PROTOCOL, type PanelMethod, type PlayerActionInput, type ProviderPlayer, type ScheduleRun, type ChildCall, type ChildMessage, type Hello, type HostCall, type HostMessage, type PluginUser, type RouteRequest, type RouteResponse, type RpcError } from './sdk/server/protocol'
 import { packageDir } from './store'
 import { checkHop, MAX_HOPS, nextHop } from './redirects'
+import { deleteSchedule, getSchedule, listSchedules, setSchedule } from './schedules'
 import { guard } from './verify'
 
 type Ctx = ({ kind: 'user'; auth: Auth } | { kind: 'plugin' }) & { provider?: boolean }
@@ -316,6 +317,17 @@ async function childCall(p: Proc, m: ChildCall): Promise<unknown> {
     }
     case 'fetch':
       return pluginFetch(p.row, params)
+    case 'schedules.set':
+    case 'schedules.get':
+    case 'schedules.list':
+    case 'schedules.delete': {
+      if (!has(p, 'jobs')) throw deny('This plugin does not have the jobs permission.')
+      const auth = ctx.kind === 'user' ? ctx.auth : null
+      if (m.method === 'schedules.set') return setSchedule(p.row, auth, params)
+      if (m.method === 'schedules.get') return getSchedule(p.row, params)
+      if (m.method === 'schedules.list') return listSchedules(p.row, params)
+      return void (await deleteSchedule(p.row, auth, params))
+    }
   }
   throw new ApiError(422, 'invalid', `${String(m.method)} is not a method.`)
 }
@@ -356,7 +368,8 @@ async function onHello(p: Proc, h: Hello) {
   await sql`delete from plugin_jobs where plugin_id = ${p.id} and not (job = any(${ids}))`
   const players = h.players && typeof h.players === 'object' && has(p, 'players.read') ? { actions: has(p, 'players.manage') && Array.isArray(h.players.actions) ? h.players.actions.filter((a) => typeof a === 'string' && /^[a-z_]{1,32}$/.test(a)).slice(0, 50) : [] } : null
   if (h.players && !players) note(p.id, 'warn: ignoring its players provider because players.read was not granted')
-  p.hello = { ...h, migrations, jobs, players, routes: !!h.routes && has(p, 'routes'), events: has(p, 'events') && Array.isArray(h.events) ? h.events.filter((e) => typeof e === 'string') : [] }
+  if (h.schedules && !has(p, 'jobs')) note(p.id, 'warn: ignoring its schedule handler because jobs was not granted')
+  p.hello = { ...h, migrations, jobs, players, schedules: !!h.schedules && has(p, 'jobs'), routes: !!h.routes && has(p, 'routes'), events: has(p, 'events') && Array.isArray(h.events) ? h.events.filter((e) => typeof e === 'string') : [] }
 }
 
 function onMessage(p: Proc, m: ChildMessage) {
@@ -593,6 +606,12 @@ export async function deliver(id: string, event: string, payload: unknown) {
   if (!p || p.state !== 'running' || !p.hello?.events.includes(event)) return false
   await withCtx(p, { kind: 'plugin' }, (ctx) => hostCall(p, { t: 'call', kind: 'event', ctx, event, payload }, EVENT_TIMEOUT))
   return true
+}
+
+export async function runSchedule(id: string, run: ScheduleRun) {
+  const p = await running(id)
+  if (!p.hello?.schedules) throw new ApiError(404, 'not_found', 'This plugin has no schedule handler.')
+  return withCtx(p, { kind: 'plugin' }, (ctx) => hostCall(p, { t: 'call', kind: 'schedule', ctx, run }, JOB_TIMEOUT))
 }
 
 const PROVIDER_TIMEOUT = 10_000
