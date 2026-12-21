@@ -41,12 +41,14 @@ export const rightsIn = (area: string): readonly AdminRight[] => (adminRights as
 
 export const adminPermissions: readonly AdminPermission[] = adminAreas.flatMap((a) => [a, ...rightsIn(a)])
 
+const areaOf = (perm: string) => perm.split('.').slice(0, 2).join('.')
+
+export const includesRight = (held: string, need: string) => held === need || held === areaOf(need) || (need === `${areaOf(need)}.read` && areaOf(held) === areaOf(need))
+
 export function holdsAdmin(has: readonly string[], need: AdminPermission): boolean {
-  const area = need.split('.').slice(0, 2).join('.')
-  if (has.includes(need) || has.includes(area)) return true
-  const rights = rightsIn(area)
-  if (need === area) return rights.length > 0 && rights.every((r) => has.includes(r))
-  return need.endsWith('.read') && rights.some((r) => has.includes(r))
+  if (has.some((h) => includesRight(h, need))) return true
+  const parts = rightsIn(need)
+  return parts.length > 0 && parts.every((p) => has.includes(p))
 }
 
 export const enterpriseFeatures = ['saml', 'oidc', 'scim', 'audit', 'white-label'] as const

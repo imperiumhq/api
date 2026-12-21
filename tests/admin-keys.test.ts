@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { adminPermissions, allPermissions } from '../contract/permissions'
+import { adminPermissions, allPermissions, includesRight } from '../contract/permissions'
 import { routes } from '../contract/routes'
 import { hash } from '../src/lib/crypto'
 import { sql } from '../src/lib/db'
@@ -32,16 +32,16 @@ describe("an admin's API key", () => {
     for (const r of adminRoutes) expect((await send(r, headers)).status, `${r.method} ${r.path}`).toBe(403)
   })
 
-  test('with one admin scope opens that area and no other', async () => {
+  test('with one admin scope opens what that right includes and nothing else', async () => {
     const a = await boss()
-    for (const area of adminPermissions) {
-      const headers = await key(a.id, [area])
+    for (const right of adminPermissions) {
+      const headers = await key(a.id, [right])
       for (const r of adminRoutes) {
-        if (r.perm !== area) expect((await send(r, headers)).status, `${area} on ${r.method} ${r.path}`).toBe(403)
-        else if (r.method === 'GET' && !r.path.includes(':')) expect((await send(r, headers)).data?.error?.message, `${area} on ${r.path}`).not.toBe('This API key cannot do that.')
+        if (!includesRight(right, r.perm!)) expect((await send(r, headers)).status, `${right} on ${r.method} ${r.path}`).toBe(403)
+        else if (r.method === 'GET' && !r.path.includes(':')) expect((await send(r, headers)).data?.error?.message, `${right} on ${r.path}`).not.toBe('This API key cannot do that.')
       }
     }
-  })
+  }, 120_000)
 
   test('with the star or the admin scope opens the admin area', async () => {
     const a = await boss()

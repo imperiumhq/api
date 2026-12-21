@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { adminAreas, adminPermissions, holdsAdmin, rightsIn, type AdminPermission } from '../contract/permissions'
+import { adminAreas, adminPermissions, holdsAdmin, includesRight, rightsIn, type AdminPermission } from '../contract/permissions'
 import { routes } from '../contract/routes'
 import { scopesFor } from '../src/lib/keys'
 import { adminPerms } from '../src/lib/roles'
@@ -24,6 +24,17 @@ describe('rights inside an area', () => {
     expect(holdsAdmin(['admin.servers.edit'], 'admin.servers')).toBe(false)
     expect(holdsAdmin(['admin.servers.edit'], 'admin.nodes.read')).toBe(false)
     expect(holdsAdmin([], 'admin.servers.read')).toBe(false)
+  })
+
+  test('the rule, spelled out for one area', () => {
+    const parts = ['read', 'power', 'create', 'edit', 'suspend', 'delete'].map((p) => `admin.servers.${p}`)
+    const needs = ['admin.servers', ...parts]
+    const opens = Object.fromEntries(adminPermissions.map((held) => [held, needs.filter((n) => includesRight(held, n))]).filter(([, n]) => n!.length))
+    expect(opens).toEqual({
+      'admin.servers': needs,
+      'admin.servers.read': ['admin.servers.read'],
+      ...Object.fromEntries(parts.slice(1).map((p) => [p, ['admin.servers.read', p]])),
+    })
   })
 
   test('all parts together are the whole area', () => {

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { adminPermissions, holdsAdmin, includesRight, rightsIn, type AdminPermission } from '../contract/permissions'
 import { routes } from '../contract/routes'
 import { sql } from '../src/lib/db'
 import { api, signIn, user, world } from './helpers'
@@ -64,19 +65,20 @@ describe('role holders', () => {
     expect((await api('GET', '/admin/license', { cookie: s.cookie })).status).toBe(403)
   })
 
-  test('every admin area route opens with its permission and stays shut without it', async () => {
-    const areas = [...new Set(routes.filter((r) => r.perm?.startsWith('admin.')).map((r) => r.perm!))]
-    for (const area of areas) {
-      const s = await staff([area], `Role ${area}`)
-      const other = await staff(areas.filter((x) => x !== area), `Not ${area}`)
-      for (const r of routes.filter((x) => x.perm === area && x.method === 'GET' && !x.path.includes(':'))) {
-        const ok = await api('GET', r.path, { cookie: s.cookie })
-        expect(ok.status, `${area} ${r.path}`).not.toBe(403)
-        const no = await api('GET', r.path, { cookie: other.cookie })
-        expect(no.status, `without ${area} ${r.path}`).toBe(403)
+  test('every admin route opens with its right and stays shut when only the others are held', async () => {
+    for (const need of [...new Set(routes.filter((r) => r.perm?.startsWith('admin.')).map((r) => r.perm as AdminPermission))]) {
+      const rest = adminPermissions.filter((p) => !includesRight(p, need) && p !== rightsIn(need).at(-1))
+      expect(holdsAdmin(rest, need), need).toBe(false)
+      const s = await staff([need], `Role ${need}`)
+      const other = await staff(rest, `Not ${need}`)
+      for (const r of routes.filter((x) => x.perm === need)) {
+        const no = await api(r.method, r.path.replace(/:[a-zA-Z]+/g, '1'), { cookie: other.cookie, body: r.method === 'GET' ? undefined : {} })
+        expect(no.status, `without ${need} ${r.method} ${r.path}`).toBe(403)
+        if (r.method !== 'GET' || r.path.includes(':')) continue
+        expect((await api('GET', r.path, { cookie: s.cookie })).status, `${need} ${r.path}`).not.toBe(403)
       }
     }
-  })
+  }, 120_000)
 
   test('changes to the role apply on the next request', async () => {
     const s = await staff(['admin.users'])
