@@ -75,6 +75,28 @@ files.put('/servers/:id/files/contents', async (c) => {
   return c.json({ file })
 })
 
+export const MAX_BYTES = 16 * 1024 * 1024
+
+export function decodeBase64(v: unknown, field: string, max = MAX_BYTES) {
+  if (typeof v !== 'string') throw bad(`${field} must be base64 text.`, field)
+  if (v.length > Math.ceil(max / 3) * 4 + 4) throw bad(`${field} must be at most ${max / 1024 / 1024} MB.`, field)
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(v) || v.length % 4 === 1) throw bad(`${field} must be base64 text.`, field)
+  const bytes = new Uint8Array(Buffer.from(v, 'base64'))
+  if (bytes.length > max) throw bad(`${field} must be at most ${max / 1024 / 1024} MB.`, field)
+  return bytes
+}
+
+files.put('/servers/:id/files/bytes', async (c) => {
+  const a = await access(c, 'files.write')
+  const b = await body<Record<string, unknown>>(c)
+  const file = cleanPath(b.file, 'file')
+  if (file === '/') throw bad("file can't be the server's folder itself.", 'file')
+  const data = decodeBase64(b.data, 'data')
+  await raw(a.server.node_id, 'POST', at(a, 'write'), data, { file })
+  await log(a, 'file.write', file, { bytes: data.length }, ip(c))
+  return c.json({ file, bytes: data.length })
+})
+
 files.post('/servers/:id/files/upload-url', async (c) => {
   const a = await access(c, 'files.write')
   const b = await body<Record<string, unknown>>(c)
@@ -200,10 +222,17 @@ files.post('/servers/:id/files/pull', async (c) => {
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw bad('url must start with http:// or https://.', 'url')
   const fileName = b.fileName === undefined || b.fileName === null || b.fileName === '' ? undefined : plainName(b.fileName, 'fileName')
+  const hash = (v: unknown, field: string, len: number) => {
+    if (v === undefined || v === null || v === '') return undefined
+    if (typeof v !== 'string' || !new RegExp(`^[0-9a-fA-F]{${len}}$`).test(v)) throw bad(`${field} must be ${len} hex characters.`, field)
+    return v.toLowerCase()
+  }
+  const sha256 = hash(b.sha256, 'sha256', 64)
+  const sha512 = hash(b.sha512, 'sha512', 128)
   const d = await daemonOf(a)
-  const res = await d.call<{ path?: string; bytes?: number }>('POST', at(a, 'pull'), { root, url, ...(fileName ? { file_name: fileName } : {}) })
+  const res = await d.call<{ path?: string; bytes?: number; verified?: boolean }>('POST', at(a, 'pull'), { root, url, ...(fileName ? { file_name: fileName } : {}), ...(sha256 ? { sha256 } : {}), ...(sha512 ? { sha512 } : {}) })
   await log(a, 'file.pull', url, { root, path: res?.path ?? null }, ip(c))
-  return c.json({ path: res?.path ?? null, bytes: res?.bytes ?? null })
+  return c.json({ path: res?.path ?? null, bytes: res?.bytes ?? null, ...(sha256 || sha512 ? { verified: res?.verified === true } : {}) })
 })
 
 files.get('/servers/:id/files/search', async (c) => {

@@ -6,7 +6,7 @@ export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE'
 
 export interface Daemon {
   call<T = unknown>(method: Method, path: string, body?: unknown, query?: Record<string, string>): Promise<T>
-  raw(method: Method, path: string, body?: string, query?: Record<string, string>): Promise<string>
+  raw(method: Method, path: string, body?: string | Uint8Array, query?: Record<string, string>): Promise<string>
 }
 
 type Node = { id: string; api_url: string | null; token_enc: Uint8Array | null; maintenance: boolean }
@@ -17,8 +17,8 @@ export const useDaemon = (fn: typeof override) => (override = fn)
 class HttpDaemon implements Daemon {
   constructor(private url: string, private token: string) {}
 
-  async raw(method: Method, path: string, body?: string, query?: Record<string, string>): Promise<string> {
-    const res = await this.send(method, path, body, query, 'text/plain')
+  async raw(method: Method, path: string, body?: string | Uint8Array, query?: Record<string, string>): Promise<string> {
+    const res = await this.send(method, path, body, query, typeof body === 'string' || body === undefined ? 'text/plain' : 'application/octet-stream')
     const text = await res.text()
     if (!res.ok) throw failure(res.status, text ? safeJson(text) : null)
     return text
@@ -32,14 +32,14 @@ class HttpDaemon implements Daemon {
     return data as T
   }
 
-  private async send(method: Method, path: string, body: string | undefined, query: Record<string, string> | undefined, type: string): Promise<Response> {
+  private async send(method: Method, path: string, body: string | Uint8Array | undefined, query: Record<string, string> | undefined, type: string): Promise<Response> {
     const u = new URL(path, this.url)
     for (const [k, v] of Object.entries(query ?? {})) u.searchParams.set(k, v)
     try {
       return await fetch(u, {
         method,
         headers: { authorization: `Bearer ${this.token}`, accept: 'application/json', ...(body !== undefined ? { 'content-type': type } : {}) },
-        body,
+        body: typeof body === 'string' || body === undefined ? body : new Uint8Array(body),
         signal: AbortSignal.timeout(30_000),
       })
     } catch {

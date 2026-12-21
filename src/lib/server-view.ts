@@ -40,7 +40,7 @@ export async function mint(a: Access, kind: 'websocket' | 'download' | 'backup_d
   return { token: res.token, path: res.path ?? '', base, expiresAt: res.expires_at ? new Date(res.expires_at * 1000).toISOString() : null }
 }
 
-export async function raw(nodeId: string, method: Method, path: string, body?: string, query?: Record<string, string>): Promise<string> {
+export async function raw(nodeId: string, method: Method, path: string, body?: string | Uint8Array, query?: Record<string, string>): Promise<string> {
   return (await daemonFor(nodeId)).raw(method, path, body, query)
 }
 
