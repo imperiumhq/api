@@ -1,4 +1,4 @@
-import { beforeEach, expect, test } from 'bun:test'
+import { afterAll, beforeEach, expect, test } from 'bun:test'
 import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -21,6 +21,10 @@ useDaemon(() => fakeDaemon())
 
 let cookie = ''
 let smp = ''
+
+afterAll(async () => {
+  for (const t of ['sessions', 'activity', 'audit_log']) await sql.unsafe(`drop trigger if exists demo_drop_ip on ${t}`)
+})
 
 beforeEach(async () => {
   forget()
