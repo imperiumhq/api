@@ -4,6 +4,7 @@ import { hash, open, seal, token } from '../lib/crypto'
 import { sql, type Sql } from '../lib/db'
 import { ApiError, bad, body, notFound, str } from '../lib/http'
 import { deliverSchedules, resendSchedules } from '../lib/schedules'
+import { onNode, toldBefore } from '../lib/moves'
 import { unreserved } from '../lib/nodes'
 import { sendSpec, specs } from '../lib/spec'
 import { daemonFor } from '../daemon/client'
@@ -130,6 +131,8 @@ export type InstallTarget = { id: string; uuid: string; name: string; owner_id: 
 export async function finishInstall(nodeId: string, s: InstallTarget, ok: boolean, error: string | null) {
   const reinstall = !!s.installed_at
   const boot = await sql.begin(async (tx) => {
+    const [now] = await tx`select status, suspended_from, installed_at from servers where id = ${s.id} for update`
+    if (!now || toldBefore(now as Parameters<typeof toldBefore>[0], ok)) return null
     const [flag] = await tx`with was as (select id, start_on_install, accept_eula, status from servers where id = ${s.id} for update)
       update servers set start_on_install = false, accept_eula = case when ${ok} then false else servers.accept_eula end from was where servers.id = was.id returning was.start_on_install as start, was.accept_eula as eula, was.status`
     const starting = !!flag?.start && ok && !reinstall && flag.status !== 'suspended'
@@ -143,6 +146,7 @@ export async function finishInstall(nodeId: string, s: InstallTarget, ok: boolea
       ${ok ? (reinstall ? 'The reinstall finished. You can start it now.' : starting ? 'The install finished. It is starting now.' : 'The install finished. You can start it now.') : `The install script failed${error ? `: ${error}` : '.'} Check the console for details.`})`
     return { start: starting, eula }
   })
+  if (!boot) return
   const [ref] = s.short_id ? [{ short_id: s.short_id }] : await sql`select short_id from servers where id = ${s.id}`
   if (ref) emit('server.installed', { server: ref.short_id, uuid: s.uuid, name: s.name, ok, reinstall, error })
   if (boot.start || boot.eula) startAfterInstall(nodeId, s.id, s.uuid, boot).catch(() => {})
@@ -177,10 +181,20 @@ link.post('/daemon/servers/:uuid/transfer', async (c) => {
   const b = await body(c)
   if (typeof b.ok !== 'boolean') throw bad('ok must be true or false.', 'ok')
   const error = b.ok ? null : typeof b.error === 'string' && b.error.trim() ? b.error.trim().slice(0, 2000) : 'The transfer failed.'
-  const done = await finishTransfer(node.id, uuid.toLowerCase(), b.ok, error)
+  const done = (await finishTransfer(node.id, uuid.toLowerCase(), b.ok, error)) ?? (error === null ? null : await leftBehind(node.id, uuid.toLowerCase(), error))
   if (!done) throw notFound('Transfer')
-  return c.json({ ok: true, ...('synced' in done ? { synced: done.synced } : {}) })
+  return c.json({ ok: true, ...('synced' in done ? { synced: done.synced } : {}), ...('waiting' in done ? { waiting: true } : {}) })
 })
+
+async function leftBehind(fromNode: string, uuid: string, error: string) {
+  const [t] = await sql`
+    select t.to_node::text from server_transfers t join servers s on s.id = t.server_id
+    where s.uuid = ${uuid}::uuid and s.node_id = ${fromNode} and t.from_node = ${fromNode} and t.finished_at is null`
+  if (!t) return null
+  const arrived = await onNode(t.to_node, uuid)
+  if (arrived === null) return { ok: false as const, waiting: true }
+  return finishTransfer(t.to_node, uuid, arrived, arrived ? null : error)
+}
 
 export async function finishTransfer(toNode: string, uuid: string, ok: boolean, error: string | null) {
   const done = await sql.begin(async (tx) => {

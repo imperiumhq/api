@@ -20,7 +20,8 @@ import { ApiError } from './lib/http'
 import { webhookJobs } from './lib/webhooks'
 import { expireWork, pruneWork, settleWork } from './lib/work'
 import { finishTransfer } from './routes/daemon'
-import { pruneNodeData, syncNode, type NodeServer } from './lib/node-sync'
+import { onNode } from './lib/moves'
+import { pruneNodeData, syncNode } from './lib/node-sync'
 import { refreshSchedules } from './lib/schedules'
 import { sendRevocations } from './lib/sftp'
 import { dnsJobs } from './lib/subdomains'
@@ -148,15 +149,6 @@ export async function syncNodes(db: Sql = sql) {
 }
 
 type Move = { id: string | null; server_id: string; uuid: string; from_node: string | null; to_node: string | null; age: number }
-
-async function onNode(id: string, uuid: string): Promise<boolean | null> {
-  try {
-    const list = await (await daemonFor(id)).call<NodeServer[]>('GET', '/api/servers')
-    return Array.isArray(list) ? list.some((s) => String(s?.uuid).toLowerCase() === uuid) : null
-  } catch {
-    return null
-  }
-}
 
 async function moveStage(m: Move): Promise<{ stage: string; error?: string } | null> {
   try {

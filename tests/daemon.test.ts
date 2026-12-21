@@ -276,6 +276,26 @@ test('sftp auth is rate limited per node and username', async () => {
   expect((await api('POST', '/daemon/sftp/auth', { headers: h, body: { username: 'owner.smp00001', password: 'owner-pass' } })).status).toBe(200)
 })
 
+test('an install result that is sent twice tells the owner once', async () => {
+  const w = await world()
+  const h = await linked(w.node)
+  const say = (body: Record<string, unknown>) => api('POST', `/daemon/servers/${w.server.uuid}/install`, { headers: h, body })
+  const titles = async () => (await sql`select title from notifications where user_id = ${w.owner.id} order by id`).map((n: { title: string }) => n.title)
+  await sql`update servers set status = 'installing' where id = ${w.server.id}`
+  for (let i = 0; i < 3; i++) expect((await say({ ok: false, error: 'curl: 404' })).status).toBe(200)
+  expect(await titles()).toEqual(['Survival SMP could not install'])
+  await sql`update servers set status = 'installing' where id = ${w.server.id}`
+  await Promise.all([say({ ok: true }), say({ ok: true }), say({ ok: true })])
+  await say({ ok: true })
+  expect(await titles()).toEqual(['Survival SMP could not install', 'Survival SMP is ready'])
+  expect(await sql`select 1 from activity where event = 'server.installed'`).toHaveLength(1)
+  await sql`update servers set status = 'suspended', suspended_from = 'installing' where id = ${w.server.id}`
+  await say({ ok: true })
+  await say({ ok: true })
+  expect(await titles()).toHaveLength(3)
+  expect((await sql`select status, suspended_from from servers where id = ${w.server.id}`)[0]).toEqual({ status: 'suspended', suspended_from: null })
+})
+
 test('a server marked to start after install is started once', async () => {
   const w = await world()
   const h = await linked(w.node)

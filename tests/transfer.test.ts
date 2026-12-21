@@ -75,6 +75,35 @@ describe('transfer results', () => {
     expect(calls).toHaveLength(0)
   })
 
+  test('the node that still holds the server can say why it did not leave', async () => {
+    const w = await moving()
+    reply('GET /api/servers', [])
+    const r = await api('POST', url(w.server.uuid), { headers: w.source, body: { ok: false, error: 'the target said: no room' } })
+    expect(r.status).toBe(200)
+    expect(r.data).toEqual({ ok: true })
+    expect(calls.map((x) => [x.node, x.method, x.path])).toEqual([[w.target, 'GET', '/api/servers']])
+    expect((await sql`select node_id::text, status from servers where id = ${w.server.id}`)[0]).toEqual({ node_id: w.node, status: null })
+    expect((await sql`select ok, error from server_transfers`)[0]).toEqual({ ok: false, error: 'the target said: no room' })
+    expect((await api('POST', url(w.server.uuid), { headers: w.source, body: { ok: false } })).status).toBe(404)
+    expect(await sql`select 1 from notifications where kind = 'node'`).toHaveLength(1)
+  })
+
+  test('a server that did arrive is not called failed by its old node', async () => {
+    const w = await moving()
+    reply('GET /api/servers', [{ uuid: w.server.uuid, state: 'offline' }])
+    expect((await api('POST', url(w.server.uuid), { headers: w.source, body: { ok: false, error: 'no answer' } })).status).toBe(200)
+    expect((await sql`select node_id::text from servers where id = ${w.server.id}`)[0].node_id).toBe(w.target)
+  })
+
+  test('nothing is decided while the new node does not answer', async () => {
+    const w = await moving()
+    reply('GET /api/servers', () => {
+      throw new ApiError(503, 'node_offline', 'offline')
+    })
+    expect((await api('POST', url(w.server.uuid), { headers: w.source, body: { ok: false, error: 'no answer' } })).data).toEqual({ ok: true, waiting: true })
+    expect((await sql`select status from servers where id = ${w.server.id}`)[0].status).toBe('transferring')
+  })
+
   test('only the target node can report, and the body is checked', async () => {
     const w = await moving()
     expect((await api('POST', url(w.server.uuid), { headers: w.source, body: { ok: true } })).status).toBe(404)
