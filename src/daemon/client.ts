@@ -41,6 +41,7 @@ class HttpDaemon implements Daemon {
         headers: { authorization: `Bearer ${this.token}`, accept: 'application/json', ...(body !== undefined ? { 'content-type': type } : {}) },
         body: typeof body === 'string' || body === undefined ? body : new Uint8Array(body),
         signal: AbortSignal.timeout(timeoutMs),
+        ...(timeoutMs > 240_000 ? { timeout: false } : {}),
       })
     } catch {
       throw new ApiError(503, 'node_offline', 'The node is not answering right now.')

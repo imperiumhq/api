@@ -150,6 +150,7 @@ export const backups = [
   s('POST', '/backups', 'backups.create', 'both', 'POST /api/servers/{uuid}/backup'),
   s('PATCH', '/backups/:backup', 'backups.create'),
   s('POST', '/backups/:backup/restore', 'backups.restore', 'both', 'POST /api/servers/{uuid}/backups/{id}/restore'),
+  s('POST', '/backups/:backup/upload', 'backups.create', 'both', 'POST /api/servers/{uuid}/backups/{id}/upload'),
   s('GET', '/backups/:backup/download-url', 'backups.download', 'both', 'POST /api/servers/{uuid}/tokens'),
   s('DELETE', '/backups/:backup', 'backups.delete', 'both', 'DELETE /api/servers/{uuid}/backups/{id}'),
 ]

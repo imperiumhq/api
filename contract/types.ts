@@ -88,7 +88,21 @@ export type Allocation = { id: Id; ip: string; alias: string | null; port: numbe
 export type CustomDomain = { id: Id; domain: string; kind: 'game' | 'web'; port: number; status: 'pending' | 'checking' | 'active' | 'failed'; error: string | null; records: DnsRecord[] }
 export type DnsRecord = { type: 'A' | 'AAAA' | 'CNAME' | 'TXT' | 'SRV'; name: string; value: string; optional?: boolean }
 
-export type Backup = { id: Id; name: string; bytes: number | null; ok: boolean | null; locked: boolean; error: string | null; createdAt: Time; completedAt: Time | null }
+export type BackupUpload = { state: 'waiting' | 'sending' | 'stored' | 'failed'; storage: string; pct: number; error: string | null; retryAt: Time | null }
+export type Backup = {
+  id: Id
+  name: string
+  bytes: number | null
+  ok: boolean | null
+  locked: boolean
+  error: string | null
+  createdAt: Time
+  completedAt: Time | null
+  source: 'manual' | 'schedule'
+  offsite: boolean
+  upload: BackupUpload | null
+  restore: { state: 'running' | 'done' | 'failed'; error: string | null } | null
+}
 export type StorageTest = { ok: boolean; node: string | null; checks: { name: 'multipart' | 'write' | 'read' | 'delete'; ok: boolean; error: string | null }[]; message: string }
 export type ScheduleStep = { action: 'command' | 'power' | 'backup' | 'delete_files' | 'wait' | 'announce'; payload: string; delaySecs: number; continueOnFailure: boolean }
 export type Schedule = { id: Id; name: string; cron: string; timezone: string; enabled: boolean; onlyWhenOnline: boolean; lastRunAt: Time | null; nextRunAt: Time | null; steps: ScheduleStep[] }

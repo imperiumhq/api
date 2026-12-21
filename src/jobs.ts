@@ -3,11 +3,11 @@ import { CronError, nextRun } from './lib/cron'
 import { sql, type Sql } from './lib/db'
 import { adminGame, unbanIdCommand } from './lib/gamecmd'
 import { enterprise } from './lib/license'
+import { adoptScheduled, clearRemovals, pruneBackups, resumeBackups } from './lib/backups'
 import { ONLINE } from './lib/nodes'
 import { runDueSchedules } from './plugins/schedules'
 import { runDueJobs } from './plugins/supervisor'
 import { finishInstall, type InstallTarget } from './routes/daemon'
-import { resumeBackups } from './routes/backups'
 import { checkRevocations } from './plugins/verify'
 
 type BanRow = { id: string; server_id: string; player_id: string | null; identifier: string; name: string; uuid: string; node_id: string; game: string; software: string; online: boolean }
@@ -159,7 +159,7 @@ export async function pluginRevocations() {
 }
 
 export async function backups() {
-  return resumeBackups()
+  return { resumed: await resumeBackups(), adopted: await adoptScheduled(), pruned: await pruneBackups(), cleared: await clearRemovals() }
 }
 
 export const jobs = { syncNodes, backups, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations }
