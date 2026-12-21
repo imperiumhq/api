@@ -1,4 +1,3 @@
-import { hash, token } from '../src/lib/crypto'
 import { sql } from '../src/lib/db'
 import { ApiError } from '../src/lib/http'
 import { migrate } from '../src/lib/migrate'
