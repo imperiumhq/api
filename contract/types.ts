@@ -211,6 +211,7 @@ export type UpdateRun = {
 export type UpdateRelease = { version: string; channel: UpdateChannel; releasedAt: Time; notes: string; needsInstaller: boolean }
 export type Updates = {
   installed: string
+  withdrawn: string | null
   helper: boolean
   panelHere: boolean
   checks: { enabled: boolean; forcedOff: boolean; channel: UpdateChannel; checkedAt: Time | null; error: string | null }

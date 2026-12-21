@@ -170,6 +170,24 @@ describe('updating the panel', () => {
     expect(r.state).toBe('restored')
   })
 
+  test('restoring the backup from before an update closes the run that is in it', async () => {
+    const { r } = await start()
+    const id = r.data.current.id
+    await says({ id, state: 'restored', step: 'rollback', finishedAt: Math.floor(Date.now() / 1000) })
+    await reconcile(sql, Date.now() + pace.pickup * 3)
+    const rows = await sql`select id::text, state, finished_at is not null as over from update_runs`
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ id, state: 'restored', over: true })
+  })
+
+  test('says when the installed version was withdrawn', async () => {
+    const a = await boss()
+    await publish([release(INSTALLED, { withdrawn: 'It loses backups.' })])
+    await lookForReleases()
+    const { data } = await api('GET', '/admin/updates', { cookie: a.cookie })
+    expect(data).toMatchObject({ withdrawn: 'It loses backups.', nodeTarget: null, latest: null })
+  })
+
   test('a helper that never answers ends the run and takes the request back', async () => {
     await start()
     await reconcile(sql, Date.now() + pace.pickup * 3)

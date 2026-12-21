@@ -284,6 +284,7 @@ export async function overview(userId: string): Promise<Updates> {
   const list: UpdateRun[] = history.map(runView)
   return {
     installed: INSTALLED,
+    withdrawn: c.releases.find((r) => sameVersion(r.version, INSTALLED))?.withdrawn ?? null,
     helper: !!h,
     panelHere: !!h?.services.includes('panel'),
     checks: { enabled: c.enabled, forcedOff: checksForced() || isDemo(), channel: c.channel, checkedAt: iso(c.checkedAt), error: c.error },
