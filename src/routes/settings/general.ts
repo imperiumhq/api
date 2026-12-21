@@ -82,7 +82,7 @@ general.get('/servers/:id/sftp', async (c) => {
   const a = await access(c, 'files.sftp')
   const [n] = await sql`select n.fqdn, n.facts, n.sftp_port from servers s join nodes n on n.id = s.node_id where s.id = ${a.server.id}`
   const f = (n?.facts ?? {}) as Record<string, unknown>
-  const nested = f.sftp && typeof f.sftp === 'object' ? (f.sftp as { port?: unknown; enabled?: unknown; fingerprint?: unknown }) : null
+  const nested = f.sftp && typeof f.sftp === 'object' ? (f.sftp as { port?: unknown; enabled?: unknown; fingerprint?: unknown; passwords?: unknown }) : null
   const port = [n.sftp_port, nested?.port, f.sftp_port, f.sftpPort].map(Number).find((x) => Number.isInteger(x) && x > 0 && x < 65536)
   const known = featuresOf(f)
   const ready = nested?.enabled !== false && (known === null || known.includes('sftp-panel'))
@@ -91,6 +91,7 @@ general.get('/servers/:id/sftp', async (c) => {
     port: port ?? 2022,
     username: `${a.user.username}.${a.server.short_id}`,
     fingerprint: typeof nested?.fingerprint === 'string' ? nested.fingerprint : null,
+    passwords: nested?.passwords !== 'refused',
     ready,
     message: ready ? null : nested?.enabled === false ? 'SFTP is turned off on this node.' : 'The daemon on this node is too old to let people sign in over SFTP. An admin has to update it.',
   })

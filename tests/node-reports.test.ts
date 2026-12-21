@@ -193,6 +193,10 @@ describe('sftp', () => {
     expect((await api('GET', '/servers/smp00001/sftp', { cookie: w.cookie })).data).toMatchObject({ username: 'owner.smp00001', port: 2022, ready: true, message: null })
     await sql`update nodes set facts = ${{ features: ['backup-upload'], sftp: { enabled: true, port: 2222, fingerprint: 'SHA256:abc' } }}`
     expect((await api('GET', '/servers/smp00001/sftp', { cookie: w.cookie })).data).toMatchObject({ port: 2222, ready: false, fingerprint: 'SHA256:abc' })
+    for (const [passwords, works] of [['refused', false], ['allowed', true], ['safe', true]] as const) {
+      await sql`update nodes set facts = ${{ features: ['sftp-panel'], sftp: { enabled: true, passwords } }}`
+      expect((await api('GET', '/servers/smp00001/sftp', { cookie: w.cookie })).data).toMatchObject({ ready: true, passwords: works })
+    }
   })
 })
 

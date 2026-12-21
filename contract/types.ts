@@ -213,7 +213,7 @@ export type StoreEggs = { items: StoreEgg[]; total: number }
 export type StoreEggDetail = StoreEgg & { commit: string; sha: string; license: string; format: string; exportedAt: Time | null; link: string; licenseLink: string; reading: EggReading; similar: { id: Id; name: string }[] }
 export type TemplateUpdate = { egg: Id; sha: string; commit: string; repo: string; path: string; license: string; link: string; notes: string[]; skipped: boolean; match: TemplateMatch }
 export type LocationChoice = { id: Id; short: string; name: string; country: string; nodes: number; freeMemoryMiB: number | null; freeDiskMiB: number | null; freePorts: number }
-export type SftpDetails = { host: string; port: number; username: string; fingerprint: string | null; ready: boolean; message: string | null }
+export type SftpDetails = { host: string; port: number; username: string; fingerprint: string | null; passwords: boolean; ready: boolean; message: string | null }
 
 export type LiveCounts = Record<LivePower, number>
 export type LiveRow = { id: Id; status: ServerStatus; power: LivePower; players: number | null; cpuPct: number; memMiB: number; diskMiB: number; waiting: boolean }
