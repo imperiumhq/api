@@ -31,9 +31,9 @@ export type ServerCard = {
   address: string
   node: string
   status: ServerStatus
-  power: Power
-  players: number
-  slots: number
+  power: LivePower
+  players: number | null
+  slots: number | null
   folder: string | null
   tags: string[]
   pinned: boolean
@@ -72,7 +72,11 @@ export type CreateServerBody = {
   threads?: string | null
   ioWeight?: number
   oomKiller?: boolean
+  pids?: number | null
   start?: boolean
+  eula?: boolean
+  backup?: { cron: string; timezone?: string }
+  externalId?: string | null
 }
 
 export type Server = ServerCard & {
@@ -86,6 +90,9 @@ export type Server = ServerCard & {
   parent: Id | null
   children: { id: Id; name: string }[]
   task: ServerTask | null
+  sync: { waiting: boolean; since: Time | null; error: string | null }
+  maintenance: boolean
+  suspended: { at: Time | null; reason: string } | null
 }
 
 export type Stats = { power: Power; cpuPct: number; memMiB: number; diskMiB: number; rxBytes: number; txBytes: number; uptimeSecs: number; players: number | null }
@@ -146,7 +153,7 @@ export type Job = { id: Id; kind: string; status: 'queued' | 'running' | 'done' 
 
 export type TemplateChoice = { id: Id; game: string; software: string; name: string; description: string; images: { label: string; image: string }[]; variables: { env: string; name: string; description: string; defaultValue: string; rules: string; userEditable: boolean }[] }
 export type LocationChoice = { id: Id; short: string; name: string; country: string; nodes: number; freeMemoryMiB: number | null; freeDiskMiB: number | null; freePorts: number }
-export type SftpDetails = { host: string; port: number; username: string }
+export type SftpDetails = { host: string; port: number; username: string; fingerprint: string | null; ready: boolean; message: string | null }
 
 export type LiveCounts = Record<LivePower, number>
 export type LiveRow = { id: Id; status: ServerStatus; power: LivePower; players: number; cpuPct: number; memMiB: number; diskMiB: number }

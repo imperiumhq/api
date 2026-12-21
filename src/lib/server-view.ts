@@ -1,9 +1,10 @@
 import type { Context } from 'hono'
 import type { Permission } from '../../contract/permissions'
-import type { Power, ServerCard, ServerStatus, Stats } from '../../contract/types'
+import type { LivePower, Power, ServerCard, ServerStatus, Stats } from '../../contract/types'
 import { daemonFor, type Method } from '../daemon/client'
 import { sql } from './db'
 import { ApiError, bad, forbidden } from './http'
+import { liveOf, snapshots } from './live'
 import { keyAllows } from './scopes'
 import type { Access } from './servers'
 
@@ -32,7 +33,7 @@ export async function nodeUrl(nodeId: string) {
 }
 
 export const wsPermissions = (perms: string[]) => {
-  const out = new Set<string>(['websocket.connect'])
+  const out = new Set<string>(['websocket.connect', 'admin.websocket.install'])
   if (perms.includes('console.send')) out.add('control.console')
   if (perms.includes('power.start')) out.add('control.start')
   if (perms.includes('power.restart')) out.add('control.restart')
@@ -104,46 +105,10 @@ export async function cardRows(userId: string, opts: { all?: boolean; serverId?:
 }
 
 export const LIVE_TIMEOUT_MS = 4000
-const LIST_FROM = 4
-const SKIP_SLOW_MS = 15_000
-const slow = new Map<string, number>()
 
-async function nodePower(nodeId: string, uuids: string[], out: Map<string, Power>) {
-  if ((slow.get(nodeId) ?? 0) > Date.now()) return
-  const started = Date.now()
-  try {
-    const d = await daemonFor(nodeId)
-    if (uuids.length >= LIST_FROM) {
-      const all = await d.call<{ uuid?: string; state?: string }[]>('GET', '/api/servers', undefined, undefined, LIVE_TIMEOUT_MS)
-      if (Array.isArray(all)) {
-        const states = new Map(all.map((s) => [String(s.uuid).toLowerCase(), s.state]))
-        for (const u of uuids) out.set(u, toPower(states.get(u)))
-        return
-      }
-    }
-    await Promise.all(
-      uuids.map(async (u) => {
-        const s = await d.call<{ state?: string }>('GET', `/api/servers/${u}`, undefined, undefined, LIVE_TIMEOUT_MS).catch(() => null)
-        out.set(u, toPower(s?.state))
-      }),
-    )
-  } catch {
-  } finally {
-    if (Date.now() - started >= LIVE_TIMEOUT_MS) slow.set(nodeId, Date.now() + SKIP_SLOW_MS)
-    else slow.delete(nodeId)
-  }
-}
-
-export async function livePower(rows: { uuid: string; node_id: string }[]): Promise<Map<string, Power>> {
-  const out = new Map<string, Power>(rows.map((r) => [r.uuid, 'offline']))
-  const byNode = new Map<string, string[]>()
-  for (const r of rows) {
-    const list = byNode.get(r.node_id)
-    if (list) list.push(r.uuid)
-    else byNode.set(r.node_id, [r.uuid])
-  }
-  await Promise.all([...byNode].map(([node, uuids]) => nodePower(node, uuids, out)))
-  return out
+export async function livePower(rows: { uuid: string; node_id: string }[]): Promise<Map<string, LivePower>> {
+  const snaps = await snapshots(rows.map((r) => r.node_id), LIVE_TIMEOUT_MS)
+  return new Map(rows.map((r) => [r.uuid, liveOf(snaps, r.node_id, r.uuid).power]))
 }
 
 export async function liveUsage(ids: string[]): Promise<Map<string, { cpuPct: number | null; memMiB: number | null; players: number | null }>> {
@@ -157,7 +122,7 @@ export async function liveUsage(ids: string[]): Promise<Map<string, { cpuPct: nu
   return out
 }
 
-export const toCard = (r: CardRow, userId: string, power: Power = 'offline', usage?: { cpuPct: number | null; memMiB: number | null; players?: number | null }): ServerCard => ({
+export const toCard = (r: CardRow, userId: string, power: LivePower = 'unknown', usage?: { cpuPct: number | null; memMiB: number | null; players?: number | null }): ServerCard => ({
   id: r.short_id,
   name: r.name,
   game: r.game,
@@ -168,8 +133,8 @@ export const toCard = (r: CardRow, userId: string, power: Power = 'offline', usa
   node: r.node_name,
   status: r.status,
   power,
-  players: power === 'running' ? (usage?.players ?? 0) : 0,
-  slots: r.slots,
+  players: power === 'running' ? (usage?.players ?? null) : power === 'unknown' ? null : 0,
+  slots: r.slots || null,
   folder: r.folder,
   tags: r.tags ?? [],
   pinned: r.pinned ?? false,

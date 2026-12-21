@@ -175,6 +175,7 @@ export const settings = [
   s('PUT', '/startup/variables', 'startup.write', 'both', 'PUT /api/servers/{uuid}'),
   s('PUT', '/startup/image', 'startup.image', 'both', 'PUT /api/servers/{uuid}'),
   s('POST', '/reinstall', 'settings.reinstall', 'daemon', 'POST /api/servers/{uuid}/reinstall'),
+  s('POST', '/install/abort', 'settings.reinstall', 'daemon', 'POST /api/servers/{uuid}/install/abort'),
   s('GET', '/network', 'network.read'),
   s('POST', '/network/ports', 'network.ports', 'both', 'PUT /api/servers/{uuid}'),
   s('PATCH', '/network/ports/:port', 'network.ports'),
