@@ -1,6 +1,9 @@
 import { timingSafeEqual } from 'node:crypto'
-import { Hono, type MiddlewareHandler } from 'hono'
+import { Hono, type MiddlewareHandler, type Next } from 'hono'
 import { hash, open, seal, token } from '../lib/crypto'
+import { Calls, MAC_HEADER, answerMac, callFits, goodNonce, newNonce, nodeKey, pairedMac, pairingFits, readCall, readPairing, type Call } from '../lib/node-sign'
+import { fingerprintOf, readCertificate } from '../daemon/place'
+import { forgetSecure, promote } from '../daemon/secure'
 import { sql, type Sql } from '../lib/db'
 import { ApiError, bad, body, notFound, str } from '../lib/http'
 import { deliverSchedules, resendSchedules } from '../lib/schedules'
@@ -11,7 +14,7 @@ import { daemonFor } from '../daemon/client'
 import { clientIp, httpUrl, panelUrl } from '../lib/settings'
 import { emit } from '../plugins/events'
 import { settleWork } from '../lib/work'
-import { UUID, isObj, pick, whole, type LinkEnv } from './daemon-common'
+import { UUID, isObj, pick, whole, type LinkContext, type LinkEnv } from './daemon-common'
 import { reports } from './daemon-reports'
 import { sftp } from './daemon-sftp'
 
@@ -29,8 +32,42 @@ function same(a: string, b: string) {
   return timingSafeEqual(x, y)
 }
 
+const opened = async (blob: Uint8Array | null) => {
+  if (!blob) return null
+  try {
+    return await open(new Uint8Array(blob))
+  } catch {
+    return null
+  }
+}
+
+const calls = new Calls(Date.now())
+
+async function signed(c: LinkContext, next: Next, call: Call) {
+  const [n] = await sql`select id::text, uuid::text, name, token_enc, token_next_enc from nodes where uuid = ${call.node}::uuid`
+  if (!n?.token_enc) throw unauthorised()
+  const sent = new Uint8Array(await c.req.arrayBuffer())
+  const path = c.req.path.slice(c.req.path.indexOf('/daemon/'))
+  const [now, later] = [await opened(n.token_enc), await opened(n.token_next_enc)]
+  const key = [now, later].find((k) => k && callFits(k, call, c.req.method, path, sent))
+  if (!key) throw unauthorised()
+  const at = Date.now()
+  const state = calls.take(call, at)
+  if (state === 'replayed') throw unauthorised()
+  if (state === 'clock') c.res = Response.json({ error: { code: 'clock', message: 'The clock of this node is off.' }, now: at }, { status: 401 })
+  else {
+    if (key === later) await promote(n.id, new Uint8Array(n.token_next_enc))
+    await sql`update nodes set last_seen_at = now() where id = ${n.id}`
+    c.set('node', { id: n.id, uuid: n.uuid, name: n.name })
+    await next()
+  }
+  c.header(MAC_HEADER, answerMac(key, call.nonce, c.res.status, new Uint8Array(await c.res.clone().arrayBuffer())))
+}
+
 const linked: MiddlewareHandler<LinkEnv> = async (c, next) => {
   const header = c.req.header('authorization') ?? ''
+  const call = readCall(header)
+  if (call) return signed(c, next, call)
   if (!header.startsWith('Bearer ')) throw unauthorised()
   const given = header.slice(7).trim()
   const dot = given.indexOf('.')
@@ -39,39 +76,28 @@ const linked: MiddlewareHandler<LinkEnv> = async (c, next) => {
   if (dot < 1 || !UUID.test(uuid) || !secret) throw unauthorised()
   const [n] = await sql`select id::text, uuid::text, name, token_enc from nodes where uuid = ${uuid}::uuid`
   if (!n?.token_enc) throw unauthorised()
-  let real: string
-  try {
-    real = await open(new Uint8Array(n.token_enc))
-  } catch {
-    throw unauthorised()
-  }
-  if (!same(secret, real)) throw unauthorised()
+  const real = await opened(n.token_enc)
+  if (!real || !same(secret, real)) throw unauthorised()
   await sql`update nodes set last_seen_at = now() where id = ${n.id}`
   c.set('node', { id: n.id, uuid: n.uuid, name: n.name })
   await next()
 }
 
-link.use('/daemon/*', async (c, next) => {
-  if (c.req.path === '/api/daemon/enrol' || c.req.path === '/daemon/enrol') return next()
-  return linked(c, next)
-})
+link.use('/daemon/*', async (c, next) => (/^(\/api)?\/daemon\/(enrol|pair)$/.test(c.req.path) ? next() : linked(c, next)))
 
-link.post('/daemon/enrol', async (c) => {
-  const b = await body(c)
-  const given = str(b.token, 'token', { max: 512 })
-  const apiUrl = str(b.apiUrl ?? b.api_url, 'apiUrl', { max: 255 }).replace(/\/+$/, '')
-  if (!httpUrl(apiUrl)) throw bad('apiUrl must be a full http or https address.', 'apiUrl')
+const spent = () => new ApiError(401, 'enrol_token_invalid', 'That enrol token is wrong, used or expired. Make a new one in the panel.')
+
+async function enrol(tokenHash: string, b: Record<string, any>, apiUrl: string, secret: string, cert: string | null, ip: string | null) {
   const version = typeof b.version === 'string' ? b.version.slice(0, 64) : null
   const memory = whole(pick(b, 'memoryMiB', 'memory_mib'))
   const disk = whole(pick(b, 'diskMiB', 'disk_mib'))
   const threads = whole(pick(b, 'cpuThreads', 'cpu_threads'))
   const facts = { ...(isObj(b.facts) ? b.facts : {}), reported: { memoryMiB: memory, diskMiB: disk, cpuThreads: threads } }
   const host = new URL(apiUrl).hostname
-  const secret = token()
   const sealed = await seal(secret)
-  const result = await sql.begin(async (tx) => {
-    const [t] = await tx`update node_enrol_tokens set used_at = now() where token_hash = ${hash(given)} and used_at is null and expires_at > now() returning node_id::text, created_by::text`
-    if (!t) throw new ApiError(401, 'enrol_token_invalid', 'That enrol token is wrong, used or expired. Make a new one in the panel.')
+  return sql.begin(async (tx) => {
+    const [t] = await tx`update node_enrol_tokens set used_at = now(), token_enc = null where token_hash = ${tokenHash} and used_at is null and expires_at > now() returning node_id::text, created_by::text`
+    if (!t) throw spent()
     let node: { id: string; uuid: string; name: string }
     if (t.node_id) {
       const [n] = await tx`update nodes set api_url = ${apiUrl}, token_enc = ${sealed}, daemon_version = coalesce(${version}, daemon_version), cpu_threads = coalesce(${threads}::int, cpu_threads), facts = facts || ${facts}, last_seen_at = now() where id = ${t.node_id} returning id::text, uuid::text, name`
@@ -86,10 +112,41 @@ link.post('/daemon/enrol', async (c) => {
         values (${name}, ${host}, ${memory ?? 0}, ${disk ?? 0}, ${threads}, ${version}, ${apiUrl}, ${sealed}, ${facts}, now()) returning id::text, uuid::text, name`
       node = n
     }
-    await tx`insert into audit_log (actor_id, action, target, before, after, ip) values (${t.created_by}, 'nodes.enrol', ${node.name}, null, ${{ apiUrl, version, node: node.id }}, ${clientIp(c.req.header('x-forwarded-for'))})`
+    await tx`update nodes set tls_cert = ${cert}, encrypted_at = case when ${cert !== null} then now() end, paired_at = now(), token_next_enc = null, key_changed_at = null where id = ${node.id}`
+    await tx`insert into audit_log (actor_id, action, target, before, after, ip) values (${t.created_by}, 'nodes.enrol', ${node.name}, null, ${{ apiUrl, version, node: node.id, ...(cert ? { fingerprint: fingerprintOf(cert) } : {}) }}, ${ip})`
     return node
   })
-  return c.json({ nodeUuid: result.uuid, token: secret, panelUrl: await panelUrl(new URL(c.req.url).origin) }, 201)
+}
+
+link.post('/daemon/enrol', async (c) => {
+  const b = await body(c)
+  const given = str(b.token, 'token', { max: 512 })
+  const apiUrl = str(b.apiUrl ?? b.api_url, 'apiUrl', { max: 255 }).replace(/\/+$/, '')
+  if (!httpUrl(apiUrl)) throw bad('apiUrl must be a full http or https address.', 'apiUrl')
+  const secret = token()
+  const node = await enrol(hash(given), b, apiUrl, secret, null, clientIp(c.req.header('x-forwarded-for')))
+  forgetSecure(node.id)
+  return c.json({ nodeUuid: node.uuid, token: secret, panelUrl: await panelUrl(new URL(c.req.url).origin) }, 201)
+})
+
+link.post('/daemon/pair', async (c) => {
+  const sent = new Uint8Array(await c.req.arrayBuffer())
+  const asked = readPairing(c.req.header('authorization') ?? '')
+  if (!asked) throw spent()
+  const [t] = await sql`select token_enc from node_enrol_tokens where token_hash = ${asked.id} and used_at is null and expires_at > now()`
+  const given = await opened(t?.token_enc ?? null)
+  if (!given || !pairingFits(given, sent, asked.mac)) throw spent()
+  const b = await body(c)
+  if (!goodNonce(b.nonce)) throw bad('nonce must be 64 hexadecimal characters.', 'nonce')
+  const cert = readCertificate(b.certificate)
+  if (!cert) throw bad('certificate must be a certificate.', 'certificate')
+  const apiUrl = str(b.apiUrl, 'apiUrl', { max: 255 }).replace(/\/+$/, '')
+  if (!httpUrl(apiUrl) || !apiUrl.startsWith('https://')) throw bad('apiUrl must be a full https address.', 'apiUrl')
+  const nonce = newNonce()
+  const node = await enrol(asked.id, b, apiUrl, nodeKey(given, b.nonce, nonce), cert, clientIp(c.req.header('x-forwarded-for')))
+  forgetSecure(node.id)
+  const said = JSON.stringify({ nodeUuid: node.uuid, nonce, panelUrl: await panelUrl(new URL(c.req.url).origin) })
+  return c.body(said, 201, { 'content-type': 'application/json', [MAC_HEADER]: pairedMac(given, b.nonce, said) })
 })
 
 link.get('/daemon/servers', async (c) => c.json(await specs(c.get('node').id)))

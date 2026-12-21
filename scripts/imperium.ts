@@ -2,6 +2,7 @@ import { hash, token } from '../src/lib/crypto'
 import { sql } from '../src/lib/db'
 import { ApiError } from '../src/lib/http'
 import { migrate } from '../src/lib/migrate'
+import { newEnrolToken } from '../src/lib/nodes'
 import { claimLock, codeNotice, issueCode } from '../src/lib/setup'
 import { email, password, username } from '../src/routes/account'
 import { seedLocation, seedTemplates } from './seed'
@@ -58,8 +59,7 @@ async function setupCode() {
 async function enrolToken(name?: string) {
   const [a] = await sql`select id::text from users where admin order by id limit 1`
   if (!a) throw new Error('make an admin first')
-  const t = token()
-  await sql`insert into node_enrol_tokens (token_hash, node_id, created_by, expires_at) values (${hash(t)}, null, ${a.id}, now() + interval '1 hour')`
+  const { token: t } = await newEnrolToken(null, a.id)
   await sql`insert into audit_log (actor_id, action, target, before, after, ip) values (${a.id}, 'nodes.enrol_token', ${name || 'new node'}, null, ${{ via: 'installer' }}, null)`
   console.log(t)
 }

@@ -1,4 +1,6 @@
 import { daemonFor } from '../../daemon/client'
+import { placeOf, plainOf } from '../../daemon/place'
+import { forgetSecure } from '../../daemon/secure'
 import { hash, open, seal, token } from '../crypto'
 import { sql, type Sql } from '../db'
 import { ApiError, bad, conflict, notFound } from '../http'
@@ -114,10 +116,11 @@ export async function pair(t: Takeover, b: Record<string, unknown>) {
   const version = typeof b.version === 'string' ? b.version.slice(0, 64) : null
   const threads = typeof b.cpuThreads === 'number' && Number.isInteger(b.cpuThreads) && b.cpuThreads > 0 && b.cpuThreads < 5000 ? b.cpuThreads : null
   await sql.begin(async (tx) => {
-    await tx`update nodes set api_url = ${url}, token_enc = ${sealed}, daemon_version = ${version}, cpu_threads = coalesce(${threads}::int, cpu_threads), last_seen_at = null where id = ${t.node_id}`
+    await tx`update nodes set api_url = ${url}, token_enc = ${sealed}, tls_cert = null, encrypted_at = null, paired_at = now(), token_next_enc = null, key_changed_at = null, daemon_version = ${version}, cpu_threads = coalesce(${threads}::int, cpu_threads), last_seen_at = null where id = ${t.node_id}`
     await tx`update ptero_takeovers set state = 'paired', message = null, changed_at = now() where node_id = ${t.node_id}`
     await tx`insert into audit_log (actor_id, action, target, before, after) values (${t.created_by}, 'import.node_paired', ${t.name}, null, ${j({ apiUrl: url, version })}::text::jsonb)`
   })
+  forgetSecure(t.node_id)
   return { nodeUuid: t.uuid, token: secret }
 }
 
@@ -144,7 +147,7 @@ export async function report(t: Takeover, b: Record<string, unknown>) {
   const message = typeof b.message === 'string' ? b.message.slice(0, 1000) : null
   await sql.begin(async (tx) => {
     if (state === 'rolled_back') {
-      await tx`update nodes set token_enc = null, api_url = null, last_seen_at = null where id = ${t.node_id}`
+      await tx`update nodes set token_enc = null, api_url = null, tls_cert = null, encrypted_at = null, paired_at = null, token_next_enc = null, key_changed_at = null, last_seen_at = null where id = ${t.node_id}`
       await tx`update schedules set daemon_id = null, sent_cron = null, waiting_since = null, wait_error = null where server_id in (select id from servers where node_id = ${t.node_id})`
     }
     for (const [uuid, v] of Object.entries(servers)) {
@@ -215,7 +218,7 @@ export async function sendServer(ref: string, target: string, actor: string, acc
   if (!s) throw notFound('Server')
   if (s.linked) throw conflict(`${s.name} runs on Imperium already. Move it from its own page.`)
   if (s.move === 'sending') throw conflict(`${s.name} is moving already.`)
-  const [n] = await sql`select id::text, name, api_url, token_enc is not null as linked from nodes where id = ${target}`
+  const [n] = await sql`select id::text, name, api_url, tls_cert, token_enc is not null as linked from nodes where id = ${target}`
   if (!n) throw bad('That node was not found.', 'node')
   if (!n.linked || !n.api_url) throw bad(`${n.name} is not connected to Imperium yet.`, 'node')
   const room = await fits(target, s.memory_mib, s.disk_mib)
@@ -241,7 +244,7 @@ export async function sendServer(ref: string, target: string, actor: string, acc
       throw e instanceof ApiError && e.status === 404 ? conflict(OLD_DAEMON) : e
     }
     if (!minted?.token) throw conflict(OLD_DAEMON)
-    await wings(from, 'POST', `/api/servers/${s.uuid}/transfer`, { url: `${String(n.api_url).replace(/\/+$/, '')}/api/wings/receive`, token: `Bearer ${minted.token}`, server: { uuid: s.uuid, start_on_completion: false } })
+    await wings(from, 'POST', `/api/servers/${s.uuid}/transfer`, { url: `${n.tls_cert ? plainOf(n.api_url) : placeOf(n.api_url, null).url}/api/wings/receive`, token: `Bearer ${minted.token}`, server: { uuid: s.uuid, start_on_completion: false } })
   } catch (e) {
     await sql`update ptero_moves set state = 'failed', error = ${e instanceof ApiError ? e.message : 'The move could not be started.'}, finished_at = now() where server_id = ${s.id}`
     throw e
