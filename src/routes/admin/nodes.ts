@@ -1,12 +1,16 @@
+import { isIP } from 'node:net'
 import { Hono } from 'hono'
 import { admin as requireAdmin } from '../../lib/auth'
 import { hash, token } from '../../lib/crypto'
-import { sql } from '../../lib/db'
+import { sql, type Sql } from '../../lib/db'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
-import { ONLINE, ip, parsePorts, usage } from '../../lib/nodes'
+import { ONLINE, ip, parsePorts, unreserved, usage } from '../../lib/nodes'
+import { featuresOf, nodeCan } from '../../lib/node-features'
+import { privateIp } from '../../lib/remote'
 import { httpUrl, panelUrl } from '../../lib/settings'
 import { daemonFor } from '../../daemon/client'
 import { LIVE_TIMEOUT_MS } from '../../lib/server-view'
+import { deliverSpecs, queueSpecs } from '../../lib/spec'
 import { audit, idParam, iso, isObj, list, optId } from './common'
 
 export const nodes = new Hono()
@@ -33,13 +37,34 @@ const nodeRow = (n: any, u?: { memory: number; disk: number; servers: number }, 
   used: { memoryMiB: u?.memory ?? 0, diskMiB: u?.disk ?? 0 },
   servers: u?.servers ?? 0,
   allocations: a ?? { total: 0, used: 0 },
+  sftpPort: n.sftp_port,
+  sftp: isObj(n.facts?.sftp) ? { enabled: n.facts.sftp.enabled !== false, port: n.sftp_port ?? n.facts.sftp.port ?? 2022, fingerprint: n.facts.sftp.fingerprint ?? null } : null,
+  host: isObj(n.facts?.host) ? n.facts.host : null,
+  reported: isObj(n.facts?.reported) ? n.facts.reported : null,
+  containerRuntime: typeof n.facts?.containerRuntime === 'boolean' ? n.facts.containerRuntime : null,
+  features: featuresOf(n.facts) ?? [],
+  offlineSince: iso(n.offline_since),
+  waiting: n.waiting ?? 0,
+  insecure: plainHttp(n.api_url),
   createdAt: iso(n.created_at),
 })
+
+function plainHttp(url: string | null) {
+  if (!url) return false
+  try {
+    const u = new URL(url)
+    const host = u.hostname.replace(/^\[|\]$/g, '')
+    return u.protocol === 'http:' && host !== 'localhost' && !(isIP(host) && privateIp(host)) && (isIP(host) > 0 || host.includes('.'))
+  } catch {
+    return false
+  }
+}
 
 const select = (id: string | null) => sql`
   select n.id::text, n.uuid::text, n.name, n.fqdn, n.location_id::text, l.short as location_short, l.name as location_name, n.public, n.maintenance,
     n.token_enc is not null as linked, n.api_url, n.daemon_version, n.last_seen_at, n.last_seen_at > now() - ${ONLINE}::interval as online,
-    n.memory_mib, n.memory_over, n.disk_mib, n.disk_over, n.cpu_threads, n.facts, n.created_at
+    n.memory_mib, n.memory_over, n.disk_mib, n.disk_over, n.cpu_threads, n.facts, n.created_at, n.sftp_port, n.offline_since,
+    ((select count(*) from servers s where s.node_id = n.id and s.spec_dirty_at is not null) + (select count(*) from node_removals x where x.node_id = n.id))::int as waiting
   from nodes n left join locations l on l.id = n.location_id
   where (${id}::bigint is null or n.id = ${id}::bigint) order by n.name`
 
@@ -59,7 +84,7 @@ nodes.get('/admin/nodes', async (c) => {
   return c.json(rows.map((n: any) => nodeRow(n, used.get(n.id), allocs.get(n.id))))
 })
 
-type NodeInput = { name?: string; fqdn?: string; locationId?: string | null; memoryMiB?: number; diskMiB?: number; memoryOver?: number; diskOver?: number; public?: boolean; maintenance?: boolean; apiUrl?: string | null; cpuThreads?: number | null }
+type NodeInput = { name?: string; fqdn?: string; locationId?: string | null; memoryMiB?: number; diskMiB?: number; memoryOver?: number; diskOver?: number; public?: boolean; maintenance?: boolean; apiUrl?: string | null; cpuThreads?: number | null; sftpPort?: number | null }
 
 async function nodeInput(b: Record<string, unknown>, creating: boolean): Promise<NodeInput> {
   const out: NodeInput = {}
@@ -82,6 +107,7 @@ async function nodeInput(b: Record<string, unknown>, creating: boolean): Promise
   if (b.public !== undefined) out.public = bool(b.public, 'public')
   if (b.maintenance !== undefined) out.maintenance = bool(b.maintenance, 'maintenance')
   if (b.cpuThreads !== undefined) out.cpuThreads = b.cpuThreads === null ? null : int(b.cpuThreads, 'cpuThreads', { min: 1, max: 4096 })
+  if (b.sftpPort !== undefined) out.sftpPort = b.sftpPort === null || b.sftpPort === '' ? null : int(b.sftpPort, 'sftpPort', { min: 1, max: 65535 })
   if (b.apiUrl !== undefined) {
     if (b.apiUrl === null || b.apiUrl === '') out.apiUrl = null
     else {
@@ -93,7 +119,7 @@ async function nodeInput(b: Record<string, unknown>, creating: boolean): Promise
   return out
 }
 
-const plain = (n: ReturnType<typeof nodeRow>) => ({ name: n.name, fqdn: n.fqdn, location: n.location?.id ?? null, public: n.public, maintenance: n.maintenance, memoryMiB: n.memoryMiB, memoryOver: n.memoryOver, diskMiB: n.diskMiB, diskOver: n.diskOver, apiUrl: n.apiUrl })
+const plain = (n: ReturnType<typeof nodeRow>) => ({ name: n.name, fqdn: n.fqdn, location: n.location?.id ?? null, public: n.public, maintenance: n.maintenance, memoryMiB: n.memoryMiB, memoryOver: n.memoryOver, diskMiB: n.diskMiB, diskOver: n.diskOver, apiUrl: n.apiUrl, sftpPort: n.sftpPort })
 
 nodes.post('/admin/nodes', async (c) => {
   requireAdmin(c)
@@ -101,8 +127,8 @@ nodes.post('/admin/nodes', async (c) => {
   const [dupe] = await sql`select 1 from nodes where name = ${i.name!}`
   if (dupe) throw conflict('A node with that name already exists.')
   const id = await sql.begin(async (tx) => {
-    const [n] = await tx`insert into nodes (name, fqdn, location_id, memory_mib, disk_mib, memory_over, disk_over, public, maintenance, api_url, cpu_threads)
-      values (${i.name!}, ${i.fqdn!}, ${i.locationId ?? null}, ${i.memoryMiB!}, ${i.diskMiB!}, ${i.memoryOver ?? 0}, ${i.diskOver ?? 0}, ${i.public ?? true}, ${i.maintenance ?? false}, ${i.apiUrl ?? null}, ${i.cpuThreads ?? null})
+    const [n] = await tx`insert into nodes (name, fqdn, location_id, memory_mib, disk_mib, memory_over, disk_over, public, maintenance, api_url, cpu_threads, sftp_port)
+      values (${i.name!}, ${i.fqdn!}, ${i.locationId ?? null}, ${i.memoryMiB!}, ${i.diskMiB!}, ${i.memoryOver ?? 0}, ${i.diskOver ?? 0}, ${i.public ?? true}, ${i.maintenance ?? false}, ${i.apiUrl ?? null}, ${i.cpuThreads ?? null}, ${i.sftpPort ?? null})
       returning id::text`
     await audit(c, 'nodes.create', i.name!, null, i, tx)
     return n.id as string
@@ -132,15 +158,15 @@ nodes.get('/admin/nodes/:node', async (c) => {
   const [n, ports] = await Promise.all([
     one(id),
     sql`
-    select a.id::text, host(a.ip) as ip, a.alias, a.port, a.server_id::text, s.short_id, s.name as server_name, a.note
-    from allocations a left join servers s on s.id = a.server_id where a.node_id = ${id} order by a.ip, a.port`,
+    select a.id::text, host(a.ip) as ip, a.alias, a.port, a.server_id::text, s.short_id, s.name as server_name, a.note, a.dedicated, s.allocation_id = a.id as main, e.variable, exists (select 1 from server_transfers t where t.allocation_id = a.id and t.finished_at is null) as reserved
+    from allocations a left join servers s on s.id = a.server_id left join extra_ports e on e.allocation_id = a.id and e.server_id = a.server_id where a.node_id = ${id} order by a.ip, a.port`,
   ])
   let system: unknown = null
   let status = n.status
-  if (n.linked && !n.maintenance) {
+  if (n.linked) {
     try {
       system = await (await daemonFor(id)).call('GET', '/api/system', undefined, undefined, LIVE_TIMEOUT_MS)
-      status = 'online'
+      status = n.maintenance ? 'maintenance' : 'online'
     } catch (e) {
       if (!(e instanceof ApiError)) throw e
       status = 'offline'
@@ -149,9 +175,9 @@ nodes.get('/admin/nodes/:node', async (c) => {
   return c.json({
     ...n,
     status,
-    online: status === 'online',
+    online: !!system,
     system,
-    allocationList: ports.map((a: any) => ({ id: a.id, ip: a.ip, alias: a.alias, port: a.port, note: a.note, server: a.server_id ? { id: a.short_id, name: a.server_name } : null })),
+    allocationList: ports.map((a: any) => ({ id: a.id, ip: a.ip, alias: a.alias, port: a.port, note: a.note, dedicated: a.dedicated, reserved: a.reserved, server: a.server_id ? { id: a.short_id, name: a.server_name, main: !!a.main, variable: a.variable } : null })),
   })
 })
 
@@ -176,6 +202,7 @@ nodes.patch('/admin/nodes/:node', async (c) => {
       public = coalesce(${i.public ?? null}::boolean, public),
       maintenance = coalesce(${i.maintenance ?? null}::boolean, maintenance),
       cpu_threads = case when ${i.cpuThreads === undefined} then cpu_threads else ${i.cpuThreads ?? null}::int end,
+      sftp_port = case when ${i.sftpPort === undefined} then sftp_port else ${i.sftpPort ?? null}::int end,
       api_url = case when ${i.apiUrl === undefined} then api_url else ${i.apiUrl ?? null} end
       where id = ${id}`
     const action = i.maintenance === true && !before.maintenance ? 'nodes.maintenance_on' : i.maintenance === false && before.maintenance ? 'nodes.maintenance_off' : 'nodes.update'
@@ -210,8 +237,9 @@ nodes.post('/admin/nodes/:node/allocations', async (c) => {
   const addr = ip(b.ip)
   const ports = parsePorts(b.ports)
   const alias = b.alias === undefined || b.alias === null || b.alias === '' ? null : str(b.alias, 'alias', { max: 253 })
+  const dedicated = b.dedicated === undefined ? false : bool(b.dedicated, 'dedicated')
   const added = await sql.begin(async (tx) => {
-    const rows = await tx`insert into allocations (node_id, ip, port, alias) select ${id}, ${addr}::inet, p, ${alias} from unnest(${ports}::int[]) as p on conflict (node_id, ip, port) do nothing returning id`
+    const rows = await tx`insert into allocations (node_id, ip, port, alias, dedicated) select ${id}, ${addr}::inet, p, ${alias}, ${dedicated} from unnest(${ports}::int[]) as p on conflict (node_id, ip, port) do nothing returning id`
     await audit(c, 'nodes.allocations_add', n.name, null, { ip: addr, ports: b.ports, alias, added: rows.length }, tx)
     return rows.length as number
   })
@@ -222,19 +250,20 @@ nodes.patch('/admin/nodes/:node/allocations/:allocation', async (c) => {
   requireAdmin(c)
   const id = idParam(c, 'node', 'Node')
   const aid = idParam(c, 'allocation', 'Allocation')
-  const [a] = await sql`select a.id::text, host(a.ip) as ip, a.port, a.alias, a.note, n.name as node_name from allocations a join nodes n on n.id = a.node_id where a.id = ${aid} and a.node_id = ${id}`
+  const [a] = await sql`select a.id::text, host(a.ip) as ip, a.port, a.alias, a.note, a.dedicated, n.name as node_name from allocations a join nodes n on n.id = a.node_id where a.id = ${aid} and a.node_id = ${id}`
   if (!a) throw notFound('Allocation')
   const b = await body(c)
-  if (b.alias === undefined && b.note === undefined) throw bad('Send alias or note.', 'alias')
+  if (b.alias === undefined && b.note === undefined && b.dedicated === undefined) throw bad('Send alias, note or dedicated.', 'alias')
   const alias = b.alias === undefined ? a.alias : b.alias === null || b.alias === '' ? null : str(b.alias, 'alias', { max: 253 })
   if (alias && !/^[A-Za-z0-9.:\-\[\]]+$/.test(alias)) throw bad('alias must be a host name or IP address.', 'alias')
   const note = b.note === undefined ? a.note : str(b.note, 'note', { max: 255, optional: true })
+  const dedicated = b.dedicated === undefined ? a.dedicated : bool(b.dedicated, 'dedicated')
   const [r] = await sql.begin(async (tx) => {
-    const rows = await tx`update allocations set alias = ${alias}, note = ${note} where id = ${aid} returning id::text, host(ip) as ip, alias, port, note`
+    const rows = await tx`update allocations set alias = ${alias}, note = ${note}, dedicated = ${dedicated} where id = ${aid} returning id::text, host(ip) as ip, alias, port, note, dedicated`
     await audit(c, 'nodes.allocations_update', a.node_name, { ip: a.ip, port: a.port, alias: a.alias, note: a.note }, { ip: a.ip, port: a.port, alias, note }, tx)
     return rows
   })
-  return c.json({ id: r.id, ip: r.ip, alias: r.alias, port: r.port, note: r.note })
+  return c.json({ id: r.id, ip: r.ip, alias: r.alias, port: r.port, note: r.note, dedicated: r.dedicated })
 })
 
 nodes.delete('/admin/nodes/:node/allocations/:allocation', async (c) => {
@@ -253,6 +282,67 @@ nodes.delete('/admin/nodes/:node/allocations/:allocation', async (c) => {
     await audit(c, 'nodes.allocations_delete', a.node_name, { ip: a.ip, port: a.port }, null, tx)
   })
   return c.body(null, 204)
+})
+
+nodes.post('/admin/nodes/:node/allocations/remove', async (c) => {
+  requireAdmin(c)
+  const id = idParam(c, 'node', 'Node')
+  const n = await one(id)
+  const b = await body(c)
+  const ids = b.ids === undefined ? null : list(b.ids, 'ids').map((x) => optId(x, 'ids')).filter((x): x is string => !!x)
+  const ports = b.ports === undefined ? null : parsePorts(b.ports)
+  if (!ids && !ports) throw bad('Send ids or ports.', 'ids')
+  if (ids && ids.length > 5000) throw bad('Remove at most 5000 ports at a time.', 'ids')
+  const addr = b.ip === undefined || b.ip === null || b.ip === '' ? null : ip(b.ip)
+  const [{ asked, removed }] = await sql.begin(async (tx) => {
+    const [r] = await tx`
+      with asked as (select id from allocations where node_id = ${id} and (${ids === null} or id = any(${sql.array(ids ?? [], 'INT8')})) and (${ports === null} or port = any(${sql.array(ports ?? [], 'INT4')})) and (${addr}::text is null or host(ip) = ${addr})),
+        gone as (delete from allocations where id in (select id from asked) and server_id is null and ${unreserved} and not exists (select 1 from extra_ports e where e.allocation_id = allocations.id) returning 1)
+      select (select count(*)::int from asked) as asked, (select count(*)::int from gone) as removed`
+    await audit(c, 'nodes.allocations_delete', n.name, { ip: addr, ports: b.ports ?? null, ids: ids?.length ?? null }, { removed: r.removed, inUse: r.asked - r.removed }, tx as unknown as Sql)
+    return [r as { asked: number; removed: number }]
+  })
+  return c.json({ removed, inUse: asked - removed })
+})
+
+const RANGES = { '1h': 60, '24h': 300, '7d': 3600, '14d': 7200 } as const
+const HOURS = { '1h': 1, '24h': 24, '7d': 168, '14d': 336 } as const
+
+nodes.get('/admin/nodes/:node/history', async (c) => {
+  const id = idParam(c, 'node', 'Node')
+  await one(id)
+  const range = (c.req.query('range') ?? '24h') as keyof typeof RANGES
+  if (!Object.hasOwn(RANGES, range)) throw bad(`range must be ${Object.keys(RANGES).join(', ')}.`, 'range')
+  const rows = await sql`
+    select date_bin(make_interval(secs => ${RANGES[range]}), at, timestamptz 'epoch') as t, avg(cpu_pct) as cpu, avg(load1) as load, max(mem_used_mib) as mem, max(mem_total_mib) as mem_total, max(disk_used_mib) as disk, max(disk_total_mib) as disk_total, max(running) as running
+    from node_samples where node_id = ${id} and at > now() - make_interval(hours => ${HOURS[range]}) group by 1 order by 1`
+  const n = (v: unknown) => (v === null || v === undefined ? null : Math.round(Number(v) * 100) / 100)
+  return c.json({ range, stepSecs: RANGES[range], points: rows.map((r: any) => ({ t: iso(r.t), cpuPct: n(r.cpu), load: n(r.load), memMiB: n(r.mem), memTotalMiB: n(r.mem_total), diskMiB: n(r.disk), diskTotalMiB: n(r.disk_total), running: r.running })) })
+})
+
+const LEVELS = ['error', 'warn', 'info', 'debug']
+
+nodes.get('/admin/nodes/:node/logs', async (c) => {
+  requireAdmin(c)
+  const id = idParam(c, 'node', 'Node')
+  const lines = c.req.query('lines') === undefined ? 500 : int(c.req.query('lines'), 'lines', { min: 1, max: 2000 })
+  const level = c.req.query('level') || 'info'
+  if (!LEVELS.includes(level)) throw bad(`level must be one of ${LEVELS.join(', ')}.`, 'level')
+  await one(id)
+  if (!(await nodeCan(id, 'logs'))) throw new ApiError(409, 'not_supported', 'The daemon on this node is too old to send its log. Update the node first.')
+  const r = await (await daemonFor(id)).call<{ lines?: unknown }>('GET', '/api/system/logs', undefined, { lines: String(lines), level }, 15_000)
+  const items = (Array.isArray(r?.lines) ? r.lines : []).filter(isObj).map((l) => ({ at: typeof l.at === 'number' ? iso(new Date(l.at * 1000)) : null, level: String(l.level ?? ''), message: String(l.message ?? '').slice(0, 4000) }))
+  return c.json({ lines: items })
+})
+
+nodes.post('/admin/nodes/:node/sync', async (c) => {
+  requireAdmin(c)
+  const id = idParam(c, 'node', 'Node')
+  const n = await one(id)
+  if (!n.linked) throw conflict(`${n.name} has not finished connecting yet.`)
+  const queued = await queueSpecs({ node: id })
+  await audit(c, 'nodes.sync', n.name, undefined, { servers: queued })
+  return c.json({ queued, ...(await deliverSpecs(id)) })
 })
 
 const locRow = (l: any) => ({ id: l.id, short: l.short, name: l.name, country: l.country, note: l.note, nodes: l.nodes })
@@ -296,4 +386,64 @@ nodes.put('/admin/locations', async (c) => {
     await audit(c, 'locations.replace', '', before, input, tx)
   })
   return c.json((await locations()).map(locRow))
+})
+
+function locationInput(b: Record<string, unknown>, creating: boolean) {
+  const short = b.short === undefined && !creating ? null : str(b.short, 'short', { min: 1, max: 32 }).toLowerCase()
+  if (short !== null && !/^[a-z0-9][a-z0-9-]*$/.test(short)) throw bad(`${short} must be lowercase letters, numbers and dashes.`, 'short')
+  return {
+    short,
+    name: b.name === undefined && !creating ? null : str(b.name, 'name', { min: 1, max: 64 }),
+    country: b.country === undefined ? null : str(b.country, 'country', { max: 64, optional: true }),
+    note: b.note === undefined ? null : str(b.note, 'note', { max: 255, optional: true }),
+  }
+}
+
+async function location(id: string) {
+  const l = (await locations()).find((x: { id: string }) => x.id === id)
+  if (!l) throw notFound('Location')
+  return locRow(l)
+}
+
+const shortTaken = async (short: string | null, except: string | null) => {
+  if (!short) return
+  const [dupe] = await sql`select 1 from locations where short = ${short} and id is distinct from ${except}::bigint`
+  if (dupe) throw bad(`${short} is already used by another location.`, 'short')
+}
+
+nodes.post('/admin/locations', async (c) => {
+  requireAdmin(c)
+  const i = locationInput(await body(c), true)
+  await shortTaken(i.short, null)
+  const id = await sql.begin(async (tx) => {
+    const [l] = await tx`insert into locations (short, name, country, note) values (${i.short}, ${i.name}, ${i.country ?? ''}, ${i.note ?? ''}) returning id::text`
+    await audit(c, 'locations.create', i.name!, null, i, tx as unknown as Sql)
+    return l.id as string
+  })
+  return c.json(await location(id), 201)
+})
+
+nodes.patch('/admin/locations/:location', async (c) => {
+  requireAdmin(c)
+  const id = idParam(c, 'location', 'Location')
+  const before = await location(id)
+  const i = locationInput(await body(c), false)
+  await shortTaken(i.short, id)
+  await sql.begin(async (tx) => {
+    await tx`update locations set short = coalesce(${i.short}, short), name = coalesce(${i.name}, name), country = coalesce(${i.country}, country), note = coalesce(${i.note}, note) where id = ${id}`
+    await audit(c, 'locations.update', before.name, before, i, tx as unknown as Sql)
+  })
+  return c.json(await location(id))
+})
+
+nodes.delete('/admin/locations/:location', async (c) => {
+  requireAdmin(c)
+  const id = idParam(c, 'location', 'Location')
+  const l = await location(id)
+  if (l.nodes > 0) throw conflict(`${l.name} still has ${l.nodes} node${l.nodes === 1 ? '' : 's'}. Move them first.`)
+  await sql.begin(async (tx) => {
+    await tx`delete from locations where id = ${id}`
+    await audit(c, 'locations.delete', l.name, l, null, tx as unknown as Sql)
+  })
+  return c.body(null, 204)
 })
