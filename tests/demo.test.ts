@@ -152,6 +152,22 @@ test('the sign-in look and its images cannot be changed', async () => {
   expect((await sql`select count(*)::int as n from branding_assets`)[0].n).toBe(0)
 })
 
+test('the personalization policy cannot be changed or reset', async () => {
+  for (const [m, path, body] of [
+    ['PUT', '/admin/customize', { enabled: false }],
+    ['PUT', '/admin/customize', { groups: { accent: false }, values: { accent: 'rose' } }],
+    ['POST', '/admin/customize/reset', undefined],
+  ] as const) {
+    const res = await api(m, path, { cookie, body })
+    expect(res.data?.error?.code, `${m} ${path}`).toBe('demo_read_only')
+  }
+  expect((await api('GET', '/admin/customize', { cookie })).status).toBe(200)
+  const pub = (await api('GET', '/branding')).data.customize
+  expect(pub.enabled).toBe(true)
+  expect(pub.version).toBe(0)
+  expect(pub.values.accent).toBe('blue')
+})
+
 test('big bodies and big file writes are refused', async () => {
   const small = await api('PUT', `/servers/${smp}/files/contents`, { cookie, body: { file: '/server.properties', content: 'motd=hi\n' } })
   expect(small.status).toBe(200)
