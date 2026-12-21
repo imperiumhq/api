@@ -1,14 +1,13 @@
 import { Hono } from 'hono'
 import type { Activity, UsagePoint } from '../../../contract/types'
-import { clearRemovals, queueServerDatabases } from '../../lib/databases'
-import { sql, type Sql } from '../../lib/db'
+import { sql } from '../../lib/db'
 import { ApiError, bad, body, bool, forbidden, str } from '../../lib/http'
+import { deleteServers } from '../../lib/removal'
 import { sendSpec } from '../../lib/spec'
 import { syncStateVars } from '../../lib/state-vars'
 import { access, log } from '../../lib/servers'
 import { startInstall } from '../../lib/swap'
 import { claim } from '../../lib/work'
-import { daemonFor } from '../../daemon/client'
 import { daemon, ip, iso } from './common'
 
 export const general = new Hono()
@@ -66,19 +65,10 @@ general.get('/servers/:id/sftp', async (c) => {
 general.delete('/servers/:id', async (c) => {
   const a = await access(c, 'settings.rename')
   if (!a.owner && !a.user.admin) throw forbidden('Only the owner can delete this server.')
-  const family = await sql`
-    with recursive tree as (select id, uuid, node_id from servers where id = ${a.server.id} union all select s.id, s.uuid, s.node_id from servers s join tree t on s.parent_id = t.id)
-    select id::text, uuid::text, node_id::text from tree`
-  for (const s of [...family].reverse()) await (await daemonFor(s.node_id)).call('DELETE', `/api/servers/${s.uuid}`)
-  const ids = family.map((s: { id: string }) => s.id)
-  await sql.begin(async (tx) => {
-    await tx`update allocations set server_id = null, note = '' where server_id = any(${ids}::bigint[])`
-    await queueServerDatabases(tx as unknown as Sql, ids)
-    await tx`delete from servers where id = ${a.server.id}`
-    await tx`insert into activity (server_id, actor_id, event, subject, properties, ip) values (null, ${a.user.id}, 'server.delete', ${a.server.name}, ${{ server: a.server.short_id }}, ${ip(c) ?? null})`
-  })
-  void clearRemovals().catch(() => {})
-  return c.body(null, 204)
+  const force = c.req.query('force') === '1'
+  if (force && !a.user.admin) throw forbidden('Only an admin can delete a server while its node is away.')
+  const { waiting } = await deleteServers(a.server.id, { force, write: (tx) => tx`insert into activity (server_id, actor_id, event, subject, properties, ip) values (null, ${a.user.id}, 'server.delete', ${a.server.name}, ${{ server: a.server.short_id, ...(force ? { force } : {}) }}, ${ip(c) ?? null})` })
+  return waiting ? c.json({ waiting }) : c.body(null, 204)
 })
 
 general.get('/servers/:id/activity', async (c) => {

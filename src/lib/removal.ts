@@ -1,0 +1,69 @@
+import { daemonFor } from '../daemon/client'
+import { clearRemovals, queueServerDatabases } from './databases'
+import { sql, type Sql } from './db'
+import { queueDnsRemovals } from './subdomains'
+import { ApiError, conflict } from './http'
+import { retryMins } from './spec'
+
+type Gone = { id: string; uuid: string; node_id: string; name: string }
+
+export async function familyOf(serverId: string, db: Sql = sql): Promise<Gone[]> {
+  return (await db`
+    with recursive tree as (select id, uuid, node_id, name, 0 as depth from servers where id = ${serverId} union all select s.id, s.uuid, s.node_id, s.name, t.depth + 1 from servers s join tree t on s.parent_id = t.id)
+    select id::text, uuid::text, node_id::text, name from tree order by depth desc, id desc`) as Gone[]
+}
+
+export async function removeFromNode(nodeId: string, uuid: string) {
+  try {
+    await (await daemonFor(nodeId)).call('DELETE', `/api/servers/${uuid}`)
+  } catch (e) {
+    if (!(e instanceof ApiError) || e.status !== 404) throw e
+  }
+}
+
+export async function deleteServers(serverId: string, opts: { force?: boolean; write?: (tx: Sql) => Promise<unknown> } = {}) {
+  const family = await familyOf(serverId)
+  if (!family.length) return { deleted: 0, waiting: 0 }
+  const left: (Gone & { error: string })[] = []
+  const moving = (await sql`select t.to_node::text as node_id, s.id::text, s.uuid::text, s.name from server_transfers t join servers s on s.id = t.server_id where t.finished_at is null and s.id = any(${family.map((s) => s.id)}::bigint[])`) as Gone[]
+  if (moving.length && !opts.force) throw conflict('This server is moving to another node. Wait for it to finish.')
+  for (const m of moving) left.push({ ...m, error: 'It was moving here when it was deleted.' })
+  for (const s of family) {
+    try {
+      await removeFromNode(s.node_id, s.uuid)
+    } catch (e) {
+      if (!opts.force || !(e instanceof ApiError)) throw e
+      left.push({ ...s, error: e.message })
+    }
+  }
+  const ids = family.map((s) => s.id)
+  await sql.begin(async (tx) => {
+    const db = tx as unknown as Sql
+    for (const s of left) await tx`insert into node_removals (node_id, uuid, name, error) values (${s.node_id}, ${s.uuid}::uuid, ${s.name}, ${s.error}) on conflict (node_id, uuid) do nothing`
+    await queueServerDatabases(db, ids)
+    await queueDnsRemovals(db, ids)
+    await tx`update allocations set server_id = null, note = '' where server_id = any(${ids}::bigint[])`
+    await tx`delete from servers where id = ${serverId}`
+    await opts.write?.(db)
+  })
+  void clearRemovals().catch(() => {})
+  return { deleted: family.length, waiting: left.length }
+}
+
+export async function clearNodeRemovals(nodeId: string, db: Sql = sql) {
+  const rows = (await db`select id::text, uuid::text, tries from node_removals where node_id = ${nodeId} and next_at <= now() order by node_removals.id limit 100`) as { id: string; uuid: string; tries: number }[]
+  let gone = 0
+  for (const r of rows) {
+    const [back] = await db`select 1 from servers where uuid = ${r.uuid}::uuid and node_id = ${nodeId}`
+    try {
+      if (!back) await removeFromNode(nodeId, r.uuid)
+      await db`delete from node_removals where id = ${r.id}`
+      gone++
+    } catch (e) {
+      if (!(e instanceof ApiError)) throw e
+      if (e.status === 503) break
+      await db`update node_removals set tries = tries + 1, error = ${e.message}, next_at = now() + make_interval(mins => ${retryMins(Number(r.tries))}) where id = ${r.id}`
+    }
+  }
+  return gone
+}
