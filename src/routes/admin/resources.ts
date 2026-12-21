@@ -1,8 +1,12 @@
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { admin as requireAdmin } from '../../lib/auth'
 import { seal } from '../../lib/crypto'
-import { sql } from '../../lib/db'
+import { settleDatabases } from '../../lib/databases'
+import { sql, type Sql } from '../../lib/db'
 import { bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
+import { hostLogin, mysql, type TlsMode } from '../../lib/mysql'
+import { limit } from '../../lib/ratelimit'
+import { queueSpecs } from '../../lib/spec'
 import { checkConfig, destination, endpointOf, isSecret, secretFields, unseal, type Config } from '../../lib/storage'
 import { testStorage } from '../../lib/storage-test'
 import { audit, idParam, isObj, iso, list, optId } from './common'
@@ -22,52 +26,205 @@ async function nodesExist(ids: string[], field: string) {
   if (missing) throw bad(`Node ${missing} was not found.`, field)
 }
 
-const dbHostRow = (h: any) => ({ id: h.id, name: h.name, host: h.host, port: h.port, username: h.username, password: { set: true }, nodeId: h.node_id, node: h.node_name, maxDatabases: h.max_databases, databases: h.databases })
+const dbHostRow = (h: any) => ({
+  id: h.id,
+  name: h.name,
+  host: h.host,
+  port: h.port,
+  username: h.username,
+  password: { set: true },
+  nodeId: h.node_id,
+  node: h.node_name,
+  locationId: h.location_id,
+  location: h.location_name,
+  publicHost: h.public_host,
+  publicPort: h.public_port,
+  tls: h.tls,
+  ca: h.ca,
+  maxDatabases: h.max_databases,
+  maxConnections: h.max_connections,
+  databases: h.databases,
+  notReady: h.not_ready,
+  leaving: h.leaving,
+  engine: h.engine,
+  version: h.version,
+  check: h.checked_at ? { at: iso(h.checked_at)!, ok: h.check_error === null, error: h.check_error as string | null } : null,
+})
 
-const dbHosts = () => sql`select h.id::text, h.name, h.host, h.port, h.username, h.node_id::text, n.name as node_name, h.max_databases,
-  (select count(*)::int from server_databases d where d.host_id = h.id) as databases
-  from database_hosts h left join nodes n on n.id = h.node_id order by h.name, h.id`
+const dbHosts = () => sql`select h.id::text, h.name, h.host, h.port, h.username, h.node_id::text, n.name as node_name, h.location_id::text, l.name as location_name, h.public_host, h.public_port, h.tls, h.ca, h.max_databases, h.max_connections, h.engine, h.version, h.checked_at, h.check_error,
+  (select count(*)::int from server_databases d where d.host_id = h.id) as databases,
+  (select count(*)::int from server_databases d where d.host_id = h.id and d.state <> 'ready') as not_ready,
+  (select count(*)::int from database_removals d where d.host_id = h.id) as leaving
+  from database_hosts h left join nodes n on n.id = h.node_id left join locations l on l.id = h.location_id order by h.name, h.id`
 
 resources.get('/admin/database-hosts', async (c) => c.json((await dbHosts()).map(dbHostRow)))
+
+const TLS = ['off', 'require', 'verify']
+const HOST_RE = /^[a-zA-Z0-9.:_-]+$/
+
+type HostInput = { id: string | null; name: string; host: string; port: number; username: string; password?: string; nodeId: string | null; locationId?: string | null; publicHost?: string | null; publicPort?: number | null; tls?: string; ca?: string | null; maxDatabases: number | null; maxConnections?: number }
+
+function hostInput(x: Record<string, unknown>, f: string, needsPassword: boolean): HostInput {
+  const at = (k: string) => (f ? `${f}.${k}` : k)
+  const password = x.password === undefined || x.password === null || x.password === '' || (isObj(x.password) && x.password.set === true) ? undefined : str(x.password, at('password'), { max: 512 })
+  if (needsPassword && !password) throw bad('New database hosts need a password.', at('password'))
+  const host = str(x.host, at('host'), { max: 253 })
+  if (!HOST_RE.test(host)) throw bad('host must be a host name or IP address.', at('host'))
+  const empty = (v: unknown) => v === null || v === ''
+  const publicHost = x.publicHost === undefined ? undefined : empty(x.publicHost) ? null : str(x.publicHost, at('publicHost'), { max: 253 })
+  if (publicHost && !HOST_RE.test(publicHost)) throw bad('publicHost must be a host name or IP address.', at('publicHost'))
+  const tls = x.tls === undefined ? undefined : str(x.tls, at('tls'))
+  if (tls !== undefined && !TLS.includes(tls)) throw bad(`tls must be one of ${TLS.join(', ')}.`, at('tls'))
+  const ca = x.ca === undefined ? undefined : empty(x.ca) ? null : str(x.ca, at('ca'), { max: 20_000 })
+  if (ca && !/^-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----$/.test(ca)) throw bad('ca must be a certificate that starts with -----BEGIN CERTIFICATE-----.', at('ca'))
+  const nodeId = optId(x.nodeId, at('nodeId'))
+  const locationId = x.locationId === undefined ? undefined : optId(x.locationId, at('locationId'))
+  if (nodeId && locationId) throw bad('Pick a node or a location, not both.', at('locationId'))
+  return {
+    id: optId(x.id, at('id')),
+    name: str(x.name, at('name'), { min: 1, max: 64 }),
+    host,
+    port: x.port === undefined ? 3306 : int(x.port, at('port'), { min: 1, max: 65535 }),
+    username: str(x.username, at('username'), { min: 1, max: 64 }),
+    password,
+    nodeId,
+    locationId,
+    publicHost,
+    publicPort: x.publicPort === undefined ? undefined : empty(x.publicPort) ? null : int(x.publicPort, at('publicPort'), { min: 1, max: 65535 }),
+    tls,
+    ca,
+    maxDatabases: x.maxDatabases === undefined || x.maxDatabases === null ? null : int(x.maxDatabases, at('maxDatabases'), { min: 0, max: 100000 }),
+    maxConnections: x.maxConnections === undefined ? undefined : int(x.maxConnections ?? 0, at('maxConnections'), { min: 0, max: 100_000 }),
+  }
+}
+
+async function placesExist(list: HostInput[], field: string) {
+  await nodesExist(list.map((h) => h.nodeId).filter(Boolean) as string[], field)
+  const ids = list.map((h) => h.locationId).filter(Boolean) as string[]
+  if (!ids.length) return
+  const found = await sql`select id::text from locations where id::text = any(${ids})`
+  const missing = ids.find((i) => !found.some((l: { id: string }) => l.id === i))
+  if (missing) throw bad(`Location ${missing} was not found.`, field)
+}
+
+async function writeHost(tx: Sql, h: HostInput): Promise<string> {
+  const pw = h.password === undefined ? null : await seal(h.password)
+  const [row] = h.id
+    ? await tx`update database_hosts set name = ${h.name}, host = ${h.host}, port = ${h.port}, username = ${h.username}, password_enc = coalesce(${pw}::bytea, password_enc), node_id = ${h.nodeId}, max_databases = ${h.maxDatabases},
+        location_id = case when ${h.nodeId !== null} then null when ${h.locationId === undefined} then location_id else ${h.locationId ?? null}::bigint end,
+        public_host = case when ${h.publicHost === undefined} then public_host else ${h.publicHost ?? null} end, public_port = case when ${h.publicPort === undefined} then public_port else ${h.publicPort ?? null}::int end,
+        tls = coalesce(${h.tls ?? null}, tls), ca = case when ${h.ca === undefined} then ca else ${h.ca ?? null} end, max_connections = coalesce(${h.maxConnections ?? null}::int, max_connections),
+        checked_at = case when host <> ${h.host} or port <> ${h.port} or username <> ${h.username} or ${pw !== null} or tls <> coalesce(${h.tls ?? null}, tls) then null else checked_at end
+        where id = ${h.id} returning id::text`
+    : await tx`insert into database_hosts (name, host, port, username, password_enc, node_id, max_databases, location_id, public_host, public_port, tls, ca, max_connections)
+        values (${h.name}, ${h.host}, ${h.port}, ${h.username}, ${pw}, ${h.nodeId}, ${h.maxDatabases}, ${h.locationId ?? null}, ${h.publicHost ?? null}, ${h.publicPort ?? null}, ${h.tls ?? 'off'}, ${h.ca ?? null}, ${h.maxConnections ?? 0}) returning id::text`
+  return row.id as string
+}
+
+const hostLog = (h: HostInput) => ({ ...h, ca: h.ca === undefined ? 'unchanged' : h.ca ? 'set' : null, password: h.password === undefined ? 'unchanged' : 'changed' })
+
+const stillUsed = (h: { name: string; databases: number; leaving: number }) => {
+  if (h.databases > 0) throw conflict(`${h.name} still holds ${h.databases} database${h.databases === 1 ? '' : 's'}. Delete them first.`)
+  if (h.leaving > 0) throw conflict(`${h.leaving} deleted database${h.leaving === 1 ? ' is' : 's are'} still being removed from ${h.name}. Try again in a few minutes.`)
+}
 
 resources.put('/admin/database-hosts', async (c) => {
   requireAdmin(c)
   const before = (await dbHosts()).map(dbHostRow)
   const input = items(await body(c), 'hosts').map((x, i) => {
-    const f = `hosts.${i}`
-    if (!isObj(x)) throw bad(`Host ${i + 1} must be an object.`, f)
-    const id = optId(x.id, `${f}.id`)
-    const password = x.password === undefined || (isObj(x.password) && x.password.set === true) ? undefined : str(x.password, `${f}.password`, { max: 512 })
-    if (!id && !password) throw bad('New database hosts need a password.', `${f}.password`)
-    const host = str(x.host, `${f}.host`, { max: 253 })
-    if (!/^[a-zA-Z0-9.:_-]+$/.test(host)) throw bad('host must be a host name or IP address.', `${f}.host`)
-    return {
-      id,
-      name: str(x.name, `${f}.name`, { min: 1, max: 64 }),
-      host,
-      port: x.port === undefined ? 3306 : int(x.port, `${f}.port`, { min: 1, max: 65535 }),
-      username: str(x.username, `${f}.username`, { min: 1, max: 64 }),
-      password,
-      nodeId: optId(x.nodeId, `${f}.nodeId`),
-      maxDatabases: x.maxDatabases === undefined || x.maxDatabases === null ? null : int(x.maxDatabases, `${f}.maxDatabases`, { min: 0, max: 100000 }),
-    }
+    if (!isObj(x)) throw bad(`Host ${i + 1} must be an object.`, `hosts.${i}`)
+    return hostInput(x, `hosts.${i}`, !x.id)
   })
   known(input.map((h) => h.id), before, 'Host')
-  await nodesExist(input.map((h) => h.nodeId).filter(Boolean) as string[], 'hosts')
+  input.forEach((h, i) => {
+    const old = before.find((x: { id: string }) => x.id === h.id)
+    if (old && h.password === undefined && (old.host !== h.host || old.port !== h.port)) throw bad('Type the password again when the address changes, so it is not sent to the wrong server.', `hosts.${i}.password`)
+  })
+  await placesExist(input, 'hosts')
   const keep = input.map((h) => h.id).filter(Boolean) as string[]
   const gone = before.filter((h: { id: string }) => !keep.includes(h.id))
-  const busy = gone.find((h: { databases: number }) => h.databases > 0)
-  if (busy) throw conflict(`${busy.name} still holds ${busy.databases} database${busy.databases === 1 ? '' : 's'}. Delete them first.`)
+  gone.forEach(stillUsed)
   await sql.begin(async (tx) => {
     if (gone.length) await tx`delete from database_hosts where id::text = any(${gone.map((h: { id: string }) => h.id)})`
-    for (const h of input) {
-      const pw = h.password === undefined ? null : await seal(h.password)
-      if (h.id) await tx`update database_hosts set name = ${h.name}, host = ${h.host}, port = ${h.port}, username = ${h.username}, password_enc = coalesce(${pw}::bytea, password_enc), node_id = ${h.nodeId}, max_databases = ${h.maxDatabases} where id = ${h.id}`
-      else await tx`insert into database_hosts (name, host, port, username, password_enc, node_id, max_databases) values (${h.name}, ${h.host}, ${h.port}, ${h.username}, ${pw}, ${h.nodeId}, ${h.maxDatabases})`
-    }
-    await audit(c, 'database_hosts.replace', '', before, input.map((h) => ({ ...h, password: h.password === undefined ? 'unchanged' : 'changed' })), tx)
+    for (const h of input) await writeHost(tx as unknown as Sql, h)
+    await audit(c, 'database_hosts.replace', '', before.map(withoutCa), input.map(hostLog), tx)
   })
   return c.json((await dbHosts()).map(dbHostRow))
+})
+
+const withoutCa = (h: ReturnType<typeof dbHostRow>) => ({ ...h, ca: h.ca ? 'set' : null })
+
+async function dbHost(c: Context) {
+  const id = idParam(c, 'host', 'Database host')
+  const h = (await dbHosts()).find((x: { id: string }) => x.id === id)
+  if (!h) throw notFound('Database host')
+  return dbHostRow(h)
+}
+
+async function checkHost(id: string) {
+  const r = await mysql().test(await hostLogin(id))
+  await sql`update database_hosts set checked_at = now(), check_error = ${r.error}, engine = coalesce(${r.engine}, engine), version = coalesce(${r.version}, version) where id = ${id}`
+  if (r.ok) void settleDatabases(sql, { host: id, now: true }).catch(() => {})
+  return r
+}
+
+resources.post('/admin/database-hosts', async (c) => {
+  requireAdmin(c)
+  const h = { ...hostInput(await body(c), '', true), id: null }
+  await placesExist([h], 'nodeId')
+  const id = await sql.begin(async (tx) => {
+    const made = await writeHost(tx as unknown as Sql, h)
+    await audit(c, 'database_hosts.create', h.name, null, hostLog(h), tx)
+    return made
+  })
+  await checkHost(id)
+  return c.json(dbHostRow((await dbHosts()).find((x: { id: string }) => x.id === id)), 201)
+})
+
+resources.patch('/admin/database-hosts/:host', async (c) => {
+  requireAdmin(c)
+  const before = await dbHost(c)
+  const b = await body(c)
+  const { password: _p, ca: _c, ...kept } = before
+  const h = { ...hostInput({ ...kept, ...(b.nodeId ? { locationId: null } : b.locationId ? { nodeId: null } : {}), ...b, ca: b.ca }, '', false), id: before.id }
+  if ((h.host !== before.host || h.port !== before.port) && h.password === undefined) throw bad('Type the password again when the address changes, so it is not sent to the wrong server.', 'password')
+  await placesExist([h], 'nodeId')
+  await sql.begin(async (tx) => {
+    await writeHost(tx as unknown as Sql, h)
+    await audit(c, 'database_hosts.update', before.name, withoutCa(before), hostLog(h), tx)
+  })
+  const now = await dbHost(c)
+  if (!now.check) await checkHost(before.id)
+  return c.json(await dbHost(c))
+})
+
+resources.delete('/admin/database-hosts/:host', async (c) => {
+  requireAdmin(c)
+  const h = await dbHost(c)
+  const force = c.req.query('force') === '1'
+  if (h.databases > 0 || !force) stillUsed(h)
+  await sql.begin(async (tx) => {
+    await tx`delete from database_hosts where id = ${h.id}`
+    await audit(c, 'database_hosts.delete', h.name, withoutCa(h), force ? { force } : null, tx)
+  })
+  return c.body(null, 204)
+})
+
+resources.post('/admin/database-hosts/test', async (c) => {
+  const who = requireAdmin(c)
+  limit(`dbhost-test:${who.id}`, 20, 5 * 60_000)
+  const h = hostInput({ name: 'Test', ...(await body(c)) }, '', true)
+  const r = await mysql().test({ host: h.host, port: h.port, username: h.username, password: h.password!, tls: (h.tls ?? 'off') as TlsMode, ca: h.ca ?? null })
+  await audit(c, 'database_hosts.test', h.host, null, { ok: r.ok })
+  return c.json(r)
+})
+
+resources.post('/admin/database-hosts/:host/test', async (c) => {
+  requireAdmin(c)
+  const h = await dbHost(c)
+  const r = await checkHost(h.id)
+  await audit(c, 'database_hosts.test', h.name, null, { ok: r.ok })
+  return c.json(r)
 })
 
 const KINDS = ['local', 's3', 'b2'] as const
@@ -154,6 +311,21 @@ resources.put('/admin/backup-destinations', async (c) => {
   return c.json((await destinations()).map(destRow))
 })
 
+resources.delete('/admin/backup-destinations/:destination', async (c) => {
+  requireAdmin(c)
+  const id = idParam(c, 'destination', 'Storage')
+  const d = (await destinations()).find((x) => x.id === id)
+  if (!d) throw notFound('Storage')
+  if (d.held > 0) throw conflict(`${d.name} still holds ${d.held} backup${d.held === 1 ? '' : 's'}. Delete them first.`)
+  if (d.leaving > 0) throw conflict(`${d.leaving} deleted backup${d.leaving === 1 ? ' is' : 's are'} still being removed from ${d.name}. Try again in a few minutes.`)
+  await sql.begin(async (tx) => {
+    await tx`delete from backup_destinations where id = ${id}`
+    if (d.isDefault) await tx`update backup_destinations set is_default = true where id = (select id from backup_destinations order by id limit 1)`
+    await audit(c, 'backup_destinations.delete', d.name, destRow(d), null, tx)
+  })
+  return c.json((await destinations()).map(destRow))
+})
+
 resources.post('/admin/backup-destinations/:destination/test', async (c) => {
   requireAdmin(c)
   const d = await destination(idParam(c, 'destination', 'Storage'))
@@ -183,56 +355,122 @@ function path(v: unknown, field: string) {
 
 resources.get('/admin/mounts', async (c) => c.json(await mountRows()))
 
+type MountInput = { id: string | null; name: string; description: string; source: string; target: string; readOnly: boolean; userMountable: boolean; nodes: string[]; templates: string[] }
+
+function mountInput(x: Record<string, unknown>, f: string): MountInput {
+  const at = (k: string) => (f ? `${f}.${k}` : k)
+  const source = path(x.source, at('source'))
+  if (source === '/' || blocked.some((b) => source === b || source.startsWith(`${b}/`) || b.startsWith(`${source}/`))) throw bad(`${source} cannot be mounted into servers.`, at('source'))
+  const target = path(x.target, at('target'))
+  if (target === '/' || target === '/home/container') throw bad('Pick a folder inside the server, like /home/container/shared.', at('target'))
+  const ids = (v: unknown, k: string) => (v === undefined ? [] : [...new Set(list(v, k).map((y, j) => optId(y, `${k}.${j}`)!).filter(Boolean))])
+  return {
+    id: optId(x.id, at('id')),
+    name: str(x.name, at('name'), { min: 1, max: 64 }),
+    description: str(x.description, at('description'), { max: 500, optional: true }),
+    source,
+    target,
+    readOnly: x.readOnly === undefined ? true : bool(x.readOnly, at('readOnly')),
+    userMountable: x.userMountable === undefined ? false : bool(x.userMountable, at('userMountable')),
+    nodes: ids(x.nodes, at('nodes')),
+    templates: ids(x.templates, at('templates')),
+  }
+}
+
+async function linksExist(input: MountInput[], field: string) {
+  await nodesExist([...new Set(input.flatMap((m) => m.nodes))], field)
+  const tids = [...new Set(input.flatMap((m) => m.templates))]
+  if (!tids.length) return
+  const found = await sql`select id::text from templates where id::text = any(${tids})`
+  const missing = tids.find((t) => !found.some((f: { id: string }) => f.id === t))
+  if (missing) throw bad(`Template ${missing} was not found.`, field)
+}
+
+async function writeMount(tx: Sql, m: MountInput): Promise<string> {
+  if (m.id) await queueSpecs({ mount: m.id }, tx)
+  const [row] = m.id
+    ? await tx`update mounts set name = ${m.name}, description = ${m.description}, source = ${m.source}, target = ${m.target}, read_only = ${m.readOnly}, user_mountable = ${m.userMountable} where id = ${m.id} returning id::text`
+    : await tx`insert into mounts (name, description, source, target, read_only, user_mountable) values (${m.name}, ${m.description}, ${m.source}, ${m.target}, ${m.readOnly}, ${m.userMountable}) returning id::text`
+  const id = row.id as string
+  await tx`delete from mount_nodes where mount_id = ${id}`
+  await tx`delete from mount_templates where mount_id = ${id}`
+  if (m.nodes.length) await tx`insert into mount_nodes (mount_id, node_id) select ${id}, unnest(${m.nodes}::bigint[])`
+  if (m.templates.length) await tx`insert into mount_templates (mount_id, template_id) select ${id}, unnest(${m.templates}::bigint[])`
+  await queueSpecs({ mount: id }, tx)
+  return id
+}
+
 resources.put('/admin/mounts', async (c) => {
   requireAdmin(c)
   const before = await mountRows()
   const seen = new Set<string>()
   const input = items(await body(c), 'mounts').map((x, i) => {
-    const f = `mounts.${i}`
-    if (!isObj(x)) throw bad(`Mount ${i + 1} must be an object.`, f)
-    const name = str(x.name, `${f}.name`, { min: 1, max: 64 })
-    if (seen.has(name.toLowerCase())) throw bad(`${name} is listed twice.`, `${f}.name`)
-    seen.add(name.toLowerCase())
-    const source = path(x.source, `${f}.source`)
-    if (source === '/' || blocked.some((b) => source === b || source.startsWith(`${b}/`) || b.startsWith(`${source}/`))) throw bad(`${source} cannot be mounted into servers.`, `${f}.source`)
-    const target = path(x.target, `${f}.target`)
-    if (target === '/' || target === '/home/container') throw bad('Pick a folder inside the server, like /home/container/shared.', `${f}.target`)
-    const ids = (v: unknown, k: string) => (v === undefined ? [] : list(v, k).map((y, j) => optId(y, `${k}.${j}`)!).filter(Boolean))
-    return {
-      id: optId(x.id, `${f}.id`),
-      name,
-      description: str(x.description, `${f}.description`, { max: 500, optional: true }),
-      source,
-      target,
-      readOnly: x.readOnly === undefined ? true : bool(x.readOnly, `${f}.readOnly`),
-      userMountable: x.userMountable === undefined ? false : bool(x.userMountable, `${f}.userMountable`),
-      nodes: [...new Set(ids(x.nodes, `${f}.nodes`))],
-      templates: [...new Set(ids(x.templates, `${f}.templates`))],
-    }
+    if (!isObj(x)) throw bad(`Mount ${i + 1} must be an object.`, `mounts.${i}`)
+    const m = mountInput(x, `mounts.${i}`)
+    if (seen.has(m.name.toLowerCase())) throw bad(`${m.name} is listed twice.`, `mounts.${i}.name`)
+    seen.add(m.name.toLowerCase())
+    return m
   })
   known(input.map((m) => m.id), before, 'Mount')
-  await nodesExist([...new Set(input.flatMap((m) => m.nodes))], 'mounts')
-  const tids = [...new Set(input.flatMap((m) => m.templates))]
-  if (tids.length) {
-    const found = await sql`select id::text from templates where id::text = any(${tids})`
-    const missing = tids.find((t) => !found.some((f: { id: string }) => f.id === t))
-    if (missing) throw bad(`Template ${missing} was not found.`, 'mounts')
-  }
+  await linksExist(input, 'mounts')
   const keep = input.map((m) => m.id).filter(Boolean) as string[]
   const gone = before.filter((m: { id: string }) => !keep.includes(m.id))
   await sql.begin(async (tx) => {
+    const db = tx as unknown as Sql
+    for (const m of gone) await queueSpecs({ mount: m.id }, db)
     if (gone.length) await tx`delete from mounts where id::text = any(${gone.map((m: { id: string }) => m.id)})`
     for (const m of input) if (m.id) await tx`update mounts set name = ${'~' + m.id} where id = ${m.id}`
-    for (const m of input) {
-      let id = m.id
-      if (id) await tx`update mounts set name = ${m.name}, description = ${m.description}, source = ${m.source}, target = ${m.target}, read_only = ${m.readOnly}, user_mountable = ${m.userMountable} where id = ${id}`
-      else id = (await tx`insert into mounts (name, description, source, target, read_only, user_mountable) values (${m.name}, ${m.description}, ${m.source}, ${m.target}, ${m.readOnly}, ${m.userMountable}) returning id::text`)[0].id
-      await tx`delete from mount_nodes where mount_id = ${id}`
-      await tx`delete from mount_templates where mount_id = ${id}`
-      if (m.nodes.length) await tx`insert into mount_nodes (mount_id, node_id) select ${id}, unnest(${m.nodes}::bigint[])`
-      if (m.templates.length) await tx`insert into mount_templates (mount_id, template_id) select ${id}, unnest(${m.templates}::bigint[])`
-    }
+    for (const m of input) await writeMount(db, m)
     await audit(c, 'mounts.replace', '', before, input, tx)
   })
   return c.json(await mountRows())
+})
+
+async function mount(id: string) {
+  const m = (await mountRows()).find((x: { id: string }) => x.id === id)
+  if (!m) throw notFound('Mount')
+  return m
+}
+
+async function nameFree(name: string, except: string | null) {
+  const [dupe] = await sql`select 1 from mounts where lower(name) = ${name.toLowerCase()} and id is distinct from ${except}::bigint`
+  if (dupe) throw bad(`${name} is already used by another mount.`, 'name')
+}
+
+resources.post('/admin/mounts', async (c) => {
+  requireAdmin(c)
+  const m = { ...mountInput(await body(c), ''), id: null }
+  await nameFree(m.name, null)
+  await linksExist([m], 'nodes')
+  const id = await sql.begin(async (tx) => {
+    const made = await writeMount(tx as unknown as Sql, m)
+    await audit(c, 'mounts.create', m.name, null, m, tx)
+    return made
+  })
+  return c.json(await mount(id), 201)
+})
+
+resources.patch('/admin/mounts/:mount', async (c) => {
+  requireAdmin(c)
+  const id = idParam(c, 'mount', 'Mount')
+  const before = await mount(id)
+  const m = { ...mountInput({ ...before, ...(await body(c)) }, ''), id }
+  await nameFree(m.name, id)
+  await linksExist([m], 'nodes')
+  await sql.begin(async (tx) => {
+    await writeMount(tx as unknown as Sql, m)
+    await audit(c, 'mounts.update', before.name, before, m, tx)
+  })
+  return c.json(await mount(id))
+})
+
+resources.delete('/admin/mounts/:mount', async (c) => {
+  requireAdmin(c)
+  const m = await mount(idParam(c, 'mount', 'Mount'))
+  await sql.begin(async (tx) => {
+    await queueSpecs({ mount: m.id }, tx as unknown as Sql)
+    await tx`delete from mounts where id = ${m.id}`
+    await audit(c, 'mounts.delete', m.name, m, null, tx)
+  })
+  return c.body(null, 204)
 })
