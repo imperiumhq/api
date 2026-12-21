@@ -100,33 +100,48 @@ export async function pruneAudit(db: Sql = sql) {
 
 type DaemonServer = { uuid?: string; state?: string; install_error?: string | null }
 
+async function syncNode(db: Sql, id: string) {
+  let list: DaemonServer[]
+  let version: string | null = null
+  try {
+    const d = await daemonFor(id)
+    const sys = await d.call<{ version?: unknown }>('GET', '/api/system')
+    if (typeof sys?.version === 'string') version = sys.version.slice(0, 64)
+    list = await d.call<DaemonServer[]>('GET', '/api/servers')
+  } catch {
+    return null
+  }
+  await db`update nodes set last_seen_at = now(), daemon_version = coalesce(${version}, daemon_version) where id = ${id}`
+  if (!Array.isArray(list)) return 0
+  const states = new Map(list.filter((s) => s.uuid).map((s) => [String(s.uuid).toLowerCase(), s]))
+  const waiting = (await db`select id::text, uuid::text, name, owner_id::text, status, installed_at from servers where node_id = ${id} and status = 'installing'`) as InstallTarget[]
+  let installed = 0
+  for (const s of waiting) {
+    const d = states.get(s.uuid)
+    if (!d || !d.state || d.state === 'installing') continue
+    await finishInstall(id, s, !d.install_error, d.install_error ?? null)
+    installed++
+  }
+  return installed
+}
+
+const SYNC_WIDTH = 16
+
 export async function syncNodes(db: Sql = sql) {
   const nodes = await db`select id::text from nodes where token_enc is not null and api_url is not null and not maintenance order by id`
   let online = 0
   let installed = 0
-  for (const n of nodes) {
-    let list: DaemonServer[]
-    let version: string | null = null
-    try {
-      const d = await daemonFor(n.id)
-      const sys = await d.call<{ version?: unknown }>('GET', '/api/system')
-      if (typeof sys?.version === 'string') version = sys.version.slice(0, 64)
-      list = await d.call<DaemonServer[]>('GET', '/api/servers')
-    } catch {
-      continue
-    }
-    online++
-    await db`update nodes set last_seen_at = now(), daemon_version = coalesce(${version}, daemon_version) where id = ${n.id}`
-    if (!Array.isArray(list)) continue
-    const states = new Map(list.filter((s) => s.uuid).map((s) => [String(s.uuid).toLowerCase(), s]))
-    const waiting = (await db`select id::text, uuid::text, name, owner_id::text, status, installed_at from servers where node_id = ${n.id} and status = 'installing'`) as InstallTarget[]
-    for (const s of waiting) {
-      const d = states.get(s.uuid)
-      if (!d || !d.state || d.state === 'installing') continue
-      await finishInstall(n.id, s, !d.install_error, d.install_error ?? null)
-      installed++
-    }
-  }
+  let next = 0
+  await Promise.all(
+    Array.from({ length: Math.min(SYNC_WIDTH, nodes.length) }, async () => {
+      while (next < nodes.length) {
+        const done = await syncNode(db, nodes[next++].id)
+        if (done === null) continue
+        online++
+        installed += done
+      }
+    }),
+  )
   return { online, installed }
 }
 
