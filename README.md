@@ -136,7 +136,7 @@ An Enterprise license is pasted under Admin, License (`PUT /api/admin/license`).
 
 `white-label` is the one that lets an admin hide the small Powered by Imperium label. Without it `PUT /api/admin/branding` refuses `hideAttribution: true` with 402, and `GET /api/branding` always reports it as false.
 
-Admin roles give staff some admin areas without making them full admins. The areas are `admin.overview`, `admin.users`, `admin.servers`, `admin.nodes`, `admin.templates`, `admin.resources`, `admin.settings` and `admin.audit`, and the route list in `contract/routes.ts` says which area each admin route needs. Roles, the license, SCIM tokens and promoting admins stay with full admins.
+Admin roles give staff some admin areas without making them full admins. The areas are `admin.overview`, `admin.users`, `admin.servers`, `admin.nodes`, `admin.templates`, `admin.resources`, `admin.settings` and `admin.audit`. An area on its own is everything in it. Most areas can also be given in parts, for example `admin.servers.read` to look and `admin.servers.power` to start and stop. Any part of an area includes looking at it. `contract/permissions.ts` lists the parts, and `contract/routes.ts` says which one each admin route needs. API keys take the same names. Roles, the license, SCIM tokens and promoting admins stay with full admins.
 
 ## Daemon link
 
