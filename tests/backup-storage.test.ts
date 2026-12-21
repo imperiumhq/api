@@ -40,7 +40,7 @@ function daemon(size = 100) {
   files.clear()
   uploads.clear()
   node.cut = 0
-  const idOf = (c: Call) => c.path.split('/')[6]!
+  const idOf = (c: Call) => c.path.split('/')[5]!
   reply('GET /api/system', { version: 'x', features: ['backup-upload'] })
   reply('POST /api/servers/[^/]+/backup', (c: Call) => {
     const id = (c.body as { id: string }).id
