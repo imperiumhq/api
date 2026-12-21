@@ -108,7 +108,7 @@ describe('schedules', () => {
 test('runJobs runs every job and reports each result', async () => {
   await world()
   const out = await runJobs()
-  expect(Object.keys(out).sort()).toEqual(['advanceSchedules', 'deleteExpired', 'liftExpiredBans', 'pluginJobs', 'pluginRevocations', 'pruneAudit', 'pruneUsage', 'syncNodes'])
+  expect(Object.keys(out).sort()).toEqual(['advanceSchedules', 'deleteExpired', 'liftExpiredBans', 'pluginJobs', 'pluginRevocations', 'pluginSchedules', 'pruneAudit', 'pruneUsage', 'syncNodes'])
 })
 
 describe('node sync', () => {

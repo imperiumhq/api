@@ -4,6 +4,7 @@ import { sql, type Sql } from './lib/db'
 import { adminGame, unbanIdCommand } from './lib/gamecmd'
 import { enterprise } from './lib/license'
 import { ONLINE } from './lib/nodes'
+import { runDueSchedules } from './plugins/schedules'
 import { runDueJobs } from './plugins/supervisor'
 import { finishInstall, type InstallTarget } from './routes/daemon'
 import { checkRevocations } from './plugins/verify'
@@ -133,11 +134,15 @@ export async function pluginJobs() {
   return runDueJobs()
 }
 
+export async function pluginSchedules() {
+  return runDueSchedules()
+}
+
 export async function pluginRevocations() {
   return checkRevocations()
 }
 
-export const jobs = { syncNodes, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginRevocations }
+export const jobs = { syncNodes, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations }
 
 export async function runJobs(db: Sql = sql) {
   const out: Record<string, unknown> = {}
