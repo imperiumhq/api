@@ -5,12 +5,13 @@ import { sql } from './lib/db'
 import { migrate } from './lib/migrate'
 import { codeNotice, issueCode } from './lib/setup'
 import { startAll, stopAll } from './plugins/supervisor'
+import { serving } from './serve'
 
 const applied = await migrate(sql)
 if (applied.length) console.log(`applied ${applied.join(', ')}`)
 
 const port = Number(process.env.PORT ?? 3080)
-Bun.serve({ port, fetch: createApp().fetch })
+Bun.serve({ port, ...serving(createApp()), idleTimeout: 45 })
 if (isDemo()) await startDemo()
 else if (process.env.NODE_ENV !== 'test') {
   startJobs(Number(process.env.JOB_INTERVAL_MS ?? 60_000))
