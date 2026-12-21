@@ -4,7 +4,9 @@ import { slotsUsed } from '../../lib/backups'
 import { clearRemovals, queueServerDatabases } from '../../lib/databases'
 import { sql, type Sql } from '../../lib/db'
 import { imageList } from '../../lib/eggs'
+import { offered } from '../../lib/games'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
+import { keepSelfMade } from '../../lib/limits'
 import { unreserved } from '../../lib/nodes'
 import { access, log } from '../../lib/servers'
 import { createOnDaemon, pushSpec, sendSpec } from '../../lib/spec'
@@ -49,11 +51,11 @@ game.put('/servers/:id/game-state/:key', async (c) => {
   return c.json({ key, value: r.value, updatedAt: iso(r.updated_at), ...set })
 })
 
-async function template(ref: unknown, field = 'template') {
+async function template(ref: unknown, mine: string | null, field = 'template') {
   const id = typeof ref === 'number' ? String(ref) : typeof ref === 'string' ? ref.trim() : ''
   if (!/^\d{1,18}$/.test(id)) throw bad('Pick a game to switch to.', field)
   const [t] = await sql`select id::text, name, game, software, startup, images from templates where id = ${id}`
-  if (!t) throw bad('That game is not available on this panel.', field)
+  if (!t || (mine !== null && t.id !== mine && !(await offered(t.id)))) throw bad('That game is not available on this panel.', field)
   const images = imageList(t.images).map((x) => x.image)
   if (!images.length) throw bad(`${t.name} has no images set up yet. Ask an admin.`, field)
   return { id: t.id as string, name: t.name as string, game: t.game as string, software: t.software as string, startup: t.startup as string, image: images[0]!, images }
@@ -64,8 +66,8 @@ const optBool = (v: unknown, field: string, fallback: boolean) => (v === undefin
 game.post('/servers/:id/game', async (c) => {
   const a = await access(c, 'settings.game')
   const b = await body(c)
-  const t = await template(b.template)
-  const [cur] = await sql`select image from servers where id = ${a.server.id}`
+  const [cur] = await sql`select image, template_id::text from servers where id = ${a.server.id}`
+  const t = await template(b.template, a.user.admin ? null : cur.template_id)
   if (t.images.includes(cur.image)) t.image = cur.image
   const keepFiles = optBool(b.keepFiles, 'keepFiles', false)
   const backupFirst = optBool(b.backupFirst, 'backupFirst', true)
@@ -127,7 +129,7 @@ game.post('/servers/:id/split', async (c) => {
     const [place] = await tx`select n.name, n.maintenance from nodes n where n.id = ${a.server.node_id}`
     if (place?.maintenance && !a.user.admin) throw conflict(`${place.name} is under maintenance, so no new servers are made on it right now.`)
     if (p.parent_id) throw conflict("A split server can't be split again. Split the main server instead.")
-    const t = await template(b.template === undefined || b.template === null || b.template === '' ? p.template_id : b.template)
+    const t = await template(b.template === undefined || b.template === null || b.template === '' ? p.template_id : b.template, a.user.admin ? null : p.template_id)
     const pm = Number(p.memory_mib)
     const pd = Number(p.disk_mib)
     const pc = Number(p.cpu_pct)
@@ -159,6 +161,7 @@ game.post('/servers/:id/split', async (c) => {
       values (${p.owner_id}, ${a.server.node_id}, ${t.id}, ${p.id}, ${free.id}, ${name}, ${t.game}, ${t.software}, 'installing', ${memory}, ${disk}, ${pc > 0 ? cpu : cpuIn ?? 0}, ${dbs}, ${backups}, ${ports}, ${t.startup}, ${t.image})
       returning id::text, uuid::text, short_id`
     await tx`update allocations set server_id = ${child.id} where id = ${free.id}`
+    if (!a.user.admin) await keepSelfMade(tx as unknown as Sql, p.id, child.id)
     const [parent] = await tx`
       update servers set memory_mib = memory_mib - ${memory}, disk_mib = disk_mib - ${disk}, cpu_pct = case when cpu_pct > 0 then cpu_pct - ${cpu} else 0 end,
         database_limit = database_limit - ${dbs}, backup_limit = backup_limit - ${backups}, port_limit = port_limit - ${ports}, updated_at = now()

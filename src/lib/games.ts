@@ -104,3 +104,8 @@ export async function nameGame(db: Sql, id: string, from: string) {
   if (slug(name) !== id) return
   await db`insert into games (id, name) values (${id}, ${name.slice(0, 64)}) on conflict (id) do nothing`
 }
+
+export async function offered(templateId: string, db: Sql = sql) {
+  const [t] = await db`select t.enabled and coalesce(g.enabled, true) as open from templates t left join games g on g.id = t.game where t.id = ${templateId}`
+  return !!t?.open
+}

@@ -20,6 +20,7 @@ import { roomForBackup } from '../lib/backups'
 import { backupFor, mustBeOff, namesIn, putAway, startInstall, stillOff } from '../lib/swap'
 import { claim, ensureFree, type Work } from '../lib/work'
 import { imageList } from '../lib/eggs'
+import { offered } from '../lib/games'
 
 export const content = new Hono()
 
@@ -740,7 +741,7 @@ content.get('/servers/:id/versions', async (c) => {
 
 type Target = { id: string; name: string; software: string; startup: string; images: string[] }
 
-async function targetTemplate(s: Srv, b: Record<string, unknown>): Promise<Target | null> {
+async function targetTemplate(s: Srv, b: Record<string, unknown>, staff: boolean): Promise<Target | null> {
   const ref = b.template ?? b.software
   if (ref === undefined || ref === null || ref === '') return null
   const byId = b.template !== undefined && b.template !== null && b.template !== ''
@@ -753,6 +754,7 @@ async function targetTemplate(s: Srv, b: Record<string, unknown>): Promise<Targe
   if (!t) throw bad(byId ? 'That template was not found.' : `There is no ${want} template for ${s.game} on this panel.`, field)
   if (t.game !== s.game) throw bad(`${t.name} is for ${t.game}. Use the switch game setting to change games.`, field)
   if (t.id === s.template_id) return null
+  if (!staff && !(await offered(t.id))) throw bad(`${t.name} is not offered on this panel.`, field)
   const images = imageList(t.images).map((x) => x.image)
   if (!images.length) throw bad(`${t.name} has no images set up yet. Ask an admin.`, field)
   return { id: t.id, name: t.name, software: t.software, startup: t.startup, images }
@@ -767,7 +769,7 @@ content.post('/servers/:id/versions', async (c) => {
   if (build && !/^[\w.\-+]+$/.test(build)) throw bad('build has characters we do not allow.', 'build')
   const backupFirst = b.backupFirst === undefined || b.backupFirst === null ? false : bool(b.backupFirst, 'backupFirst')
   const s = await srv(a)
-  const target = await targetTemplate(s, b)
+  const target = await targetTemplate(s, b, a.user.admin)
   const software = target?.software ?? s.software
   const templateId = target?.id ?? s.template_id
   if (isSupported(software)) {
