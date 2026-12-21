@@ -13,12 +13,12 @@ import { getPlugin, revealSettings, type PluginRow } from './registry'
 import { inScope, scopedServer, serverFacts } from './scope'
 import { serverKvDelete, serverKvGet, serverKvList, serverKvSet, serverSettings } from './server-data'
 import type { PluginManifest } from './sdk/manifest'
-import { decode, encode, lines, jobProblem, PANEL_METHODS, parseEvery, PROTOCOL, type PanelMethod, type ChildCall, type ChildMessage, type Hello, type HostCall, type HostMessage, type PluginUser, type RouteRequest, type RouteResponse, type RpcError } from './sdk/server/protocol'
+import { decode, encode, lines, jobProblem, PANEL_METHODS, parseEvery, PROTOCOL, type PanelMethod, type PlayerActionInput, type ProviderPlayer, type ChildCall, type ChildMessage, type Hello, type HostCall, type HostMessage, type PluginUser, type RouteRequest, type RouteResponse, type RpcError } from './sdk/server/protocol'
 import { packageDir } from './store'
 import { checkHop, MAX_HOPS, nextHop } from './redirects'
 import { guard } from './verify'
 
-type Ctx = { kind: 'user'; auth: Auth } | { kind: 'plugin' }
+type Ctx = ({ kind: 'user'; auth: Auth } | { kind: 'plugin' }) & { provider?: boolean }
 
 type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
 
@@ -284,7 +284,7 @@ async function childCall(p: Proc, m: ChildCall): Promise<unknown> {
       const perm = permissionFor(method)
       if (!has(p, perm)) throw deny(`This plugin does not have the ${perm} permission.`)
       const inner = params.params && typeof params.params === 'object' && !Array.isArray(params.params) ? (params.params as Record<string, unknown>) : {}
-      return panelCall(p.row, method, inner, asIdentity(p, ctx))
+      return panelCall(p.row, method, inner, asIdentity(p, ctx), { skipProvider: !!ctx.provider })
     }
     case 'capabilities': {
       const background = ctx.kind !== 'user'
@@ -354,7 +354,9 @@ async function onHello(p: Proc, h: Hello) {
       on conflict (plugin_id, job) do update set every_ms = excluded.every_ms, cron = null, timezone = null`
   }
   await sql`delete from plugin_jobs where plugin_id = ${p.id} and not (job = any(${ids}))`
-  p.hello = { ...h, migrations, jobs, routes: !!h.routes && has(p, 'routes'), events: has(p, 'events') && Array.isArray(h.events) ? h.events.filter((e) => typeof e === 'string') : [] }
+  const players = h.players && typeof h.players === 'object' && has(p, 'players.read') ? { actions: has(p, 'players.manage') && Array.isArray(h.players.actions) ? h.players.actions.filter((a) => typeof a === 'string' && /^[a-z_]{1,32}$/.test(a)).slice(0, 50) : [] } : null
+  if (h.players && !players) note(p.id, 'warn: ignoring its players provider because players.read was not granted')
+  p.hello = { ...h, migrations, jobs, players, routes: !!h.routes && has(p, 'routes'), events: has(p, 'events') && Array.isArray(h.events) ? h.events.filter((e) => typeof e === 'string') : [] }
 }
 
 function onMessage(p: Proc, m: ChildMessage) {
@@ -591,6 +593,28 @@ export async function deliver(id: string, event: string, payload: unknown) {
   if (!p || p.state !== 'running' || !p.hello?.events.includes(event)) return false
   await withCtx(p, { kind: 'plugin' }, (ctx) => hostCall(p, { t: 'call', kind: 'event', ctx, event, payload }, EVENT_TIMEOUT))
   return true
+}
+
+const PROVIDER_TIMEOUT = 10_000
+
+export function playerProviders() {
+  return [...procs.values()].filter((p) => p.state === 'running' && p.hello?.players).map((p) => ({ id: p.id, manifest: p.row.manifest, actions: p.hello!.players!.actions })).sort((a, b) => a.id.localeCompare(b.id))
+}
+
+const asUser = (auth: Auth): PluginUser | null => (auth.user.plugin ? null : { id: auth.user.id, username: auth.user.username, admin: auth.user.admin })
+
+export async function providePlayers(id: string, auth: Auth, server: string): Promise<ProviderPlayer[]> {
+  const p = procs.get(id)
+  if (!p || p.state !== 'running' || !p.hello?.players) throw new ApiError(503, 'plugin_stopped', 'The players provider is not running.')
+  const r = await withCtx(p, { kind: 'user', auth, provider: true }, (ctx) => hostCall(p, { t: 'call', kind: 'players', ctx, op: 'list', server, user: asUser(auth) }, PROVIDER_TIMEOUT))
+  return Array.isArray(r) ? (r as ProviderPlayer[]).slice(0, 1000) : []
+}
+
+export async function providePlayerAction(id: string, auth: Auth, server: string, input: PlayerActionInput): Promise<{ command?: string }> {
+  const p = procs.get(id)
+  if (!p || p.state !== 'running' || !p.hello?.players?.actions.includes(input.action)) throw new ApiError(503, 'plugin_stopped', 'The players provider is not running.')
+  const r = await withCtx(p, { kind: 'user', auth, provider: true }, (ctx) => hostCall(p, { t: 'call', kind: 'players', ctx, op: 'action', server, input, user: asUser(auth) }, PROVIDER_TIMEOUT))
+  return r && typeof r === 'object' ? (r as { command?: string }) : {}
 }
 
 export const runningPlugins = () => [...procs.values()].filter((p) => p.state === 'running').map((p) => ({ id: p.id, granted: p.row.granted, events: p.hello?.events ?? [], manifest: p.row.manifest }))

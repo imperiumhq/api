@@ -89,9 +89,11 @@ export const isPanelMethod = (m: unknown): m is PanelMethod => typeof m === 'str
 
 export const permissionFor = (m: PanelMethod) => PANEL_METHODS[m]
 
-async function request(call: Call, auth: Auth): Promise<any> {
+export const SKIP_PROVIDER = Symbol('imperium.skip-player-provider')
+
+async function request(call: Call, auth: Auth, opts: { skipProvider?: boolean } = {}): Promise<any> {
   if (!app) throw new ApiError(503, 'unavailable', 'The panel is still starting.')
-  const res = await app.request(`/api${call.path}`, { method: call.method, headers: call.body ? { 'content-type': 'application/json' } : {}, body: call.body ? JSON.stringify(call.body) : undefined }, { [INTERNAL]: auth })
+  const res = await app.request(`/api${call.path}`, { method: call.method, headers: call.body ? { 'content-type': 'application/json' } : {}, body: call.body ? JSON.stringify(call.body) : undefined }, { [INTERNAL]: auth, ...(opts.skipProvider ? { [SKIP_PROVIDER]: true } : {}) })
   const text = await res.text()
   let data: any = null
   try {
@@ -199,7 +201,7 @@ async function variables(row: PluginRow, method: 'servers.variables.get' | 'serv
   return r?.variables ?? []
 }
 
-export async function panelCall(row: PluginRow, method: PanelMethod, params: P, auth: Auth): Promise<unknown> {
+export async function panelCall(row: PluginRow, method: PanelMethod, params: P, auth: Auth, opts: { skipProvider?: boolean } = {}): Promise<unknown> {
   if (!params || typeof params !== 'object' || Array.isArray(params)) throw bad('params must be an object.', 'params')
   if (method === 'servers.list') {
     const list = await request({ method: 'GET', path: isService(auth) ? '/servers?live=1&all=1' : '/servers?live=1' }, auth)
@@ -232,5 +234,5 @@ export async function panelCall(row: PluginRow, method: PanelMethod, params: P, 
     case 'game.rcon':
       return gameRcon(row, facts, p, auth)
   }
-  return request(routes[method]!(p), auth)
+  return request(routes[method]!(p), auth, method.startsWith('players.') ? opts : {})
 }
