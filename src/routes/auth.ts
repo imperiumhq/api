@@ -4,6 +4,7 @@ import { COOKIE, cookieSecure, me } from '../lib/auth'
 import { captchaFor, checkCaptcha } from '../lib/captcha'
 import { hash, open, token } from '../lib/crypto'
 import { sql } from '../lib/db'
+import { noteDevice } from '../lib/devices'
 import { ApiError, bad, body, bool, conflict, forbidden, notFound, str } from '../lib/http'
 import { claimInvite } from '../lib/invites'
 import { enterprise } from '../lib/license'
@@ -43,6 +44,7 @@ export async function signedIn(c: Context, userId: string, method: string, remem
   const needs = Boolean(u?.totp) && method !== 'passkey'
   await startSession(c, userId, needs, remember)
   await audit(c, userId, needs ? 'auth.login_started' : 'auth.login', '', { method })
+  if (!needs) await noteDevice(c, userId)
   return needs
 }
 
@@ -96,6 +98,7 @@ auth.post('/auth/two-factor', async (c) => {
   }
   await sql`update sessions set two_factor_ok = true, expires_at = now() + ${lifetime(s.remember)}::interval where id = ${s.id}`
   await audit(c, s.user_id, 'auth.login', '', { method: `password+${method}` })
+  await noteDevice(c, s.user_id)
   return c.json({ twoFactor: false, user: await meView(s.user_id) })
 })
 
