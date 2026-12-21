@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { daemonFor } from '../../daemon/client'
 import { slotsUsed } from '../../lib/backups'
+import { clearRemovals, queueServerDatabases } from '../../lib/databases'
 import { sql, type Sql } from '../../lib/db'
 import { imageList } from '../../lib/eggs'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
@@ -10,7 +11,6 @@ import { syncStateVars } from '../../lib/state-vars'
 import { backupFor, mustBeOff, namesIn, putAway, startInstall, stillOff } from '../../lib/swap'
 import { claim } from '../../lib/work'
 import { daemon, ip, iso } from './common'
-import { mysql } from './mysql'
 
 export const game = new Hono()
 
@@ -181,13 +181,13 @@ game.delete('/servers/:id/split/:child', async (c) => {
   if (!k) throw notFound('Split server')
   const grandkids = await sql`select 1 from servers where parent_id = ${k.id} limit 1`
   if (grandkids.length) throw conflict('Remove the servers split from this one first.')
-  const dbs = await sql`select name, username, host_id::text from server_databases where server_id = ${k.id}`
   await (await daemonFor(a.server.node_id)).call('DELETE', `/api/servers/${k.uuid}`)
   const parent = await sql.begin(async (tx) => {
     await tx`select id from servers where id = ${a.server.id} for update`
     const [ch] = await tx`select memory_mib, disk_mib, cpu_pct, database_limit, backup_limit, port_limit from servers where id = ${k.id} for update`
     if (!ch) throw notFound('Split server')
     await tx`update allocations set server_id = null, note = '' where server_id = ${k.id}`
+    await queueServerDatabases(tx as unknown as Sql, [k.id])
     await tx`delete from servers where id = ${k.id}`
     const [p] = await tx`
       update servers set memory_mib = memory_mib + ${ch.memory_mib}, disk_mib = disk_mib + ${ch.disk_mib}, cpu_pct = case when cpu_pct > 0 then cpu_pct + ${ch.cpu_pct} else 0 end,
@@ -199,7 +199,7 @@ game.delete('/servers/:id/split/:child', async (c) => {
     if (e instanceof ApiError) throw e
     throw new ApiError(502, 'split_merge', 'The split server was removed from the node, but giving its resources back failed. Ask an admin to check the limits.')
   })
-  for (const d of dbs) await mysql().drop(d.host_id, d.name, d.username).catch(() => {})
+  void clearRemovals().catch(() => {})
   await log(a, 'server.merge', k.name, { child: k.short_id }, ip(c))
   return c.json({ parent: limitsView(parent) })
 })

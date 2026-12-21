@@ -184,6 +184,7 @@ export const settings = [
   s('DELETE', '/network/domains/:domain', 'network.domains'),
   s('GET', '/databases', 'databases.read'),
   s('POST', '/databases', 'databases.write'),
+  s('PATCH', '/databases/:db', 'databases.write'),
   s('POST', '/databases/:db/rotate', 'databases.write'),
   s('DELETE', '/databases/:db', 'databases.write'),
   s('GET', '/people', 'people.read'),

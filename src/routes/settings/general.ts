@@ -1,13 +1,13 @@
 import { Hono } from 'hono'
 import type { Activity, UsagePoint } from '../../../contract/types'
-import { sql } from '../../lib/db'
+import { clearRemovals, queueServerDatabases } from '../../lib/databases'
+import { sql, type Sql } from '../../lib/db'
 import { ApiError, bad, body, bool, forbidden, str } from '../../lib/http'
 import { pushSpec } from '../../lib/spec'
 import { access, log } from '../../lib/servers'
 import { startInstall } from '../../lib/swap'
 import { claim } from '../../lib/work'
 import { daemonFor } from '../../daemon/client'
-import { mysql } from './mysql'
 import { daemon, ip, iso } from './common'
 
 export const general = new Hono()
@@ -75,13 +75,13 @@ general.delete('/servers/:id', async (c) => {
     select id::text, uuid::text, node_id::text from tree`
   for (const s of [...family].reverse()) await (await daemonFor(s.node_id)).call('DELETE', `/api/servers/${s.uuid}`)
   const ids = family.map((s: { id: string }) => s.id)
-  const dbs = await sql`select d.name, d.username, h.id::text as host_id from server_databases d join database_hosts h on h.id = d.host_id where d.server_id = any(${ids}::bigint[])`
   await sql.begin(async (tx) => {
     await tx`update allocations set server_id = null, note = '' where server_id = any(${ids}::bigint[])`
+    await queueServerDatabases(tx as unknown as Sql, ids)
     await tx`delete from servers where id = ${a.server.id}`
     await tx`insert into activity (server_id, actor_id, event, subject, properties, ip) values (null, ${a.user.id}, 'server.delete', ${a.server.name}, ${{ server: a.server.short_id }}, ${ip(c) ?? null})`
   })
-  for (const d of dbs) await mysql().drop(d.host_id, d.name, d.username).catch(() => {})
+  void clearRemovals().catch(() => {})
   return c.body(null, 204)
 })
 

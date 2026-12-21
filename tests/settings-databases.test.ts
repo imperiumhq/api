@@ -1,6 +1,9 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { seal } from '../src/lib/crypto'
 import { sql } from '../src/lib/db'
+import { clearRemovals, settleDatabases } from '../src/lib/databases'
+import { ApiError } from '../src/lib/http'
+import type { Found } from '../src/lib/mysql'
 import { useMysql } from '../src/routes/settings/mysql'
 import { api, signIn, user, world } from './helpers'
 
@@ -17,6 +20,35 @@ async function setup(limit = 2) {
   return { ...w, host: h.id as string }
 }
 
+const there = new Map<string, Found>()
+const ran: string[] = []
+
+const fakeMysql = () =>
+  useMysql({
+    async create(host, name, username, password, remote) {
+      ran.push(`create ${host} ${name} ${username}@${remote}`)
+      there.set(name, { database: true, user: true })
+    },
+    async password(_h, username) {
+      ran.push(`password ${username}`)
+    },
+    async change(_h, username, from, to, max) {
+      ran.push(`change ${username} ${from} ${to} ${max}`)
+    },
+    async drop(_h, name) {
+      ran.push(`drop ${name}`)
+      there.delete(name)
+    },
+    async find(_h, list) {
+      return new Map(list.map((a) => [a.name, there.get(a.name) ?? { database: false, user: false }]))
+    },
+  })
+
+beforeEach(() => {
+  there.clear()
+  ran.length = 0
+  fakeMysql()
+})
 afterEach(() => useMysql())
 
 describe('databases', () => {
@@ -37,7 +69,7 @@ describe('databases', () => {
     const r = await api('POST', '/servers/smp00001/databases', { cookie: w.cookie, body: { name: 'luckperms' } })
     expect(r.status).toBe(201)
     expect(r.data.name).toBe(`s${w.server.id}_luckperms`)
-    expect(r.data.username).toMatch(new RegExp(`^u${w.server.id}_[a-z0-9]{6}$`))
+    expect(r.data.username).toMatch(new RegExp(`^u${w.server.id}_[a-z0-9]{10}$`))
     expect(r.data.password).toMatch(/^[A-Za-z0-9]{24}$/)
     expect(r.data).toMatchObject({ host: 'db.fsn1.example.com', port: 3306, remote: '%' })
     const [row] = await sql`select password_enc from server_databases`
@@ -94,12 +126,10 @@ describe('databases', () => {
     const w = await setup()
     useMysql({
       async create() {
-        throw new Error('mysql down')
+        throw new ApiError(503, 'database_host_offline', 'The database server is not answering right now.')
       },
-      async password() {},
-      async drop() {},
     })
-    expect((await api('POST', '/servers/smp00001/databases', { cookie: w.cookie, body: { name: 'a' } })).status).toBe(500)
+    expect((await api('POST', '/servers/smp00001/databases', { cookie: w.cookie, body: { name: 'a' } })).status).toBe(503)
     expect((await sql`select 1 from server_databases`).length).toBe(0)
   })
 
@@ -110,5 +140,99 @@ describe('databases', () => {
     const n = await member(w.server.id, ['console.read'])
     expect((await api('GET', '/servers/smp00001/databases', { cookie: n.cookie })).status).toBe(403)
     expect((await api('POST', '/servers/smp00001/databases/1/rotate', { cookie: w.cookie })).status).toBe(404)
+  })
+})
+
+describe('databases that were never made', () => {
+  const old = async (serverId: string, host: string, name: string) =>
+    (await sql`insert into server_databases (server_id, host_id, name, username, password_enc) values (${serverId}, ${host}, ${name}, ${`u_${name}`}, ${await seal('abcdefghijkmnopqrstuvwxy')}) returning id::text`)[0].id as string
+
+  test('are shown as not checked, then made with the login people already have', async () => {
+    const w = await setup(5)
+    await old(w.server.id, w.host, 's1_shop')
+    const before = (await api('GET', '/servers/smp00001/databases', { cookie: w.cookie })).data.items[0]
+    expect(before).toMatchObject({ state: 'unknown', ready: false })
+    expect(before.message).toContain('not checked yet')
+    expect((await api('POST', `/servers/smp00001/databases/${before.id}/rotate`, { cookie: w.cookie })).data.error.code).toBe('database_not_ready')
+    expect(await settleDatabases()).toEqual({ ready: 0, made: 1, conflicts: 0, waiting: 0 })
+    expect(ran).toEqual([`create ${w.host} s1_shop u_s1_shop@%`])
+    const after = (await api('GET', '/servers/smp00001/databases', { cookie: w.cookie })).data.items[0]
+    expect(after).toMatchObject({ state: 'ready', ready: true, message: null, password: before.password })
+  })
+
+  test('one that is there is only marked, half of one is left alone', async () => {
+    const w = await setup(5)
+    await old(w.server.id, w.host, 's1_a')
+    const half = await old(w.server.id, w.host, 's1_b')
+    there.set('s1_a', { database: true, user: true })
+    there.set('s1_b', { database: true, user: false })
+    expect(await settleDatabases()).toEqual({ ready: 1, made: 0, conflicts: 1, waiting: 0 })
+    expect(ran).toEqual([])
+    expect((await api('DELETE', `/servers/smp00001/databases/${half}`, { cookie: w.cookie })).data.error.code).toBe('database_conflict')
+    expect(ran).toEqual([])
+  })
+
+  test('a host that is away says so and is asked again later', async () => {
+    const w = await setup(5)
+    await old(w.server.id, w.host, 's1_a')
+    useMysql({
+      async find() {
+        throw new ApiError(503, 'database_host_offline', 'The database server is not answering right now.')
+      },
+    })
+    expect(await settleDatabases()).toMatchObject({ waiting: 1 })
+    expect((await api('GET', '/servers/smp00001/databases', { cookie: w.cookie })).data.items[0]).toMatchObject({ state: 'unknown', ready: false })
+    expect(await settleDatabases()).toMatchObject({ waiting: 0 })
+    expect(await settleDatabases(sql, { now: true })).toMatchObject({ waiting: 1 })
+  })
+
+  test('deleting one never drops a database that is not ours', async () => {
+    const w = await setup(5)
+    const id = await old(w.server.id, w.host, 's1_a')
+    there.set('s1_a', { database: true, user: false })
+    expect((await api('DELETE', `/servers/smp00001/databases/${id}`, { cookie: w.cookie })).status).toBe(204)
+    expect(await clearRemovals()).toBe(1)
+    expect(ran).toEqual([])
+  })
+})
+
+describe('changes', () => {
+  test('the allowed address is changed on the host, the connection limit only by admins', async () => {
+    const w = await setup()
+    const made = (await api('POST', '/servers/smp00001/databases', { cookie: w.cookie, body: { name: 'a' } })).data
+    ran.length = 0
+    const r = await api('PATCH', `/servers/smp00001/databases/${made.id}`, { cookie: w.cookie, body: { remote: '203.0.113.4' } })
+    expect(r.data.remote).toBe('203.0.113.4')
+    expect(ran).toEqual([`change ${made.username} % 203.0.113.4 0`])
+    expect((await api('PATCH', `/servers/smp00001/databases/${made.id}`, { cookie: w.cookie, body: { maxConnections: 5 } })).status).toBe(422)
+    const boss = await user({ admin: true })
+    expect((await api('PATCH', `/servers/smp00001/databases/${made.id}`, { cookie: await signIn(boss.id), body: { maxConnections: 5 } })).data.maxConnections).toBe(5)
+  })
+
+  test('a failed change on the host keeps what the panel had', async () => {
+    const w = await setup()
+    const made = (await api('POST', '/servers/smp00001/databases', { cookie: w.cookie, body: { name: 'a' } })).data
+    useMysql({
+      async change() {
+        throw new ApiError(503, 'database_host_offline', 'away')
+      },
+      async password() {
+        throw new ApiError(503, 'database_host_offline', 'away')
+      },
+    })
+    expect((await api('PATCH', `/servers/smp00001/databases/${made.id}`, { cookie: w.cookie, body: { remote: '10.0.0.1' } })).status).toBe(503)
+    expect((await api('POST', `/servers/smp00001/databases/${made.id}/rotate`, { cookie: w.cookie })).status).toBe(503)
+    expect((await api('GET', '/servers/smp00001/databases', { cookie: w.cookie })).data.items[0]).toMatchObject({ remote: '%', password: made.password })
+  })
+
+  test('hosts for the location are used when the node has none, other places never', async () => {
+    const w = await setup()
+    await sql`delete from database_hosts`
+    const [other] = await sql`insert into locations (short, name) values ('hel', 'Helsinki') returning id`
+    await sql`insert into database_hosts (name, host, username, password_enc, location_id) values ('Helsinki', 'db.hel.example.com', 'root', ${await seal('x')}, ${other.id})`
+    expect((await api('POST', '/servers/smp00001/databases', { cookie: w.cookie, body: { name: 'a' } })).status).toBe(409)
+    expect((await api('GET', '/servers/smp00001/databases', { cookie: w.cookie })).data.available).toBe(false)
+    await sql`insert into database_hosts (name, host, public_host, public_port, username, password_enc, location_id) select 'Falkenstein', '10.0.0.9', 'db.example.com', 3307, 'root', ${await seal('x')}, location_id from nodes where id = ${w.node}`
+    expect((await api('POST', '/servers/smp00001/databases', { cookie: w.cookie, body: { name: 'a' } })).data).toMatchObject({ host: 'db.example.com', port: 3307 })
   })
 })

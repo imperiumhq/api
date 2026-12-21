@@ -296,8 +296,8 @@ export async function seedDemo(db: Sql = sql) {
     (${smp.id}, 'overworld', 'Spawn', 0, 0, 'place'), (${smp.id}, 'overworld', 'Market', 240, -180, 'place')`
 
   const [mysql] = await db`insert into database_hosts (name, host, port, username, password_enc, node_id, max_databases) values ('MySQL fsn', 'db.fsn.example.net', 3306, 'imperium', ${await seal(fake('db_host'))}, ${nodes['fsn-1']}, 200) returning id::text`
-  await db`insert into server_databases (server_id, host_id, name, username, password_enc, remote) values (${smp.id}, ${mysql.id}, ${`s${smp.short}_luckperms`}, ${`u${smp.short}_lp`}, ${await seal(fake('db'))}, '%')`
-  await db`insert into server_databases (server_id, host_id, name, username, password_enc, remote) values (${rp.id}, ${mysql.id}, ${`s${rp.short}_qbox`}, ${`u${rp.short}_qb`}, ${await seal(fake('db'))}, '%')`
+  await db`insert into server_databases (server_id, host_id, name, username, password_enc, remote, state) values (${smp.id}, ${mysql.id}, ${`s${smp.short}_luckperms`}, ${`u${smp.short}_lp`}, ${await seal(fake('db'))}, '%', 'ready')`
+  await db`insert into server_databases (server_id, host_id, name, username, password_enc, remote, state) values (${rp.id}, ${mysql.id}, ${`s${rp.short}_qbox`}, ${`u${rp.short}_qb`}, ${await seal(fake('db'))}, '%', 'ready')`
   await db`insert into backup_destinations (name, kind, config_enc, is_default) values ('Local disk', 'local', null, true), ('Backblaze B2', 'b2', ${await seal(JSON.stringify({ bucket: 'imperium-backups', keyId: fake('b2_key_id'), key: fake('b2_key') }))}, false)`
   const [mount] = await db`insert into mounts (name, source, target, read_only, user_mountable, description) values ('Shared maps', '/srv/shared/maps', '/maps', true, true, 'Custom maps shared by every Rust server.') returning id::text`
   await db`insert into mount_nodes (mount_id, node_id) values (${mount.id}, ${nodes['ash-1']}), (${mount.id}, ${nodes['fsn-2']})`
