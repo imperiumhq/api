@@ -4,7 +4,7 @@ import { sql } from './db'
 import { hash } from './crypto'
 import { ApiError, forbidden } from './http'
 
-export type User = { id: string; uuid: string; username: string; email: string; name: string; admin: boolean; suspended: boolean; adminRoleId: string | null }
+export type User = { id: string; uuid: string; username: string; email: string; name: string; admin: boolean; suspended: boolean; adminRoleId: string | null; plugin?: string }
 export type Auth = { user: User; via: 'session' | 'api'; sessionId?: string; scopes?: string[] }
 
 declare module 'hono' {

@@ -100,7 +100,7 @@ general.get('/servers/:id/activity', async (c) => {
     id: r.id,
     event: r.event,
     subject: r.subject,
-    actor: r.username ? { kind: r.actor_kind, name: r.username } : r.actor_kind === 'user' ? null : { kind: r.actor_kind, name: r.actor_kind },
+    actor: r.username ? { kind: r.actor_kind, name: r.username } : r.actor_kind === 'user' ? null : { kind: r.actor_kind, name: r.actor_kind === 'plugin' && typeof r.properties?.plugin === 'string' ? r.properties.plugin : r.actor_kind },
     properties: r.properties ?? {},
     ip: r.ip,
     at: iso(r.created_at)!,
