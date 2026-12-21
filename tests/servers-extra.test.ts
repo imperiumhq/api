@@ -77,6 +77,17 @@ describe('server view', () => {
     expect((await api('GET', '/servers/smp00001?live=1', { cookie: w.cookie })).data).toMatchObject({ cpuPct: 42.5, memMiB: 2048 })
   })
 
+  test('a node is asked once for its whole list when several servers live on it', async () => {
+    const w = await world()
+    for (let i = 0; i < 4; i++)
+      await sql`insert into servers (owner_id, node_id, template_id, name, game, software, memory_mib, disk_mib, startup, image, short_id) values (${w.owner.id}, ${w.node}, ${w.template}, ${`Extra ${i}`}, 'minecraft', 'paper', 1024, 1024, 'x', 'y', ${`extra00${i}`})`
+    const rows = await sql`select uuid::text, name from servers order by id`
+    reply('GET /api/servers', rows.map((r: { uuid: string; name: string }) => ({ uuid: r.uuid, state: r.name === 'Extra 1' ? 'offline' : 'running' })))
+    const list = await api('GET', '/servers?live=1', { cookie: w.cookie })
+    expect(calls.map((c) => c.path)).toEqual(['/api/servers'])
+    expect(Object.fromEntries(list.data.map((s: { name: string; power: string }) => [s.name, s.power]))).toEqual({ 'Survival SMP': 'running', 'Extra 0': 'running', 'Extra 1': 'offline', 'Extra 2': 'running', 'Extra 3': 'running' })
+  })
+
   test('stats fill players from the game query and survive a failed query', async () => {
     const w = await world()
     reply(`GET /api/servers/${w.server.uuid}`, { state: 'running', stats: {} })

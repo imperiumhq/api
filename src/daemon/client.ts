@@ -5,7 +5,7 @@ import { ApiError } from '../lib/http'
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE'
 
 export interface Daemon {
-  call<T = unknown>(method: Method, path: string, body?: unknown, query?: Record<string, string>): Promise<T>
+  call<T = unknown>(method: Method, path: string, body?: unknown, query?: Record<string, string>, timeoutMs?: number): Promise<T>
   raw(method: Method, path: string, body?: string | Uint8Array, query?: Record<string, string>): Promise<string>
 }
 
@@ -24,15 +24,15 @@ class HttpDaemon implements Daemon {
     return text
   }
 
-  async call<T>(method: Method, path: string, body?: unknown, query?: Record<string, string>): Promise<T> {
-    const res = await this.send(method, path, body === undefined ? undefined : JSON.stringify(body), query, 'application/json')
+  async call<T>(method: Method, path: string, body?: unknown, query?: Record<string, string>, timeoutMs?: number): Promise<T> {
+    const res = await this.send(method, path, body === undefined ? undefined : JSON.stringify(body), query, 'application/json', timeoutMs)
     const text = await res.text()
     const data = text ? safeJson(text) : null
     if (!res.ok) throw failure(res.status, data)
     return data as T
   }
 
-  private async send(method: Method, path: string, body: string | Uint8Array | undefined, query: Record<string, string> | undefined, type: string): Promise<Response> {
+  private async send(method: Method, path: string, body: string | Uint8Array | undefined, query: Record<string, string> | undefined, type: string, timeoutMs = 30_000): Promise<Response> {
     const u = new URL(path, this.url)
     for (const [k, v] of Object.entries(query ?? {})) u.searchParams.set(k, v)
     try {
@@ -40,7 +40,7 @@ class HttpDaemon implements Daemon {
         method,
         headers: { authorization: `Bearer ${this.token}`, accept: 'application/json', ...(body !== undefined ? { 'content-type': type } : {}) },
         body: typeof body === 'string' || body === undefined ? body : new Uint8Array(body),
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(timeoutMs),
       })
     } catch {
       throw new ApiError(503, 'node_offline', 'The node is not answering right now.')

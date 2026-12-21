@@ -39,8 +39,7 @@ servers.get('/servers', async (c) => {
   const all = u.admin && c.req.query('all') === '1'
   const rows = await cardRows(u.id, { all })
   const isLive = c.req.query('live') === '1'
-  const live = isLive ? await livePower(rows) : new Map()
-  const usage = isLive ? await liveUsage(rows.map((r) => r.pk)) : new Map()
+  const [live, usage] = isLive ? await Promise.all([livePower(rows), liveUsage(rows.map((r) => r.pk))]) : [new Map(), new Map()]
   return c.json(rows.map((r) => toCard(r, u.id, live.get(r.uuid) ?? 'offline', usage.get(r.pk))))
 })
 
@@ -227,17 +226,19 @@ servers.post('/servers', async (c) => {
 
 servers.get('/servers/:id', async (c) => {
   const a = await access(c, 'console.read')
-  const [row] = await cardRows(a.user.id, { serverId: a.server.id, all: true })
-  const [x] = await sql`
+  const isLive = c.req.query('live') === '1'
+  const [[row], [x], children, live, used] = await Promise.all([
+    cardRows(a.user.id, { serverId: a.server.id, all: true }),
+    sql`
     select s.description, s.memory_mib, s.swap_mib, s.disk_mib, s.cpu_pct, s.database_limit, s.backup_limit, s.port_limit, s.auto_update, s.crash_restart, p.short_id as parent, t.features
     from servers s join templates t on t.id = s.template_id left join servers p on p.id = s.parent_id
-    where s.id = ${a.server.id}`
-  const isLive = c.req.query('live') === '1'
-  const power = isLive ? ((await livePower([row])).get(row.uuid) ?? 'offline') : 'offline'
-  const usage = isLive ? (await liveUsage([row.pk])).get(row.pk) : undefined
-  const children = await sql`select short_id, name from servers where parent_id = ${a.server.id} order by id`
+    where s.id = ${a.server.id}`,
+    sql`select short_id, name from servers where parent_id = ${a.server.id} order by id`,
+    isLive ? livePower([a.server]) : null,
+    isLive ? liveUsage([a.server.id]) : null,
+  ])
   const out: Server = {
-    ...toCard(row, a.user.id, power, usage),
+    ...toCard(row, a.user.id, live?.get(a.server.uuid) ?? 'offline', used?.get(a.server.id)),
     uuid: a.server.uuid,
     description: x.description,
     limits: { memoryMiB: x.memory_mib, swapMiB: x.swap_mib, diskMiB: x.disk_mib, cpuPct: x.cpu_pct, databases: x.database_limit, backups: x.backup_limit, ports: x.port_limit },

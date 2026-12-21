@@ -93,19 +93,46 @@ export async function cardRows(userId: string, opts: { all?: boolean; serverId?:
     order by coalesce(p.pinned, false) desc, lower(s.name), s.id`) as CardRow[]
 }
 
-export async function livePower(rows: { uuid: string; node_id: string }[]): Promise<Map<string, Power>> {
-  const out = new Map<string, Power>()
-  await Promise.all(
-    rows.map(async (r) => {
-      try {
-        const d = await daemonFor(r.node_id)
-        const s = await d.call<{ state?: string }>('GET', `/api/servers/${r.uuid}`)
-        out.set(r.uuid, toPower(s?.state))
-      } catch {
-        out.set(r.uuid, 'offline')
+export const LIVE_TIMEOUT_MS = 4000
+const LIST_FROM = 4
+const SKIP_SLOW_MS = 15_000
+const slow = new Map<string, number>()
+
+async function nodePower(nodeId: string, uuids: string[], out: Map<string, Power>) {
+  if ((slow.get(nodeId) ?? 0) > Date.now()) return
+  const started = Date.now()
+  try {
+    const d = await daemonFor(nodeId)
+    if (uuids.length >= LIST_FROM) {
+      const all = await d.call<{ uuid?: string; state?: string }[]>('GET', '/api/servers', undefined, undefined, LIVE_TIMEOUT_MS)
+      if (Array.isArray(all)) {
+        const states = new Map(all.map((s) => [String(s.uuid).toLowerCase(), s.state]))
+        for (const u of uuids) out.set(u, toPower(states.get(u)))
+        return
       }
-    }),
-  )
+    }
+    await Promise.all(
+      uuids.map(async (u) => {
+        const s = await d.call<{ state?: string }>('GET', `/api/servers/${u}`, undefined, undefined, LIVE_TIMEOUT_MS).catch(() => null)
+        out.set(u, toPower(s?.state))
+      }),
+    )
+  } catch {
+  } finally {
+    if (Date.now() - started >= LIVE_TIMEOUT_MS) slow.set(nodeId, Date.now() + SKIP_SLOW_MS)
+    else slow.delete(nodeId)
+  }
+}
+
+export async function livePower(rows: { uuid: string; node_id: string }[]): Promise<Map<string, Power>> {
+  const out = new Map<string, Power>(rows.map((r) => [r.uuid, 'offline']))
+  const byNode = new Map<string, string[]>()
+  for (const r of rows) {
+    const list = byNode.get(r.node_id)
+    if (list) list.push(r.uuid)
+    else byNode.set(r.node_id, [r.uuid])
+  }
+  await Promise.all([...byNode].map(([node, uuids]) => nodePower(node, uuids, out)))
   return out
 }
 
