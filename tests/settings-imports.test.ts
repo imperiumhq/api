@@ -152,3 +152,44 @@ describe('import test and run', () => {
     expect((await api('POST', '/servers/smp00001/imports', { cookie: m.cookie, body: { url: 'https://cdn.example.com/a.zip' } })).status).toBe(403)
   })
 })
+
+describe('import from another host', () => {
+  const ready = async () => {
+    const w = await world()
+    await sql`update nodes set facts = ${{ features: ['remote-import'] }}`
+    return w
+  }
+  const source = { protocol: 'sftp', host: 'files.oldhost.com', username: 'u', secret: 'p4ss-word', path: '/server' }
+
+  test('lists the folder without giving the password back', async () => {
+    const w = await ready()
+    reply('POST /api/servers/.*/remote/list', { files: [{ name: 'world', size: 0, kind: 'directory' }, { name: 'server.jar', size: 5, kind: 'file' }] })
+    const r = await api('POST', '/servers/smp00001/imports/test', { cookie: w.cookie, body: source })
+    expect(r.data).toEqual({ ok: true, kind: 'remote', path: '/server', files: [{ name: 'world', size: 0, kind: 'directory' }, { name: 'server.jar', size: 5, kind: 'file' }] })
+    expect(calls[0]!.body).toEqual({ source: { protocol: 'sftp', host: 'files.oldhost.com', port: 22, username: 'u', password: 'p4ss-word', private_key: null, path: '/server' } })
+  })
+
+  test('runs as a job with progress, from a saved connection', async () => {
+    const w = await ready()
+    const saved = await api('PUT', '/servers/smp00001/imports/profiles', { cookie: w.cookie, body: { profiles: [{ name: 'Old', ...source }] } })
+    calls.length = 0
+    reply('POST /api/servers/.*/remote/import', { task: '6d3c1f0e-8a4b-4c55-9f61-2b9e6f0f7a11', kind: 'remote', state: 'running' })
+    reply('GET /api/servers/.*/tasks/.*', { task: '6d3c1f0e-8a4b-4c55-9f61-2b9e6f0f7a11', kind: 'remote', state: 'done', progress: { bytes_done: 50, bytes_total: 50, files_done: 3 } })
+    const r = await api('POST', '/servers/smp00001/imports', { cookie: w.cookie, body: { profile: saved.data.items[0].id, targetDir: '/' } })
+    expect(r.status).toBe(202)
+    await settled(r.data.id)
+    expect((await api('GET', '/servers/smp00001/imports', { cookie: w.cookie })).data.items[0]).toMatchObject({ status: 'done', bytesDone: 50, bytesTotal: 50, filesDone: 3, error: null })
+    const seen = JSON.stringify(await sql`select subject, properties from activity`)
+    expect(seen).toContain('sftp://files.oldhost.com/server')
+    expect(seen).not.toContain('p4ss-word')
+  })
+
+  test('a failed copy says why', async () => {
+    const w = await ready()
+    reply('POST /api/servers/.*/remote/import', { task: '6d3c1f0e-8a4b-4c55-9f61-2b9e6f0f7a11', kind: 'remote', state: 'running' })
+    reply('GET /api/servers/.*/tasks/.*', { task: '6d3c1f0e-8a4b-4c55-9f61-2b9e6f0f7a11', kind: 'remote', state: 'failed', error: 'permission denied' })
+    const r = await api('POST', '/servers/smp00001/imports', { cookie: w.cookie, body: source })
+    await settled(r.data.id)
+    expect((await sql`select status, error from imports`)[0]).toEqual({ status: 'failed', error: 'permission denied' })
+  })
+})

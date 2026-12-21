@@ -1,7 +1,7 @@
 import { ApiError } from '../lib/http'
 import type { Daemon } from './client'
 
-export type NodeTask<T = unknown> = { task: string; kind: string; state: 'running' | 'done' | 'failed'; result?: T; status?: number; error?: string }
+export type NodeTask<T = unknown> = { task: string; kind: string; state: 'running' | 'done' | 'failed'; result?: T; status?: number; error?: string; progress?: { bytes_done?: number; bytes_total?: number | null; files_done?: number } | null }
 
 export const taskTiming = { waitSecs: 15, lostMs: 120_000, pauseMs: 1000 }
 
@@ -34,7 +34,7 @@ export async function startWork<T>(d: Daemon, uuid: string, work: Work, body: un
   return isTask(r) ? { task: r.task } : { result: r as T }
 }
 
-export async function followTask<T>(d: Daemon, uuid: string, id: string, maxMs = WORK_MAX): Promise<NodeTask<T>> {
+export async function followTask<T>(d: Daemon, uuid: string, id: string, maxMs = WORK_MAX, onNews?: (t: NodeTask<T>) => Promise<void> | void): Promise<NodeTask<T>> {
   const end = Date.now() + maxMs
   let lost = 0
   for (;;) {
@@ -42,6 +42,7 @@ export async function followTask<T>(d: Daemon, uuid: string, id: string, maxMs =
     try {
       const t = await readTask<T>(d, uuid, id, Math.max(0, Math.min(taskTiming.waitSecs, Math.floor(left / 1000))))
       lost = 0
+      await onNews?.(t)
       if (t.state !== 'running' || Date.now() >= end) return t
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) throw new ApiError(502, 'job_lost', 'The node lost track of this job. It may have restarted, so check the files before trying again.')

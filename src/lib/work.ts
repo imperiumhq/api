@@ -70,9 +70,9 @@ export async function claim(a: Who, want: Want): Promise<Work> {
     if (s.status && !FREE.includes(s.status)) throw conflict(busyText(s.status))
     const [saving] = await tx`select 1 from backups where server_id = ${a.server.id} and ok is null and completed_at is null and (task is not null or created_at > now() - interval '2 hours')`
     if (saving) throw conflict('A backup of this server is being made. Wait for it to finish.')
-    const [importing] = await tx`select 1 from imports where server_id = ${a.server.id} and status in ('queued', 'running') and started_at > now() - interval '3 hours'`
+    const [importing] = await tx`select 1 from imports where server_id = ${a.server.id} and status in ('queued', 'running') and coalesce(beat_at, started_at) > now() - interval '3 minutes'`
     if (importing) throw conflict('An import is running on this server. Wait for it, or cancel it first.')
-    const [deploying] = await tx`select 1 from git_deploys g join git_repos r on r.id = g.repo_id where r.server_id = ${a.server.id} and g.status in ('queued', 'running') and g.started_at > now() - interval '15 minutes'`
+    const [deploying] = await tx`select 1 from git_deploys g join git_repos r on r.id = g.repo_id where r.server_id = ${a.server.id} and g.status in ('queued', 'running') and coalesce(g.beat_at, g.started_at) > now() - interval '3 minutes'`
     if (deploying) throw conflict('A deploy from GitHub is running on this server. Wait for it to finish.')
     const [w] = await tx`
       insert into server_work (server_id, kind, subject, actor_id, steps, step, waits, lease_until)
