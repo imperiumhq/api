@@ -85,7 +85,13 @@ Without mail set up, verify, reset and invite links are printed to the console s
 
 ## First admin
 
-On a fresh database the first account made through `POST /api/auth/register` is an admin, whatever the registration setting says. This is how the installer makes the owner's account. It is written to the audit log as `users.first_admin`. After that, registration follows the admin setting. `scripts/dev.sh` seeds an admin, so in local development this only matters on an empty database.
+The installer makes the owner's account with `scripts/imperium.ts admin`, and `scripts/dev.sh` seeds one. Signing up never makes an admin.
+
+If a panel has no admin, the API prints a one-time setup code when it starts, and the panel's sign-in page asks for it (`POST /api/auth/setup`). The code works once, for an hour, and only its hash is stored. `bun scripts/imperium.ts setup-code` prints a new one. Once a panel has had an admin this is closed for good; if every admin is gone, use `scripts/imperium.ts admin`. The new account is written to the audit log as `users.first_admin`.
+
+## First-run setup
+
+`GET` and `PUT /api/admin/setup` hold which setup steps are done or skipped, for full admins only. The panel opens the setup on its own while the state is `open` and there are no servers. `later` and `finished` stop that. The migration marks panels that already had servers, more than one user or changed settings as finished.
 
 ## Plugins and themes
 

@@ -90,10 +90,15 @@ test('every route outside the allowlist is refused as read-only', async () => {
 })
 
 test('anonymous visitors are refused too', async () => {
-  for (const [m, path] of [['POST', '/auth/register'], ['POST', '/auth/forgot'], ['POST', '/daemon/enrol'], ['GET', '/scim/v2/Users'], ['POST', '/hooks/github/1']] as const) {
+  for (const [m, path] of [['POST', '/auth/register'], ['POST', '/auth/setup'], ['POST', '/auth/forgot'], ['POST', '/daemon/enrol'], ['GET', '/scim/v2/Users'], ['POST', '/hooks/github/1']] as const) {
     const res = await api(m, path, { body: {} })
     expect(res.data?.error?.code, `${m} ${path}`).toBe('demo_read_only')
   }
+})
+
+test('the demo never offers the first-run setup', async () => {
+  expect((await api('GET', '/auth/methods')).data.setup).toBe(false)
+  for (const [m, body] of [['GET', undefined], ['PUT', { state: 'finished' }]] as const) expect((await api(m, '/admin/setup', { cookie, body })).data.error.code).toBe('demo_read_only')
 })
 
 test('harmless writes work and reach no daemon', async () => {
