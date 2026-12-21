@@ -41,7 +41,7 @@ export function fakeNetwork(reply: (url: string) => Response = () => new Respons
     outbound.push({ url, method: String(init.method ?? 'GET') })
     return reply(url)
   }
-  network.check = async (url) => new URL(url)
+  network.check = async (url) => ({ url: new URL(url), ips: ['192.0.2.1'] })
 }
 
 export async function cleanPlugins() {

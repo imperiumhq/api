@@ -4,7 +4,7 @@ import { limit } from '../lib/ratelimit'
 import { settingHosts, usesHosts } from './hosts'
 import type { PluginRow } from './registry'
 import { domainAllowed, type PluginManifest } from './sdk/manifest'
-import { network } from './supervisor'
+import { network, readUpTo } from './supervisor'
 
 export const IMAGE_MAX = 5 * 1024 * 1024
 export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif'] as const
@@ -93,29 +93,9 @@ export function signatureOk(id: string, url: string, exp: unknown, sig: unknown,
 }
 
 async function read(res: Response) {
-  const len = Number(res.headers.get('content-length') ?? 0)
-  if (len > IMAGE_MAX) throw new ApiError(502, 'image_too_large', 'That image is over 5 MB.')
-  const reader = res.body?.getReader()
-  if (!reader) return new Uint8Array()
-  const parts: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.length
-    if (size > IMAGE_MAX) {
-      await reader.cancel().catch(() => {})
-      throw new ApiError(502, 'image_too_large', 'That image is over 5 MB.')
-    }
-    parts.push(value)
-  }
-  const out = new Uint8Array(size)
-  let at = 0
-  for (const p of parts) {
-    out.set(p, at)
-    at += p.length
-  }
-  return out
+  const data = await readUpTo(res, IMAGE_MAX)
+  if (!data) throw new ApiError(502, 'image_too_large', 'That image is over 5 MB.')
+  return data
 }
 
 export async function fetchImage(row: PluginRow, start: URL): Promise<Cached> {
@@ -126,14 +106,15 @@ export async function fetchImage(row: PluginRow, start: URL): Promise<Cached> {
   let u = start
   for (let hop = 0; ; hop++) {
     if (!allowedHost(row, u.hostname)) throw new ApiError(403, 'plugin_permission', `${u.hostname} is not in this plugin's images list.`)
+    let ips: string[]
     try {
-      await network.check(u.toString())
+      ips = (await network.check(u.toString())).ips
     } catch {
       throw new ApiError(403, 'plugin_permission', `${u.hostname} is not a public address.`)
     }
     let res: Response
     try {
-      res = await network.fetch(u.toString(), { method: 'GET', headers: { accept: IMAGE_TYPES.join(', '), 'user-agent': `imperium-plugin/${row.id}` }, redirect: 'manual', signal: AbortSignal.timeout(10_000) })
+      res = await network.fetch(u.toString(), { method: 'GET', headers: { accept: IMAGE_TYPES.join(', '), 'user-agent': `imperium-plugin/${row.id}` }, redirect: 'manual', signal: AbortSignal.timeout(10_000) }, ips)
     } catch {
       throw new ApiError(502, 'image_unreachable', `Could not reach ${u.hostname}.`)
     }

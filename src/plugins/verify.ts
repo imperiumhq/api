@@ -3,6 +3,7 @@ import { sql, type Sql } from '../lib/db'
 import { ApiError } from '../lib/http'
 import { setting, updateSettings } from '../lib/settings'
 import { registryKeys, signerName } from './keys'
+import { MAX_HOPS, nextHop } from './redirects'
 import { getPlugin, type PluginRow } from './registry'
 import { firstPartyAllowed, isReservedId, reservedMessage } from './sdk/manifest'
 import { parseSig, revokedReason, verifyRevocations, verifySig, type RevocationEntry } from './sdk/signature'
@@ -141,14 +142,28 @@ export async function applyRevocations() {
   return revoked
 }
 
+async function fetchPublic(start: string) {
+  const signal = AbortSignal.timeout(20_000)
+  let at = start
+  for (let hop = 0; hop <= MAX_HOPS; hop++) {
+    const { url, ips } = await network.check(at)
+    const res = await network.fetch(url.toString(), { redirect: 'manual', headers: { accept: 'application/json' }, signal }, ips)
+    const next = nextHop(res, url)
+    if (!next) return res
+    await res.body?.cancel().catch(() => {})
+    if (url.protocol === 'https:' && !next.startsWith('https:')) throw new Error('The revocation list redirected to an address that is not https.')
+    at = next
+  }
+  throw new Error('The revocation list redirected too many times.')
+}
+
 export async function checkRevocations(opts: { force?: boolean } = {}) {
   const url = revocationUrl()
   if (!url) return { checked: false, revoked: [] as string[] }
   const [cur] = await sql`select issued_at, fetched_at from plugin_revocations where id = 1`
   if (!opts.force && cur && new Date(cur.fetched_at).getTime() > Date.now() - 86_400_000) return { checked: false, revoked: [] as string[] }
   try {
-    const u = await network.check(url)
-    const res = await network.fetch(u.toString(), { redirect: 'follow', headers: { accept: 'application/json' }, signal: AbortSignal.timeout(20_000) })
+    const res = await fetchPublic(url)
     if (!res.ok) throw new Error(`The revocation list answered ${res.status}.`)
     const text = await res.text()
     if (text.length > 1024 * 1024) throw new Error('The revocation list is over 1 MB.')

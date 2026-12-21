@@ -5,7 +5,8 @@ import { token } from '../lib/crypto'
 import { sql } from '../lib/db'
 import { ApiError } from '../lib/http'
 import { permFor } from '../lib/gamecmd'
-import { publicUrl } from '../lib/remote'
+import { fetchAt } from '../lib/net'
+import { publicTarget } from '../lib/remote'
 import { connect, ensureRole, migrateSchema } from './db'
 import { nextRun, normalise as normaliseCron, validTimezone } from '../lib/cron'
 import type { ProviderGrant } from './game'
@@ -64,8 +65,36 @@ const maxCrashes = () => Number(process.env.PLUGIN_MAX_CRASHES ?? 5)
 const CRASH_WINDOW = 10 * 60_000
 
 export const network = {
-  fetch: (url: string, init: RequestInit) => fetch(url, init),
-  check: async (url: string) => publicUrl(url, 'url'),
+  fetch: (url: string, init: RequestInit, ips: readonly string[]) => fetchAt(url, init, ips),
+  check: async (url: string) => publicTarget(url, 'url'),
+}
+
+export async function readUpTo(res: Response, max: number): Promise<Uint8Array<ArrayBuffer> | null> {
+  const reader = res.body?.getReader()
+  if (!reader) return new Uint8Array()
+  if (Number(res.headers.get('content-length') ?? 0) > max) {
+    await reader.cancel().catch(() => {})
+    return null
+  }
+  const parts: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.length
+    if (size > max) {
+      await reader.cancel().catch(() => {})
+      return null
+    }
+    parts.push(value)
+  }
+  const out = new Uint8Array(size)
+  let at = 0
+  for (const p of parts) {
+    out.set(p, at)
+    at += p.length
+  }
+  return out
 }
 
 let bwrapOk: boolean | undefined
@@ -231,12 +260,12 @@ export async function pluginFetch(row: PluginRow, params: Record<string, unknown
   const seen: string[] = []
   let res: Response
   for (let hop = 0; ; hop++) {
-    await checkHop(row, u, seen)
+    const ips = await checkHop(row, u, seen)
     const origin = seen[0]
     seen.push(u.hostname.toLowerCase())
     const send = origin && origin !== u.hostname.toLowerCase() ? Object.fromEntries(Object.entries(headers).filter(([k]) => k.toLowerCase() !== 'authorization')) : headers
     try {
-      res = await network.fetch(u.toString(), { method, headers: { 'user-agent': `imperium-plugin/${row.id}`, ...send }, body: method === 'GET' || method === 'HEAD' ? undefined : body, redirect: 'manual', signal: AbortSignal.timeout(15_000) })
+      res = await network.fetch(u.toString(), { method, headers: { 'user-agent': `imperium-plugin/${row.id}`, ...send }, body: method === 'GET' || method === 'HEAD' ? undefined : body, redirect: 'manual', signal: AbortSignal.timeout(15_000) }, ips)
     } catch {
       throw new ApiError(502, 'fetch_failed', `Could not reach ${u.hostname}.`)
     }
@@ -253,8 +282,10 @@ export async function pluginFetch(row: PluginRow, params: Record<string, unknown
     if (to.username || to.password || (to.protocol !== 'https:' && !(to.protocol === 'http:' && u.protocol === 'http:'))) throw new ApiError(502, 'fetch_failed', `${u.hostname} redirected to an address that is not https.`)
     u = to
   }
-  const buf = new Uint8Array(await res.arrayBuffer())
-  if (buf.length > MAX_RESPONSE) throw new ApiError(502, 'fetch_failed', 'The response was over 5 MB.')
+  const buf = await readUpTo(res, MAX_RESPONSE).catch(() => {
+    throw new ApiError(502, 'fetch_failed', `${u.hostname} stopped answering.`)
+  })
+  if (!buf) throw new ApiError(502, 'fetch_failed', 'The response was over 5 MB.')
   const out: Record<string, string> = {}
   res.headers.forEach((v, k) => {
     if (k !== 'set-cookie') out[k] = v

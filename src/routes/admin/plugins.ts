@@ -35,11 +35,11 @@ const view = async (id: string) => {
 async function download(raw: string, max = LIMITS.packageBytes, missingOk = false): Promise<Uint8Array | null> {
   let url = raw
   for (let hop = 0; hop < 4; hop++) {
-    const u = await network.check(url)
+    const { url: u, ips } = await network.check(url)
     if (u.protocol !== 'https:') throw bad('Install links must use https.', 'url')
     let res: Response
     try {
-      res = await network.fetch(u.toString(), { redirect: 'manual', headers: { accept: 'application/zip, application/octet-stream' }, signal: AbortSignal.timeout(30_000) })
+      res = await network.fetch(u.toString(), { redirect: 'manual', headers: { accept: 'application/zip, application/octet-stream' }, signal: AbortSignal.timeout(30_000) }, ips)
     } catch {
       throw new ApiError(502, 'download_failed', `Could not download ${u.hostname}.`)
     }

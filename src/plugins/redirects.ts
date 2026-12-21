@@ -42,7 +42,7 @@ export async function checkHop(row: Pick<PluginRow, 'id' | 'trusted' | 'granted'
   if (!given && !hopAllowed(row, u.hostname, seen, await liveHosts(row, 'network'))) throw deny(`${u.hostname} is not in this plugin's network list.`)
   if (!given && u.protocol !== 'https:') throw deny(`Plugins can only reach ${u.hostname} over https.`)
   try {
-    await network.check(u.toString())
+    return (await network.check(u.toString())).ips
   } catch {
     throw deny(`Plugins cannot reach ${u.hostname} because it is not a public address.`)
   }
@@ -64,12 +64,12 @@ export async function resolveDownload(row: PluginRow, raw: string): Promise<{ ur
   const seen: string[] = []
   const hops: string[] = []
   for (let i = 0; ; i++) {
-    await checkHop(row, u, seen)
+    const ips = await checkHop(row, u, seen)
     seen.push(u.hostname.toLowerCase())
     hops.push(u.toString())
     let res: Response
     try {
-      res = await network.fetch(u.toString(), { method: 'GET', headers: { 'user-agent': `imperium-plugin/${row.id}` }, redirect: 'manual', signal: AbortSignal.timeout(15_000) })
+      res = await network.fetch(u.toString(), { method: 'GET', headers: { 'user-agent': `imperium-plugin/${row.id}` }, redirect: 'manual', signal: AbortSignal.timeout(15_000) }, ips)
     } catch {
       throw new ApiError(502, 'fetch_failed', `Could not reach ${u.hostname}.`)
     }

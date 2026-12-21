@@ -96,7 +96,7 @@ function web(routes: Record<string, (url: URL) => Response>, privateHosts: strin
   network.check = async (url) => {
     const u = new URL(url)
     if (privateHosts.includes(u.hostname) || u.hostname === '127.0.0.1') throw new Error('private')
-    return u
+    return { url: u, ips: ['192.0.2.1'] }
   }
 }
 
