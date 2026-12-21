@@ -5,6 +5,7 @@ import { adminGame, unbanIdCommand } from './lib/gamecmd'
 import { enterprise } from './lib/license'
 import { adoptScheduled, clearRemovals, pruneBackups, resumeBackups } from './lib/backups'
 import { ONLINE } from './lib/nodes'
+import { updateJobs } from './lib/updates'
 import { runDueSchedules } from './plugins/schedules'
 import { runDueJobs } from './plugins/supervisor'
 import { finishInstall, type InstallTarget } from './routes/daemon'
@@ -104,15 +105,17 @@ type DaemonServer = { uuid?: string; state?: string; install_error?: string | nu
 async function syncNode(db: Sql, id: string) {
   let list: DaemonServer[]
   let version: string | null = null
+  let selfUpdate = false
   try {
     const d = await daemonFor(id)
-    const sys = await d.call<{ version?: unknown }>('GET', '/api/system')
+    const sys = await d.call<{ version?: unknown; features?: unknown }>('GET', '/api/system')
     if (typeof sys?.version === 'string') version = sys.version.slice(0, 64)
+    selfUpdate = Array.isArray(sys?.features) && sys.features.includes('self-update')
     list = await d.call<DaemonServer[]>('GET', '/api/servers')
   } catch {
     return null
   }
-  await db`update nodes set last_seen_at = now(), daemon_version = coalesce(${version}, daemon_version) where id = ${id}`
+  await db`update nodes set last_seen_at = now(), daemon_version = coalesce(${version}, daemon_version), facts = facts || ${{ selfUpdate }} where id = ${id}`
   if (!Array.isArray(list)) return 0
   const states = new Map(list.filter((s) => s.uuid).map((s) => [String(s.uuid).toLowerCase(), s]))
   const waiting = (await db`select id::text, uuid::text, name, owner_id::text, status, installed_at from servers where node_id = ${id} and status = 'installing'`) as InstallTarget[]
@@ -162,7 +165,11 @@ export async function backups() {
   return { resumed: await resumeBackups(), adopted: await adoptScheduled(), pruned: await pruneBackups(), cleared: await clearRemovals() }
 }
 
-export const jobs = { syncNodes, backups, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations }
+export async function updates(db: Sql = sql) {
+  return updateJobs(db)
+}
+
+export const jobs = { syncNodes, updates, backups, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations }
 
 export async function runJobs(db: Sql = sql) {
   const out: Record<string, unknown> = {}
