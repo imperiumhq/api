@@ -10,7 +10,7 @@ export class ApiError extends Error {
 export const bad = (message: string, field?: string) => new ApiError(422, 'invalid', message, field)
 export const notFound = (what = 'That') => new ApiError(404, 'not_found', `${what} was not found.`)
 export const forbidden = (message = 'You do not have permission to do that.') => new ApiError(403, 'forbidden', message)
-export const conflict = (message: string) => new ApiError(409, 'conflict', message)
+export const conflict = (message: string, code = 'conflict') => new ApiError(409, code, message)
 
 export function onError(err: Error, c: Context) {
   if (err instanceof ApiError) return c.json({ error: { code: err.code, message: err.message, ...(err.field ? { field: err.field } : {}) } }, err.status)

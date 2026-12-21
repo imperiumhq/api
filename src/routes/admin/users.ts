@@ -156,7 +156,7 @@ users.delete('/admin/users/:user', async (c) => {
     for (;;) {
       const [s] = await sql`select s.id::text, s.short_id, s.name from servers s where s.owner_id = ${id} and (s.parent_id is null or not exists (select 1 from servers p where p.id = s.parent_id and p.owner_id = ${id})) order by s.id limit 1`
       if (!s) break
-      await deleteServers(s.id, { force: true, write: (tx) => audit(c, 'servers.delete', s.short_id, { name: s.name, owner: before.username }, { withAccount: true }, tx) })
+      await deleteServers(s.id, { force: true, locked: true, write: (tx) => audit(c, 'servers.delete', s.short_id, { name: s.name, owner: before.username }, { withAccount: true }, tx) })
       gone.push(s.name)
     }
   await sql.begin(async (tx) => {

@@ -207,6 +207,7 @@ export const settings = [
   s('PUT', '/people/:member', 'people.edit'),
   s('DELETE', '/people/:member', 'people.remove'),
   s('GET', '/sftp', 'files.sftp'),
+  s('GET', '/losses', 'settings.rename'),
   s('GET', '/secrets', 'settings.secrets'),
   s('PUT', '/secrets/:key', 'settings.secrets', 'both', 'PUT /api/servers/{uuid}'),
   s('DELETE', '/secrets/:key', 'settings.secrets', 'both', 'PUT /api/servers/{uuid}'),

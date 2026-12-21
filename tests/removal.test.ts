@@ -53,6 +53,40 @@ describe('deleting servers', () => {
     expect((await sql`select 1 from node_removals`).length).toBe(0)
   })
 
+  test('says what goes with it, and locked backups have to be agreed to', async () => {
+    const w = await world()
+    const [old] = await sql`insert into nodes (name, fqdn, memory_mib, disk_mib, api_url) values ('Old node', 'old.example.com', 1, 1, 'http://old') returning id::text`
+    const [d] = await sql`insert into backup_destinations (name, kind) values ('Offsite', 's3') returning id::text`
+    await sql`insert into backups (server_id, node_id, name, bytes, ok, locked, completed_at) values (${w.server.id}, ${w.node}, 'a', 100, true, false, now()), (${w.server.id}, ${old.id}, 'b', 100, true, true, now()), (${w.server.id}, ${w.node}, 'c', null, false, false, now())`
+    await sql`insert into backups (server_id, node_id, name, bytes, ok, completed_at, on_node, destination_id, via, upload_state, object) values (${w.server.id}, ${w.node}, 'd', 100, true, now(), false, ${d.id}, 'panel', 'stored', ${{ key: 'k', bucket: 'b', endpoint: 'e' }})`
+    const losses = await api('GET', '/servers/smp00001/losses', { cookie: w.cookie })
+    const [n] = await sql`select name from nodes where id = ${w.node}`
+    expect(losses.data).toEqual({
+      server: { id: 'smp00001', name: 'Survival SMP' },
+      splits: [],
+      databases: 0,
+      addresses: [],
+      backups: { count: 3, locked: 1, nodes: [{ name: n.name, count: 1, bytes: 100 }, { name: 'Old node', count: 1, bytes: 100 }], storages: [{ name: 'Offsite', count: 1, bytes: 100 }] },
+    })
+    const cookie = await boss()
+    expect((await api('GET', '/admin/servers/losses?ids=smp00001,none', { cookie })).data.items).toEqual([losses.data])
+    expect((await api('GET', '/admin/servers/losses', { cookie })).status).toBe(422)
+
+    const no = await api('DELETE', '/servers/smp00001', { cookie: w.cookie })
+    expect([no.status, no.data.error.code]).toEqual([409, 'locked_backups'])
+    expect((await api('DELETE', '/admin/servers/smp00001?force=1', { cookie })).data.error.code).toBe('locked_backups')
+    expect(calls).toHaveLength(0)
+
+    reply('DELETE /api/servers/.*', (c: { node: string }) => {
+      if (c.node === old.id) throw new ApiError(503, 'node_offline', 'away')
+      return null
+    })
+    expect((await api('DELETE', '/servers/smp00001?locked=1', { cookie: w.cookie })).data).toEqual({ waiting: 1 })
+    expect(calls.slice(0, 2).map((c) => [c.node, c.method])).toEqual([[w.node, 'DELETE'], [old.id, 'DELETE']])
+    expect(await sql`select node_id::text, uuid::text from node_removals`).toEqual([{ node_id: old.id, uuid: w.server.uuid }])
+    expect(await sql`select destination_id::text as d from backup_removals`).toEqual([{ d: d.id }])
+  })
+
   test('its databases and DNS records are queued with it', async () => {
     const w = await world()
     process.env.DOMAIN_ZONES = 'imperium.gg'

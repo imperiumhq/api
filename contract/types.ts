@@ -135,6 +135,13 @@ export type Backup = {
   upload: BackupUpload | null
   restore: { state: 'running' | 'done' | 'failed'; error: string | null } | null
 }
+export type Losses = {
+  server: { id: Id; name: string }
+  splits: { id: Id; name: string }[]
+  databases: number
+  addresses: string[]
+  backups: { count: number; locked: number; nodes: { name: string; count: number; bytes: number }[]; storages: { name: string; count: number; bytes: number }[] }
+}
 export type StorageTest = { ok: boolean; node: string | null; checks: { name: 'multipart' | 'write' | 'read' | 'delete'; ok: boolean; error: string | null }[]; message: string }
 export type ScheduleStep = { action: 'command' | 'power' | 'backup' | 'delete_files' | 'wait' | 'announce'; payload: string; delaySecs: number; continueOnFailure: boolean }
 export type Schedule = { id: Id; name: string; cron: string; timezone: string; enabled: boolean; onlyWhenOnline: boolean; lastRunAt: Time | null; nextRunAt: Time | null; lastOk: boolean | null; lastError: string | null; waiting: { since: Time; reason: string | null } | null; steps: ScheduleStep[] }

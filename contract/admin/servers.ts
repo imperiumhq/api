@@ -3,6 +3,7 @@ import { r } from '../route'
 export const servers = [
   r('GET', '/admin/servers', 'admin.servers'),
   r('GET', '/admin/servers/options', 'admin.servers'),
+  r('GET', '/admin/servers/losses', 'admin.servers'),
   r('GET', '/admin/servers/:id', 'admin.servers', 'both', 'GET /api/servers'),
   r('DELETE', '/admin/servers/:id', 'admin.servers', 'both', 'DELETE /api/servers/{uuid}'),
   r('POST', '/admin/servers/:id/power', 'admin.servers', 'daemon', 'POST /api/servers/{uuid}/power'),

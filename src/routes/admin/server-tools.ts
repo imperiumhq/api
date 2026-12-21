@@ -6,6 +6,7 @@ import { sql, type Sql } from '../../lib/db'
 import { imageList } from '../../lib/eggs'
 import { bad, body, conflict, int, notFound, str } from '../../lib/http'
 import { noteStates } from '../../lib/live'
+import { lossesOf } from '../../lib/losses'
 import { ONLINE, unreserved } from '../../lib/nodes'
 import { deleteServers } from '../../lib/removal'
 import { sendSpec } from '../../lib/spec'
@@ -62,11 +63,20 @@ serverTools.get('/admin/servers/options', async (c) => {
   })
 })
 
+serverTools.get('/admin/servers/losses', async (c) => {
+  requireAdmin(c)
+  const refs = [...new Set((c.req.query('ids') ?? '').split(',').filter(Boolean))]
+  if (!refs.length || refs.length > 50) throw bad('Pick 1 to 50 servers.', 'ids')
+  const rows = (await sql`select id::text from servers where short_id = any(${sql.array(refs, 'TEXT')}) or uuid::text = any(${sql.array(refs, 'TEXT')}) order by name, id`) as { id: string }[]
+  return c.json({ items: await Promise.all(rows.map((r) => lossesOf(r.id))) })
+})
+
 serverTools.delete('/admin/servers/:id', async (c) => {
   requireAdmin(c)
   const s = await serverOf(c)
   const force = c.req.query('force') === '1'
-  const { deleted, waiting } = await deleteServers(s.id, { force, write: (tx) => audit(c, 'servers.delete', s.short_id, { name: s.name, node: s.node_name, status: s.status }, force ? { force } : null, tx) })
+  const locked = c.req.query('locked') === '1'
+  const { deleted, waiting } = await deleteServers(s.id, { force, locked, write: (tx) => audit(c, 'servers.delete', s.short_id, { name: s.name, node: s.node_name, status: s.status }, force || locked ? { ...(force ? { force } : {}), ...(locked ? { lockedBackups: true } : {}) } : null, tx) })
   return c.json({ deleted, waiting })
 })
 

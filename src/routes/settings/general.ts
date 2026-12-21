@@ -3,6 +3,7 @@ import type { Activity, UsagePoint } from '../../../contract/types'
 import { sql } from '../../lib/db'
 import { ApiError, bad, body, bool, conflict, forbidden, str } from '../../lib/http'
 import { featuresOf } from '../../lib/node-features'
+import { lossesOf } from '../../lib/losses'
 import { deleteServers } from '../../lib/removal'
 import { sendSpec } from '../../lib/spec'
 import { syncStateVars } from '../../lib/state-vars'
@@ -95,12 +96,19 @@ general.get('/servers/:id/sftp', async (c) => {
   })
 })
 
+general.get('/servers/:id/losses', async (c) => {
+  const a = await access(c, 'settings.rename')
+  if (!a.owner && !a.user.admin) throw forbidden('Only the owner can delete this server.')
+  return c.json(await lossesOf(a.server.id))
+})
+
 general.delete('/servers/:id', async (c) => {
   const a = await access(c, 'settings.rename')
   if (!a.owner && !a.user.admin) throw forbidden('Only the owner can delete this server.')
   const force = c.req.query('force') === '1'
   if (force && !a.user.admin) throw forbidden('Only an admin can delete a server while its node is away.')
-  const { waiting } = await deleteServers(a.server.id, { force, write: (tx) => tx`insert into activity (server_id, actor_id, event, subject, properties, ip) values (null, ${a.user.id}, 'server.delete', ${a.server.name}, ${{ server: a.server.short_id, ...(force ? { force } : {}) }}, ${ip(c) ?? null})` })
+  const locked = c.req.query('locked') === '1'
+  const { waiting } = await deleteServers(a.server.id, { force, locked, write: (tx) => tx`insert into activity (server_id, actor_id, event, subject, properties, ip) values (null, ${a.user.id}, 'server.delete', ${a.server.name}, ${{ server: a.server.short_id, ...(force ? { force } : {}), ...(locked ? { lockedBackups: true } : {}) }}, ${ip(c) ?? null})` })
   return waiting ? c.json({ waiting }) : c.body(null, 204)
 })
 

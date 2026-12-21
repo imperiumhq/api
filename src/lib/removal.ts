@@ -3,6 +3,7 @@ import { clearRemovals, queueServerDatabases } from './databases'
 import { sql, type Sql } from './db'
 import { queueDnsRemovals } from './subdomains'
 import { ApiError, conflict } from './http'
+import { lockedCheck } from './losses'
 import { retryMins } from './spec'
 import { hook } from './webhooks'
 
@@ -22,11 +23,13 @@ export async function removeFromNode(nodeId: string, uuid: string) {
   }
 }
 
-export async function deleteServers(serverId: string, opts: { force?: boolean; write?: (tx: Sql) => Promise<unknown> } = {}) {
+export async function deleteServers(serverId: string, opts: { force?: boolean; locked?: boolean; write?: (tx: Sql) => Promise<unknown> } = {}) {
   const family = await familyOf(serverId)
   if (!family.length) return { deleted: 0, waiting: 0 }
+  const ids = family.map((s) => s.id)
+  await lockedCheck(ids, !!opts.locked)
   const left: (Gone & { error: string })[] = []
-  const moving = (await sql`select t.to_node::text as node_id, s.id::text, s.uuid::text, s.name from server_transfers t join servers s on s.id = t.server_id where t.finished_at is null and s.id = any(${family.map((s) => s.id)}::bigint[])`) as Gone[]
+  const moving = (await sql`select t.to_node::text as node_id, s.id::text, s.uuid::text, s.name from server_transfers t join servers s on s.id = t.server_id where t.finished_at is null and s.id = any(${ids}::bigint[])`) as Gone[]
   if (moving.length && !opts.force) throw conflict('This server is moving to another node. Wait for it to finish.')
   for (const m of moving) left.push({ ...m, error: 'It was moving here when it was deleted.' })
   for (const s of family) {
@@ -37,7 +40,16 @@ export async function deleteServers(serverId: string, opts: { force?: boolean; w
       left.push({ ...s, error: e.message })
     }
   }
-  const ids = family.map((s) => s.id)
+  const before = (await sql`select distinct b.node_id::text, s.id::text, s.uuid::text, s.name from backups b join servers s on s.id = b.server_id where b.on_node and b.node_id is not null and b.node_id <> s.node_id and s.id = any(${ids}::bigint[])`) as Gone[]
+  for (const s of before) {
+    if (left.some((x) => x.node_id === s.node_id && x.uuid === s.uuid)) continue
+    try {
+      await removeFromNode(s.node_id, s.uuid)
+    } catch (e) {
+      if (!(e instanceof ApiError)) throw e
+      left.push({ ...s, error: e.message })
+    }
+  }
   await sql.begin(async (tx) => {
     const db = tx as unknown as Sql
     for (const s of left) await tx`insert into node_removals (node_id, uuid, name, error) values (${s.node_id}, ${s.uuid}::uuid, ${s.name}, ${s.error}) on conflict (node_id, uuid) do nothing`

@@ -7,6 +7,7 @@ import { imageList } from '../../lib/eggs'
 import { offered } from '../../lib/games'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
 import { keepSelfMade } from '../../lib/limits'
+import { lockedCheck } from '../../lib/losses'
 import { unreserved } from '../../lib/nodes'
 import { access, log } from '../../lib/servers'
 import { createOnDaemon, pushSpec, sendSpec } from '../../lib/spec'
@@ -191,6 +192,7 @@ game.delete('/servers/:id/split/:child', async (c) => {
   if (!k) throw notFound('Split server')
   const grandkids = await sql`select 1 from servers where parent_id = ${k.id} limit 1`
   if (grandkids.length) throw conflict('Remove the servers split from this one first.')
+  await lockedCheck([k.id], c.req.query('locked') === '1')
   await (await daemonFor(a.server.node_id)).call('DELETE', `/api/servers/${k.uuid}`)
   const parent = await sql.begin(async (tx) => {
     await tx`select id from servers where id = ${a.server.id} for update`
