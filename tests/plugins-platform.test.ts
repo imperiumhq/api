@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { INTERNAL } from '../src/lib/auth'
 import { sql } from '../src/lib/db'
+import { ApiError } from '../src/lib/http'
 import { settled } from '../src/plugins/events'
 import { serviceIdentity } from '../src/plugins/identity'
 import { panelCall, waitStep } from '../src/plugins/panel'
@@ -271,6 +272,46 @@ describe('file operations', () => {
     expect(sent('/decompress')?.body).toEqual({ root: '/oxide', file: 'x.zip' })
     expect(sent('/search')?.query).toMatchObject({ root: '/oxide', query: 'Oxide' })
     expect(calls.find((x) => x.path.endsWith('/list-directory'))?.query).toEqual({ directory: '/cfg' })
+  })
+
+  const likeTheNode = (gone: string[], fail?: string) =>
+    reply('POST /api/servers/.*/files/delete', (c: { body?: unknown }) => {
+      const b = c.body as { root: string; files: string[] }
+      for (const f of b.files) {
+        if (!f || f === '.' || f === '..' || f.includes('/')) throw new ApiError(502, 'daemon_error', `bad file name ${JSON.stringify(f)}`)
+        const full = `${b.root === '/' ? '' : b.root}/${f}`
+        if (full === fail) throw new ApiError(502, 'daemon_error', `${full} does not exist`)
+        gone.push(full)
+      }
+      return null
+    })
+
+  test('delete sends one request per folder with plain names', async () => {
+    const { a, rust } = await setup([...BASE, 'files.write'])
+    const gone: string[] = []
+    likeTheNode(gone)
+    const del = (p: Record<string, unknown>) => call(a.cookie, 'files.delete', { server: rust.short_id, ...p }).then((r) => r.data)
+    expect(await del({ paths: ['server/rust/x.sav', 'server/rust/y.map', '/top.txt', 'oxide/data/a.json', 'top.txt'] })).toMatchObject({ ok: true, value: { ok: true } })
+    expect(calls.filter((x) => x.path.endsWith('/files/delete')).map((x) => x.body)).toEqual([
+      { root: '/server/rust', files: ['x.sav', 'y.map'], trash: true },
+      { root: '/', files: ['top.txt'], trash: true },
+      { root: '/oxide/data', files: ['a.json'], trash: true },
+    ])
+    calls.length = 0
+    expect(await del({ paths: ['oxide', 'oxide/data/b.json'], trash: false })).toMatchObject({ ok: true })
+    expect(calls.filter((x) => x.path.endsWith('/files/delete')).map((x) => x.body)).toEqual([{ root: '/', files: ['oxide'], trash: false }])
+    expect(await del({ paths: ['/'] })).toMatchObject({ ok: false, code: 'invalid' })
+  })
+
+  test('delete says what was removed when a later folder fails', async () => {
+    const { a, rust } = await setup([...BASE, 'files.write'])
+    const gone: string[] = []
+    likeTheNode(gone, '/b/missing')
+    const del = (paths: string[]) => call(a.cookie, 'files.delete', { server: rust.short_id, paths }).then((r) => r.data)
+    const r = await del(['a/1', 'a/2', 'b/missing', 'c/3'])
+    expect(r).toMatchObject({ ok: false, code: 'partly_deleted', message: '2 of 4 files were deleted. /b stopped it: /b/missing does not exist. Not tried: /c/3.' })
+    expect(gone).toEqual(['/a/1', '/a/2'])
+    expect(await del(['b/missing', 'c/3'])).toMatchObject({ ok: false, code: 'daemon_error', message: '/b/missing does not exist' })
   })
 
   test('read-only plugins cannot change files', async () => {

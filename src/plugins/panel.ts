@@ -65,7 +65,6 @@ const routes: Partial<Record<PanelMethod, (p: P) => Call>> = {
   },
   'files.rename': (p) => ({ method: 'PUT', path: `/servers/${server(p)}/files/rename`, body: { root: '/', files: [{ from: path(p.from, 'from'), to: path(p.to, 'to') }] } }),
   'files.copy': (p) => ({ method: 'POST', path: `/servers/${server(p)}/files/copy`, body: { location: path(p.path) } }),
-  'files.delete': (p) => ({ method: 'POST', path: `/servers/${server(p)}/files/delete`, body: { root: '/', files: paths(p.paths), trash: p.trash === undefined ? true : p.trash } }),
   'files.compress': (p) => ({ method: 'POST', path: `/servers/${server(p)}/files/compress`, body: { root: dir(p.dir), files: paths(p.paths), format: p.format, name: p.name } }),
   'files.decompress': (p) => {
     const file = path(p.path)
@@ -190,6 +189,38 @@ function writeBytes(p: P, auth: Auth) {
   return request(routes['files.writeBytes']!(p), auth)
 }
 
+async function remove(p: P, auth: Auth) {
+  const all = [...new Set(paths(p.paths))]
+  const picked = new Set(all)
+  const inside = (f: string) => {
+    for (let d = parent(f); d !== '/'; d = parent(d)) if (picked.has(d)) return true
+    return false
+  }
+  const groups = new Map<string, string[]>()
+  for (const f of all.filter((f) => !inside(f))) {
+    const list = groups.get(parent(f))
+    if (list) list.push(base(f))
+    else groups.set(parent(f), [base(f)])
+  }
+  const trash = p.trash === undefined ? true : p.trash
+  const work = [...groups]
+  const total = work.reduce((n, [, files]) => n + files.length, 0)
+  let done = 0
+  for (const [i, [root, files]] of work.entries()) {
+    try {
+      await request({ method: 'POST', path: `/servers/${server(p)}/files/delete`, body: { root, files, trash } }, auth)
+    } catch (e) {
+      if (!done || !(e instanceof ApiError)) throw e
+      const left = work.slice(i + 1).flatMap(([r, names]) => names.map((n) => join(r, n)))
+      const some = files.length > 1 ? ` Some of the ${files.length} files there may be gone too.` : ''
+      const rest = left.length ? ` Not tried: ${left.slice(0, 20).join(', ')}${left.length > 20 ? ` and ${left.length - 20} more` : ''}.` : ''
+      throw new ApiError(e.status as 502, 'partly_deleted', `${done} of ${total} files were deleted. ${root} stopped it: ${e.message.replace(/\.$/, '')}.${some}${rest}`)
+    }
+    done += files.length
+  }
+  return { ok: true }
+}
+
 async function variables(row: PluginRow, method: 'servers.variables.get' | 'servers.variables.set', p: P, auth: Auth) {
   const admin = row.granted.includes('servers.startup.admin') && auth.user.admin
   const id = server(p)
@@ -232,6 +263,8 @@ export async function panelCall(row: PluginRow, method: PanelMethod, params: P, 
       return pull(row, p, auth)
     case 'files.writeBytes':
       return writeBytes(p, auth)
+    case 'files.delete':
+      return remove(p, auth)
     case 'game.rcon':
       return gameRcon(row, facts, p, auth)
     case 'servers.startup.get': {
