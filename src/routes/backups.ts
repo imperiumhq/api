@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import type { Backup } from '../../contract/types'
 import { sql } from '../lib/db'
 import { ApiError, bad, body, bool, conflict, forbidden, notFound, str } from '../lib/http'
+import { relayUrl } from '../lib/relay'
 import { daemonOf, mint } from '../lib/server-view'
 import { access, log, type Access } from '../lib/servers'
 
@@ -130,7 +131,8 @@ backups.get('/servers/:id/backups/:backup/download-url', async (c) => {
   if (r.ok !== true || !r.daemon_id) throw conflict('This backup did not finish, so there is nothing to download.')
   const m = await mint(a, 'backup_download', { backup: r.daemon_id })
   await log(a, 'backup.download', r.name, { backup: r.id })
-  return c.json({ url: `${m.base}${m.path || `/download/backup?token=${encodeURIComponent(m.token)}`}`, expiresAt: m.expiresAt })
+  const { url, expiresAt } = await relayUrl(c, a, 'backup', m)
+  return c.json({ url, expiresAt })
 })
 
 backups.delete('/servers/:id/backups/:backup', async (c) => {

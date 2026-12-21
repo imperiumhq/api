@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import type { Context } from 'hono'
 import { bad, body, bool, int, notFound, str } from '../lib/http'
+import { relayUrl } from '../lib/relay'
 import { camel, daemonOf, mint, raw } from '../lib/server-view'
 import { access, log, type Access } from '../lib/servers'
 
@@ -102,10 +103,9 @@ files.post('/servers/:id/files/upload-url', async (c) => {
   const b = await body<Record<string, unknown>>(c)
   const directory = cleanPath(b.directory ?? b.path, 'directory', '/')
   const m = await mint(a, 'upload')
-  const u = new URL(`${m.base}${m.path || `/upload/file?token=${encodeURIComponent(m.token)}`}`)
-  u.searchParams.set('directory', directory)
   await log(a, 'file.upload', directory, {}, ip(c))
-  return c.json({ url: u.toString(), expiresAt: m.expiresAt })
+  const { url, expiresAt } = await relayUrl(c, a, 'upload', m, { directory })
+  return c.json({ url, expiresAt })
 })
 
 files.get('/servers/:id/files/download-url', async (c) => {
@@ -114,7 +114,8 @@ files.get('/servers/:id/files/download-url', async (c) => {
   if (file === '/') throw bad("file can't be the server's folder itself.", 'file')
   const m = await mint(a, 'download', { file })
   await log(a, 'file.download', file, {}, ip(c))
-  return c.json({ url: `${m.base}${m.path || `/download/file?token=${encodeURIComponent(m.token)}`}`, expiresAt: m.expiresAt })
+  const { url, expiresAt } = await relayUrl(c, a, 'download', m)
+  return c.json({ url, expiresAt })
 })
 
 files.post('/servers/:id/files/folder', async (c) => {

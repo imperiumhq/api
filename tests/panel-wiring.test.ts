@@ -45,8 +45,8 @@ describe('ws-token', () => {
     await sql`update nodes set api_url = 'https://fsn1.example.com:8443' where id = ${w.node}`
     reply('POST /api/servers/.*/tokens', { token: 'a b&c', expires_at: 2000000000 })
     const r = await api('GET', '/servers/smp00001/ws-token', { cookie: w.cookie })
-    expect(r.data.token).toBe('a b&c')
-    expect(new URL(r.data.url).searchParams.get('token')).toBe('a b&c')
+    expect(r.data.token).toMatch(/^[\w-]{40,}$/)
+    expect(new URL(r.data.url).searchParams.get('token')).toBe(r.data.token)
   })
 })
 

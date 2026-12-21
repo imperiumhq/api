@@ -307,15 +307,17 @@ describe('power and console', () => {
     expect(calls.at(-1)!.body).toEqual({ protocol: 'minecraft', port: 25565 })
   })
 
-  test('ws token returns a websocket url on the node', async () => {
+  test('ws token returns a websocket url on the panel, not the node', async () => {
     const w = await world()
     await sql`update nodes set api_url = 'https://fsn1.example.com:8443' where id = ${w.node}`
     reply('POST /api/servers/.*/tokens', { token: 'imp1.abc.def', path: '/api/servers/x/ws?token=imp1.abc.def', expires_at: 2000000000 })
     const m = await member(w.server.id, ['console.read', 'console.send'])
     const r = await api('GET', '/servers/smp00001/ws-token', { cookie: m.cookie })
     expect(r.status).toBe(200)
-    expect(r.data.url).toBe(`wss://fsn1.example.com:8443/api/servers/${w.server.uuid}/ws?token=imp1.abc.def`)
-    expect(r.data.token).toBe('imp1.abc.def')
+    expect(r.data.url).toMatch(/^wss?:\/\/[^/]+\/api\/relay\/console\?token=[\w-]{40,}$/)
+    expect(r.data.url).toEndWith(r.data.token)
+    expect(JSON.stringify(r.data)).not.toContain('imp1.abc.def')
+    expect(JSON.stringify(r.data)).not.toContain('fsn1')
     const body = calls.at(-1)!.body as any
     expect(body.kind).toBe('websocket')
     expect(body.permissions).toEqual(['websocket.connect', 'control.console'])

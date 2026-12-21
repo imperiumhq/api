@@ -19,11 +19,14 @@ import {
   toCard,
   toPower,
   toStats,
+  wsPermissions,
   type DaemonCrash,
 } from '../lib/server-view'
 import { access, log, type Access } from '../lib/servers'
 import type { Daemon } from '../daemon/client'
 import { createOnDaemon } from '../lib/spec'
+import { isDemo } from '../demo/mode'
+import { relayUrl } from '../lib/relay'
 import { saveSubdomain, subdomainChoice } from './settings/network'
 import { audit } from './admin/common'
 import { adminGrant } from '../lib/roles'
@@ -276,20 +279,12 @@ servers.put('/servers/:id/place', async (c) => {
   return c.json({ folder: folderId ? str(b.folder, 'folder') : null, tags, pinned })
 })
 
-const wsPermissions = (perms: string[]) => {
-  const out = new Set<string>(['websocket.connect'])
-  if (perms.includes('console.send')) out.add('control.console')
-  if (perms.includes('power.start')) out.add('control.start')
-  if (perms.includes('power.restart')) out.add('control.restart')
-  if (perms.includes('power.stop') || perms.includes('power.kill')) out.add('control.stop')
-  return [...out]
-}
-
 servers.get('/servers/:id/ws-token', async (c) => {
   const a = await access(c, 'console.read')
-  const m = await mint(a, 'websocket', { permissions: wsPermissions(a.permissions) })
-  const url = `${m.base.replace(/^http/i, 'ws')}/api/servers/${a.server.uuid}/ws?token=${encodeURIComponent(m.token)}`
-  return c.json({ url, token: m.token, expiresAt: m.expiresAt })
+  const permissions = wsPermissions(a.permissions)
+  const m = await mint(a, 'websocket', { permissions })
+  if (isDemo()) return c.json({ url: `${m.base.replace(/^http/i, 'ws')}/api/servers/${a.server.uuid}/ws?token=${encodeURIComponent(m.token)}`, token: m.token, expiresAt: m.expiresAt })
+  return c.json(await relayUrl(c, a, 'console', m, { permissions }))
 })
 
 servers.post('/servers/:id/power', async (c) => {

@@ -55,12 +55,12 @@ describe('files', () => {
     reply('POST /api/servers/.*/tokens', (c: any) => ({ token: 'imp1.t.s', path: c.body.kind === 'upload' ? '/upload/file?token=imp1.t.s' : '/download/file?token=imp1.t.s', expires_at: 2000000000 }))
     const up = await api('POST', '/servers/smp00001/files/upload-url', { cookie: w.cookie, body: { directory: 'plugins' } })
     expect(up.status).toBe(200)
-    expect(up.data.url).toBe('http://fake/upload/file?token=imp1.t.s&directory=%2Fplugins')
+    expect(up.data.url).toMatch(/\/api\/relay\/upload\?token=[\w-]{40,}$/)
     expect(calls.at(-1)!.body).toMatchObject({ kind: 'upload' })
     const down = await api('GET', '/servers/smp00001/files/download-url?file=world.zip', { cookie: w.cookie })
-    expect(down.data.url).toBe('http://fake/download/file?token=imp1.t.s')
+    expect(down.data.url).toMatch(/\/api\/relay\/download\?token=[\w-]{40,}$/)
     expect(calls.at(-1)!.body).toMatchObject({ kind: 'download', file: '/world.zip' })
-    expect(down.data.expiresAt).toBe(new Date(2000000000 * 1000).toISOString())
+    expect(Date.parse(down.data.expiresAt)).toBeLessThanOrEqual(Date.now() + 300_000)
   })
 
   test('folder, rename, copy, chmod', async () => {

@@ -123,7 +123,7 @@ describe('backups', () => {
     const { data } = await make(w.cookie)
     reply('POST /api/servers/.*/tokens', { token: 'imp1.x.y', path: '/download/backup?token=imp1.x.y', expires_at: 2000000000 })
     const r = await api('GET', `/servers/smp00001/backups/${data.id}/download-url`, { cookie: w.cookie })
-    expect(r.data.url).toBe('http://fake/download/backup?token=imp1.x.y')
+    expect(r.data.url).toMatch(/\/api\/relay\/download\?token=[\w-]{40,}$/)
     expect(calls.at(-1)!.body).toMatchObject({ kind: 'backup_download', backup: 'bk-1' })
   })
 
