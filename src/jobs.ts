@@ -6,6 +6,7 @@ import { enterprise } from './lib/license'
 import { databaseJobs } from './lib/databases'
 import { adoptScheduled, clearRemovals, newRound, pruneBackups, resumeBackups } from './lib/backups'
 import { ONLINE } from './lib/nodes'
+import { importJobs } from './lib/ptero/jobs'
 import { updateJobs } from './lib/updates'
 import { serviceIdentity } from './plugins/identity'
 import { providerAction, providerOn } from './plugins/providers'
@@ -245,7 +246,7 @@ export async function updates(db: Sql = sql) {
   return updateJobs(db)
 }
 
-export const jobs = { syncNodes, serverWork, updates, backups, databases, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations }
+export const jobs = { syncNodes, serverWork, updates, backups, databases, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations, importJobs }
 
 type Job = (db: Sql) => Promise<unknown>
 type Name = keyof typeof jobs

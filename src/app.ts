@@ -8,6 +8,7 @@ import { authenticate } from './lib/auth'
 import { onError } from './lib/http'
 import { account } from './routes/account'
 import { admin } from './routes/admin'
+import { takeover } from './routes/admin/import'
 import { auth } from './routes/auth'
 import { automation } from './routes/automation'
 import { backups } from './routes/backups'
@@ -32,7 +33,7 @@ export function createApp() {
   app.get('/health', (c) => c.json({ ok: true, version: pkg.version }))
   useDemo(app)
   app.route('/', demoInfo)
-  for (const r of [auth, account, catalog, servers, tasks, files, content, players, backups, automation, settings, admin, daemon, plugins, relay]) app.route('/', r)
+  for (const r of [auth, account, catalog, servers, tasks, files, content, players, backups, automation, settings, admin, daemon, plugins, relay, takeover]) app.route('/', r)
   app.route('/', ee)
   usePanelApp(app)
   return app
