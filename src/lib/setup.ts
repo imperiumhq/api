@@ -5,7 +5,7 @@ import { sql, type Sql } from './db'
 import { ONLINE } from './nodes'
 import { mailReady } from './settings'
 
-export const setupSteps: readonly SetupStepId[] = ['panel', 'access', 'email', 'node', 'games']
+export const setupSteps: readonly SetupStepId[] = ['panel', 'access', 'email', 'node', 'backups', 'games']
 export const stepStates: readonly SetupStepState[] = ['todo', 'done', 'skipped']
 
 export const CODE_MINUTES = 60
@@ -63,9 +63,10 @@ async function checks(db: Sql): Promise<SetupChecks> {
       (select count(*) from nodes where token_enc is not null and last_seen_at > now() - ${ONLINE}::interval)::int as online,
       (select count(*) from allocations a join nodes d on d.id = a.node_id where a.server_id is null and d.token_enc is not null)::int as ports,
       (select count(*) from templates)::int as templates,
+      exists (select 1 from backup_destinations where is_default and kind <> 'local' and config_enc is not null) as storage,
       (select count(*) from servers)::int as servers`,
   ])
-  return { mail, nodes: n.nodes, nodesOnline: n.online, freePorts: n.ports, templates: n.templates, servers: n.servers }
+  return { mail, storage: n.storage, nodes: n.nodes, nodesOnline: n.online, freePorts: n.ports, templates: n.templates, servers: n.servers }
 }
 
 export async function setupView(db: Sql = sql): Promise<SetupState> {

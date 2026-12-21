@@ -169,9 +169,9 @@ export type BrandingSettings = { name: string; logoUrl: string; accent: string; 
 export type PublicServer = { name: string; game: string; status: 'online' | 'starting' | 'offline'; players: number | null }
 export type AuthMethods = { password: boolean; passkey: boolean; oauth: ('discord' | 'github' | 'google')[]; sso: { id: 'oidc' | 'saml'; name: string }[]; registration: 'open' | 'invite' | 'off'; setup: boolean }
 
-export type SetupStepId = 'panel' | 'access' | 'email' | 'node' | 'games'
+export type SetupStepId = 'panel' | 'access' | 'email' | 'node' | 'backups' | 'games'
 export type SetupStepState = 'todo' | 'done' | 'skipped'
-export type SetupChecks = { mail: boolean; nodes: number; nodesOnline: number; freePorts: number; templates: number; servers: number }
+export type SetupChecks = { mail: boolean; storage: boolean; nodes: number; nodesOnline: number; freePorts: number; templates: number; servers: number }
 export type SetupState = { state: 'open' | 'later' | 'finished'; start: boolean; steps: { id: SetupStepId; state: SetupStepState }[]; finishedAt: Time | null; checks: SetupChecks }
 
 export type PluginPermission = 'ui.server' | 'ui.admin' | 'ui.account' | 'servers.read' | 'servers.power' | 'console.read' | 'console.write' | 'files.read' | 'files.write' | 'players.read' | 'players.manage' | 'users.read' | 'nodes.read' | 'storage' | 'routes' | 'jobs' | 'events' | 'network'

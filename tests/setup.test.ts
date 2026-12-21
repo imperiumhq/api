@@ -122,9 +122,9 @@ describe('setup state', () => {
     expect(r.data).toEqual({
       state: 'open',
       start: true,
-      steps: ['panel', 'access', 'email', 'node', 'games'].map((id) => ({ id, state: 'todo' })),
+      steps: ['panel', 'access', 'email', 'node', 'backups', 'games'].map((id) => ({ id, state: 'todo' })),
       finishedAt: null,
-      checks: { mail: false, nodes: 0, nodesOnline: 0, freePorts: 0, templates: 0, servers: 0 },
+      checks: { mail: false, storage: false, nodes: 0, nodesOnline: 0, freePorts: 0, templates: 0, servers: 0 },
     })
   })
 
@@ -135,7 +135,7 @@ describe('setup state', () => {
     await put({ steps: { panel: 'done' } })
     const r = await put({ steps: { email: 'skipped' }, state: 'later' })
     expect(r.data).toMatchObject({ state: 'later', start: false })
-    expect(r.data.steps.map((s: { state: string }) => s.state)).toEqual(['done', 'todo', 'skipped', 'todo', 'todo'])
+    expect(r.data.steps.map((s: { state: string }) => s.state)).toEqual(['done', 'todo', 'skipped', 'todo', 'todo', 'todo'])
     const log = await sql`select action, target, before, after from audit_log order by id`
     expect(log.map((l: { action: string; target: string }) => [l.action, l.target])).toEqual([['setup.step', 'panel'], ['setup.step', 'email'], ['setup.later', '']])
     expect(log[0]).toMatchObject({ before: { panel: 'todo' }, after: { panel: 'done' } })
@@ -148,7 +148,7 @@ describe('setup state', () => {
 
   test('two tabs saving different steps keep both', async () => {
     const a = await boss()
-    await Promise.all(['panel', 'access', 'email', 'node', 'games'].map((s) => api('PUT', '/admin/setup', { cookie: a.cookie, body: { steps: { [s]: 'done' } } })))
+    await Promise.all(['panel', 'access', 'email', 'node', 'backups', 'games'].map((s) => api('PUT', '/admin/setup', { cookie: a.cookie, body: { steps: { [s]: 'done' } } })))
     expect((await api('GET', '/admin/setup', { cookie: a.cookie })).data.steps.every((s: { state: string }) => s.state === 'done')).toBe(true)
   })
 
