@@ -11,6 +11,7 @@ import { ONLINE, usage } from '../../lib/nodes'
 import { everyServer, liveRow, problems, silentNodes, tally, worthSaying } from '../../lib/panel-live'
 import { myAdminRole } from '../../lib/roles'
 import { keyAllows } from '../../lib/scopes'
+import { checkStaffRule } from '../../lib/staff'
 import { publicSettings, sendMail, updateSettings } from '../../lib/settings'
 import { checkAttribution } from './branding'
 import { audit, iso, pageOf, paging } from './common'
@@ -105,6 +106,7 @@ panel.put('/admin/settings', async (c) => {
   if (!Object.keys(b).length) throw bad('Send at least one setting to change.')
   const br = b.branding
   if (br && typeof br === 'object' && 'hideAttribution' in br) await checkAttribution((br as Record<string, unknown>).hideAttribution)
+  await checkStaffRule(b.security, user.id)
   await sql.begin(async (tx) => {
     const r = await updateSettings(b, user.id, tx)
     await audit(c, 'settings.update', Object.keys(b).join(', '), r.before, r.after, tx)

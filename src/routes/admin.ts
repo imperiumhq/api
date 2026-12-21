@@ -3,6 +3,7 @@ import { me } from '../lib/auth'
 import { forbidden } from '../lib/http'
 import { adminGrant } from '../lib/roles'
 import { areaOf, keyAllows } from '../lib/scopes'
+import { needsTwoFactor, twoFactorFirst } from '../lib/staff'
 import { activity } from './admin/activity'
 import { announcements } from './admin/announcements'
 import { apiKeys } from './admin/api-keys'
@@ -33,6 +34,7 @@ admin.use('/admin/*', async (c, next) => {
   const perm = areaOf(c.req.method, c.req.path.replace(/^\/api/, ''))
   if (!u.admin && !(perm && u.adminRoleId && (await adminGrant(u.adminRoleId, perm)))) throw forbidden('Only admins can do that.')
   if (!keyAllows(auth, perm ?? 'admin')) throw forbidden('This API key cannot do that.')
+  if (auth.sessionId && (await needsTwoFactor(u.id))) throw twoFactorFirst()
   c.set('adminGrant', perm ?? 'admin')
   if (!keyAllows(auth, 'admin')) c.set('auth', { ...auth, user: { ...u, admin: false } })
   await next()
