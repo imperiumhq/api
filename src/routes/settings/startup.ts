@@ -1,11 +1,11 @@
 import { Hono } from 'hono'
 import { sql, type Sql } from '../../lib/db'
 import { imageList } from '../../lib/eggs'
-import { bad, body, forbidden, str } from '../../lib/http'
+import { bad, body, bool, forbidden, notFound, str } from '../../lib/http'
 import { check } from '../../lib/rules'
 import { access, log, type Access } from '../../lib/servers'
 import { sendSpec, type Sent } from '../../lib/spec'
-import { ip, type Db } from './common'
+import { idParam, ip, type Db } from './common'
 
 export const startup = new Hono()
 
@@ -74,6 +74,31 @@ startup.put('/servers/:id/startup/variables', async (c) => {
   const { changed, synced } = await changeVariables(a.server.id, b.variables, { admin: false })
   await log(a, 'startup.variables', changed.join(', '), { variables: changed }, ip(c))
   return c.json({ variables: (await variables(sql, a.server.id)).map(view), synced })
+})
+
+const mountsOf = (serverId: string) => sql`
+  select m.id::text, m.name, m.description, m.target, m.read_only as "readOnly", exists (select 1 from server_mounts sm where sm.mount_id = m.id and sm.server_id = s.id) as "on"
+  from servers s join mount_nodes mn on mn.node_id = s.node_id join mounts m on m.id = mn.mount_id
+  where s.id = ${serverId} and m.user_mountable and exists (select 1 from mount_templates mt where mt.mount_id = m.id and mt.template_id = s.template_id) order by m.name` as Promise<{ id: string; name: string; description: string; target: string; readOnly: boolean; on: boolean }[]>
+
+startup.get('/servers/:id/mounts', async (c) => {
+  const a = await access(c, 'startup.read')
+  return c.json({ items: await mountsOf(a.server.id) })
+})
+
+startup.put('/servers/:id/mounts/:mount', async (c) => {
+  const a = await access(c, 'startup.write')
+  const id = idParam(c.req.param('mount'), 'Mount')
+  const on = bool((await body(c)).on, 'on')
+  const m = (await mountsOf(a.server.id)).find((x) => x.id === id)
+  if (!m) throw notFound('Mount')
+  const sent = await sql.begin(async (tx) => {
+    if (on) await tx`insert into server_mounts (server_id, mount_id) values (${a.server.id}, ${id}) on conflict do nothing`
+    else await tx`delete from server_mounts where server_id = ${a.server.id} and mount_id = ${id}`
+    return sendSpec(a.server.id, tx as unknown as Sql)
+  })
+  await log(a, on ? 'startup.mount' : 'startup.unmount', m.name, {}, ip(c))
+  return c.json({ items: await mountsOf(a.server.id), synced: sent.synced })
 })
 
 startup.put('/servers/:id/startup/image', async (c) => {
