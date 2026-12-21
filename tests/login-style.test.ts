@@ -152,7 +152,7 @@ describe('public servers on the sign-in page', () => {
     const patch = await api('PATCH', `/admin/servers/${w.server.short_id}`, { cookie: a.cookie, body: { public: true } })
     expect(patch.status).toBe(200)
     expect(patch.data.public).toBe(true)
-    reply('GET /api/servers/.*', { state: 'running' })
+    reply('GET /api/servers', [{ uuid: w.server.uuid, state: 'running' }])
     await sql`insert into usage_samples (server_id, at, cpu_pct, players) values (${w.server.id}, now(), 12, 7)`
     const r = await api('GET', '/branding/servers')
     expect(r.status).toBe(200)
@@ -169,9 +169,9 @@ describe('public servers on the sign-in page', () => {
     await api('PUT', '/admin/branding/login', { cookie: a.cookie, body: { showServers: true } })
     await api('PATCH', `/admin/servers/${w.server.short_id}`, { cookie: a.cookie, body: { public: true } })
     let hits = 0
-    reply('GET /api/servers/.*', () => {
+    reply('GET /api/servers', () => {
       hits++
-      return { state: 'offline' }
+      return [{ uuid: w.server.uuid, state: 'offline' }]
     })
     for (let i = 0; i < 5; i++) expect((await api('GET', '/branding/servers')).data.items[0]).toEqual({ name: 'Survival SMP', game: 'minecraft', status: 'offline', players: null })
     expect(hits).toBe(1)

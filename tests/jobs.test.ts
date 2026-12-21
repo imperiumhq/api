@@ -109,6 +109,10 @@ test('runJobs runs every job and reports each result', async () => {
   await world()
   const out = await runJobs()
   expect(Object.keys(out).sort()).toEqual(Object.keys(jobs).sort())
+  for (const name of ['syncNodes', 'serverWork', 'schedules', 'broadcasts', 'stale', 'usage', 'dns', 'databases', 'backups', 'liftExpiredBans', 'deleteExpired', 'pruneUsage', 'advanceSchedules', 'pruneAudit']) {
+    expect(out).toHaveProperty(name)
+    expect(JSON.stringify(out[name] ?? null), name).not.toContain('"error"')
+  }
 })
 
 describe('node sync', () => {

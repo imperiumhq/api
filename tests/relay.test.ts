@@ -255,8 +255,8 @@ describe('file relay', () => {
 
 test('a console opened with an API key closes once the key is gone', async () => {
   const w = await world()
-  const [k] = await sql`insert into api_keys (user_id, name, prefix, secret_hash) values (${w.owner.id}, 'bot', 'imp_relay', 'x') returning id::text`
-  const a = { user: { id: w.owner.id, username: 'owner', admin: false, suspended: false }, via: 'api', keyId: k.id } as never
+  const [k] = await sql`insert into api_keys (user_id, name, prefix, secret_hash, scopes) values (${w.owner.id}, 'bot', 'imp_relay', 'x', '{console.read}') returning id::text`
+  const a = { user: { id: w.owner.id, username: 'owner', admin: false, suspended: false }, via: 'api', keyId: k.id, scopes: ['console.read'] } as never
   const t = { kind: 'console', node: w.node, server: 'smp00001', uuid: w.server.uuid, token: '', auth: a, permissions: ['x'], expires: 0 } as Ticket
   expect(await stillAllowed(t, () => ['x'])).toBe(true)
   await sql`delete from api_keys`

@@ -51,7 +51,7 @@ describe('PUT /startup/variables', () => {
     const spec = put.body as any
     expect(spec.uuid).toBe(w.server.uuid)
     expect(spec.env).toEqual({ SERVER_JARFILE: 'paper.jar', MAX_PLAYERS: '64', BUILD_TYPE: 'paper', SECRET_THING: 'abc' })
-    expect(spec.limits).toEqual({ memory_mb: 8192, cpu_percent: 0, disk_mb: 51200 })
+    expect(spec.limits).toEqual({ memory_mb: 8192, cpu_percent: 0, disk_mb: 51200, swap_mb: 0, io_weight: 500, threads: null, oom_killer: false, pids: null })
     expect(spec.ports).toEqual([{ ip: '10.0.0.1', port: 25565, protocol: 'both' }])
     expect(spec.stop).toEqual({ method: { type: 'command', value: 'stop' }, timeout_secs: 30 })
     expect(spec.install).toEqual({ image: 'ghcr.io/imperiumhq/installer', entrypoint: 'sh', script: 'echo hi' })

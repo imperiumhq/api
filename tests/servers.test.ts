@@ -116,7 +116,7 @@ describe('server create', () => {
     const spec = call.body as any
     expect(spec.image).toBe('ghcr.io/imperiumhq/java:21')
     expect(spec.env).toEqual({ SERVER_JARFILE: 'server.jar', MAX_PLAYERS: '50', DIFFICULTY: 'normal', SECRET: 'mine' })
-    expect(spec.limits).toEqual({ memory_mb: 4096, cpu_percent: 200, disk_mb: 10240 })
+    expect(spec.limits).toEqual({ memory_mb: 4096, cpu_percent: 200, disk_mb: 10240, swap_mb: 0, io_weight: 500, threads: null, oom_killer: false, pids: null })
     expect(spec.ports).toEqual([{ ip: '10.0.0.1', port: 25566, protocol: 'both' }])
     expect(spec.stop.method).toEqual({ type: 'command', value: 'stop' })
     const [s] = await sql`select uuid::text, status, allocation_id::text from servers where name = 'New One'`
