@@ -64,7 +64,7 @@ export const schema = {
   security: { staffTwoFactor: flag },
   oauth: { discord: provider, github: provider, google: provider },
   captcha: { enabled: flag, siteKey: text(255), secret },
-  domains: { zone: text(253), cloudflareToken: secret },
+  domains: { zone: text(253), zones: { kind: 'domains', max: 20 } as Field, cloudflareToken: secret },
   integrations: { curseforgeKey: secret, steamWebKey: secret },
   sso: {
     oidc: { enabled: flag, name: text(64), issuer: url(), clientId: text(255), secret, scopes: text(255), ...ssoRules },
@@ -90,7 +90,7 @@ export const defaults: Record<SettingKey, unknown> = {
   security: { staffTwoFactor: false },
   oauth: { discord: off, github: off, google: off },
   captcha: { enabled: false, siteKey: '' },
-  domains: { zone: '' },
+  domains: { zone: '', zones: [] },
   integrations: {},
   sso: {
     oidc: { enabled: false, name: '', issuer: '', clientId: '', scopes: 'openid email profile', allowedDomains: [], requireFor: [], defaultRole: '' },
