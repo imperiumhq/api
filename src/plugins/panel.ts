@@ -225,7 +225,7 @@ async function waitFor(row: PluginRow, p: P, auth: Auth) {
     const end = Date.now() + timeout
     for (;;) {
       const s = await request({ method: 'GET', path: `/servers/${server(p)}?live=1` }, auth)
-      const now = state === 'installed' ? (s?.status === 'installing' ? 'installing' : s?.status === 'install_failed' ? 'install_failed' : 'installed') : String(s?.power ?? 'offline')
+      const now = state === 'installed' ? (s?.status === 'installing' || ['game', 'version', 'reinstall'].includes(s?.task?.kind) ? 'installing' : s?.status === 'install_failed' ? 'install_failed' : 'installed') : String(s?.power ?? 'offline')
       if (now === state) return { state: now, reached: true }
       if (now === 'install_failed' || Date.now() + waitStep.ms > end) return { state: now, reached: false }
       await Bun.sleep(waitStep.ms)
