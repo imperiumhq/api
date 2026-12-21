@@ -1,3 +1,4 @@
+import { importer as adminImport } from './admin/import'
 import { nodes as adminNodes } from './admin/nodes'
 import { people as adminPeople } from './admin/people'
 import { platform as adminPlatform } from './admin/platform'
@@ -234,6 +235,7 @@ export const admin = [
   ...adminServers,
   ...adminNodes,
   ...adminTemplates,
+  ...adminImport,
   ...adminPeople,
   ...adminPlatform,
 ]
