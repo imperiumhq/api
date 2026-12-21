@@ -21,6 +21,7 @@ const url = (optional = true): Field => ({ kind: 'url', optional })
 const oneOf = (...values: string[]): Field => ({ kind: 'enum', values })
 const flag: Field = { kind: 'bool' }
 const secret: Field = { kind: 'secret' }
+const cap = (max: number): Field => ({ kind: 'int', min: -1, max })
 const provider = { enabled: flag, clientId: text(255), secret }
 const domains: Field = { kind: 'domains', max: 50 }
 const ssoRules = { allowedDomains: domains, requireFor: domains, defaultRole: text(20) }
@@ -59,6 +60,8 @@ export const schema = {
   },
   registration: oneOf('open', 'invite', 'off'),
   creation: oneOf('anyone', 'admins'),
+  limits: { servers: cap(10_000), memoryMiB: cap(1_000_000_000), diskMiB: cap(2_000_000_000), cpuPct: cap(10_000_000), databases: cap(10_000), backups: cap(10_000), ports: cap(10_000) },
+  security: { staffTwoFactor: flag },
   oauth: { discord: provider, github: provider, google: provider },
   captcha: { enabled: flag, siteKey: text(255), secret },
   domains: { zone: text(253), cloudflareToken: secret },
@@ -83,6 +86,8 @@ export const defaults: Record<SettingKey, unknown> = {
   mail: { provider: 'resend', from: '', replyTo: '', host: '', port: 587, user: '', secure: 'starttls' },
   registration: 'invite',
   creation: 'admins',
+  limits: { servers: 2, memoryMiB: 8192, diskMiB: 51200, cpuPct: 400, databases: 2, backups: 4, ports: 2 },
+  security: { staffTwoFactor: false },
   oauth: { discord: off, github: off, google: off },
   captcha: { enabled: false, siteKey: '' },
   domains: { zone: '' },
