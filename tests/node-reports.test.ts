@@ -118,6 +118,7 @@ describe('sftp', () => {
       const r = await post('sftp/auth', w.h, { username: `mod.${short}`, password: 'mod-password', ip: '203.0.113.4' })
       expect(r.data).toMatchObject({ server: w.server.uuid, user: w.uuid, username: 'mod', read: true, write: false, delete: false, recheckSecs: 60 })
     }
+    expect((await sql`select count(*)::int as n from activity where event = 'sftp.login' and ip = '203.0.113.4'`)[0].n).toBe(2)
     expect((await sql`select host(ip) as ip from activity where event = 'sftp.login'`).map((r: { ip: string }) => r.ip)).toEqual(['203.0.113.4', '203.0.113.4'])
   })
 
@@ -248,8 +249,8 @@ describe('the minute sync', () => {
     const w = await world()
     await linked(w.node)
     await sql`update servers set status = 'installing'`
-    reply('GET /api/system', { features: ['install-state', 'reports'] })
-    reply('GET /api/servers', [{ uuid: w.server.uuid, state: 'offline', install: { state: 'failed', error: 'The daemon was restarted during the install.' } }])
+    reply('GET /api/system', { features: ['server-status', 'reports'] })
+    reply('GET /api/servers', [{ uuid: w.server.uuid, state: 'offline', install: 'interrupted' }])
     expect(await syncNodes()).toEqual({ online: 1, installed: 1 })
     expect((await sql`select status from servers`)[0].status).toBe('install_failed')
   })

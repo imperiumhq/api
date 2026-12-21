@@ -84,7 +84,7 @@ export async function sftpLogin(nodeId: string, b: Record<string, unknown>) {
   if (BUSY.includes(r.status)) throw new ApiError(409, 'server_busy', 'The server is busy right now. Try again when it is done.')
   if (!probe) {
     if (key) await sql`update ssh_keys set used_at = now() where id = ${key}`
-    await sql`insert into activity (server_id, actor_id, actor_kind, event, properties, ip) values (${r.server_id}, ${r.user_id}, 'daemon', 'sftp.login', ${{ method: password ? 'password' : 'key' }}, ${ip})`
+    await sql`insert into activity (server_id, actor_id, actor_kind, event, properties, ip) values (${r.server_id}, ${r.user_id}, 'daemon', 'sftp.login', ${{ method: password ? 'password' : 'key' }}, ${ip}::text::inet)`
   }
   return { server: r.server_uuid as string, user: r.user_uuid as string, username: r.username as string, ...rights, recheckSecs: RECHECK_SECS }
 }
