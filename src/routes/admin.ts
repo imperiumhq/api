@@ -4,8 +4,14 @@ import { routes } from '../../contract/routes'
 import { me } from '../lib/auth'
 import { forbidden } from '../lib/http'
 import { adminGrant } from '../lib/roles'
+import { activity } from './admin/activity'
+import { announcements } from './admin/announcements'
+import { apiKeys } from './admin/api-keys'
+import { backups } from './admin/backups'
 import { branding } from './admin/branding'
 import { customize } from './admin/customize'
+import { domains } from './admin/domains'
+import { importer } from './admin/import'
 import { license } from './admin/license'
 import { nodes } from './admin/nodes'
 import { panel } from './admin/panel'
@@ -14,9 +20,11 @@ import { resources } from './admin/resources'
 import { roles } from './admin/roles'
 import { servers } from './admin/servers'
 import { setup } from './admin/setup'
+import { store } from './admin/store'
 import { templates } from './admin/templates'
 import { updates } from './admin/updates'
 import { users } from './admin/users'
+import { webhooks } from './admin/webhooks'
 
 export const admin = new Hono()
 
@@ -39,4 +47,4 @@ admin.use('/admin/*', async (c, next) => {
   await next()
 })
 
-for (const r of [panel, setup, license, branding, customize, roles, users, servers, nodes, templates, resources, plugins, updates]) admin.route('/', r)
+for (const r of [panel, setup, license, branding, customize, roles, users, servers, nodes, templates, resources, plugins, updates, store, importer, apiKeys, announcements, webhooks, domains, activity, backups]) admin.route('/', r)
