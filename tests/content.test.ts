@@ -263,13 +263,26 @@ describe('installing content', () => {
     await updateSettings({ integrations: { curseforgeKey: 'cf-secret' } }, w.owner.id)
     const C = esc('https://api.curseforge.com/v1')
     on(`${C}/mods/238222`, { data: { id: 238222, name: 'JEI', slug: 'jei' } })
-    on(`${C}/mods/238222/files\\?.*`, { data: [{ id: 5101366, modId: 238222, displayName: 'jei-1.21.1-neoforge-19.21', fileName: 'jei-1.21.1-neoforge-19.21.jar', downloadUrl: null, releaseType: 1, gameVersions: ['1.21.1'], hashes: [], dependencies: [] }] })
+    on(`${C}/mods/238222/files\\?.*`, { data: [{ id: 5101366, modId: 238222, displayName: 'jei-1.21.1-neoforge-19.21', fileName: 'jei-1.21.1-neoforge-19.21.jar', downloadUrl: 'https://edge.forgecdn.net/files/5101/366/jei-1.21.1-neoforge-19.21.jar', releaseType: 1, gameVersions: ['1.21.1'], hashes: [], dependencies: [] }] })
     const ok = await api('POST', `/servers/${w.server.short_id}/content`, { cookie: w.cookie, body: { kind: 'mod', source: 'curseforge', projectId: '238222' } })
     expect(ok.status).toBe(201)
     expect((hits.at(-1)!.init!.headers as Record<string, string>)['x-api-key']).toBe('cf-secret')
     const fq = new URL(hits.find((h) => h.url.includes('/files?'))!.url).searchParams
     expect(fq.get('modLoaderType')).toBe('6')
     expect(daemon('/files/pull')[0]!.body).toMatchObject({ directory: 'mods', url: 'https://edge.forgecdn.net/files/5101/366/jei-1.21.1-neoforge-19.21.jar' })
+  })
+
+  test('curseforge files of an author who blocks other downloads are refused', async () => {
+    const w = await world()
+    await sql`update servers set software = 'neoforge', version = '1.21.1' where id = ${w.server.id}`
+    await updateSettings({ integrations: { curseforgeKey: 'cf-secret' } }, w.owner.id)
+    const C = esc('https://api.curseforge.com/v1')
+    on(`${C}/mods/300`, { data: { id: 300, name: 'Closed', slug: 'closed' } })
+    on(`${C}/mods/300/files\\?.*`, { data: [{ id: 9, modId: 300, displayName: 'Closed 1.0', fileName: 'closed.jar', downloadUrl: null, releaseType: 1, gameVersions: ['1.21.1'], hashes: [], dependencies: [] }] })
+    const r = await api('POST', `/servers/${w.server.short_id}/content`, { cookie: w.cookie, body: { kind: 'mod', source: 'curseforge', projectId: '300' } })
+    expect(r.status).toBe(422)
+    expect(r.data.error.code).toBe('author_blocked')
+    expect(daemon('/files/pull')).toHaveLength(0)
   })
 
   test('upload just records a file', async () => {

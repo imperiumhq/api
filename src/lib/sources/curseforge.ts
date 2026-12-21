@@ -45,6 +45,5 @@ export async function latest(id: string, gameVersion?: string, loader?: string):
 
 export function downloadUrl(f: CfFile): string {
   if (f.downloadUrl) return f.downloadUrl
-  const id = String(f.id)
-  return `https://edge.forgecdn.net/files/${id.slice(0, 4)}/${Number(id.slice(4))}/${encodeURIComponent(f.fileName)}`
+  throw new ApiError(422, 'author_blocked', `The author of ${f.displayName} does not allow downloads outside CurseForge. Download it from its CurseForge page and upload it to the server.`, 'projectId')
 }

@@ -664,7 +664,7 @@ async function removeOldMods(a: Access, d: Daemon, w: Work) {
 content.get('/servers/:id/content/search', async (c) => {
   await access(c, 'content.read')
   const source = c.req.query('source') ?? ''
-  if (source !== 'umod') throw bad('Search here only covers uMod. Search Modrinth, Hangar and CurseForge from the panel.', 'source')
+  if (source !== 'umod') throw bad('Search here only covers uMod. The panel searches Modrinth and Hangar itself.', 'source')
   const q = (c.req.query('q') ?? '').trim().slice(0, 100)
   const page = c.req.query('page') ? int(c.req.query('page'), 'page', { min: 1, max: 500 }) : 1
   const r = await umod.search(q, page)
