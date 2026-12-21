@@ -38,7 +38,7 @@ export type ChildMessage = Hello | ChildCall | Reply | { t: 'log'; level: LogLev
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
 
-export const CHILD_METHODS = ['db.query', 'kv.get', 'kv.set', 'kv.delete', 'kv.list', 'settings.get', 'panel', 'fetch'] as const
+export const CHILD_METHODS = ['db.query', 'kv.get', 'kv.set', 'kv.delete', 'kv.list', 'settings.get', 'panel', 'fetch', 'server.kv.get', 'server.kv.set', 'server.kv.delete', 'server.kv.list', 'server.settings.get', 'server.game'] as const
 
 export type ChildMethod = (typeof CHILD_METHODS)[number]
 
@@ -46,12 +46,27 @@ export const PANEL_METHODS = {
   'servers.list': 'servers.read',
   'servers.get': 'servers.read',
   'servers.power': 'servers.power',
+  'servers.waitFor': 'servers.read',
+  'servers.startup.get': 'servers.startup',
+  'servers.variables.get': 'servers.startup',
+  'servers.variables.set': 'servers.startup',
+  'servers.reinstall': 'servers.reinstall',
   'console.logs': 'console.read',
   'console.socket': 'console.read',
   'console.send': 'console.write',
   'files.list': 'files.read',
   'files.read': 'files.read',
   'files.write': 'files.write',
+  'files.writeBytes': 'files.write',
+  'files.stat': 'files.read',
+  'files.search': 'files.read',
+  'files.mkdir': 'files.write',
+  'files.rename': 'files.write',
+  'files.copy': 'files.write',
+  'files.delete': 'files.write',
+  'files.compress': 'files.write',
+  'files.decompress': 'files.write',
+  'files.pull': 'files.write',
   'players.list': 'players.read',
   'players.get': 'players.read',
   'players.lists': 'players.read',
@@ -61,6 +76,12 @@ export const PANEL_METHODS = {
 } as const
 
 export type PanelMethod = keyof typeof PANEL_METHODS
+
+export const WAIT_STATES = ['running', 'offline', 'starting', 'stopping', 'installed'] as const
+
+export type WaitState = (typeof WAIT_STATES)[number]
+
+export const LIMITS = { writeBytes: 16 * 1024 * 1024, waitFor: 300_000 } as const
 
 export function encode(msg: HostMessage | ChildMessage) {
   return `${FRAME}${JSON.stringify(msg)}\n`

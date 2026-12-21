@@ -5,7 +5,7 @@ export const REVOKED_PREFIX = 'imperium-revoked-v1'
 
 export type PublicKeys = Record<string, string>
 
-export type SigFile = { keyId: string; id: string; version: string; sha256: string; sig: string; signedAt?: string }
+export type SigFile = { keyId: string; id: string; version: string; sha256: string; sig: string; signedAt?: string; source?: string }
 
 export type RevocationEntry = { sha256?: string; id?: string; versions?: string; keyId?: string; reason: string }
 
@@ -19,7 +19,7 @@ const HEX64 = /^[0-9a-f]{64}$/
 const B64 = /^[A-Za-z0-9+/]{86}==$/
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
-export const signedMessage = (id: string, version: string, sha256: string) => enc.encode(`${SIG_PREFIX}\n${id}\n${version}\n${sha256}`)
+export const signedMessage = (id: string, version: string, sha256: string, source?: string) => enc.encode(`${SIG_PREFIX}\n${id}\n${version}\n${sha256}${source === undefined ? '' : `\nsource ${source}`}`)
 
 export const revocationMessage = (payload: string) => enc.encode(`${REVOKED_PREFIX}\n${payload}`)
 
@@ -31,13 +31,14 @@ export function parseSig(text: string): SigFile | null {
     return null
   }
   if (!isObj(v)) return null
-  for (const k of Object.keys(v)) if (!['keyId', 'id', 'version', 'sha256', 'sig', 'signedAt'].includes(k)) return null
-  const { keyId, id, version, sha256, sig, signedAt } = v
+  for (const k of Object.keys(v)) if (!['keyId', 'id', 'version', 'sha256', 'sig', 'signedAt', 'source'].includes(k)) return null
+  const { keyId, id, version, sha256, sig, signedAt, source } = v
   if (typeof keyId !== 'string' || !KEY_ID.test(keyId)) return null
   if (typeof id !== 'string' || id.length > 64 || typeof version !== 'string' || version.length > 64) return null
   if (typeof sha256 !== 'string' || !HEX64.test(sha256) || typeof sig !== 'string' || !B64.test(sig)) return null
   if (signedAt !== undefined && (typeof signedAt !== 'string' || Number.isNaN(Date.parse(signedAt)))) return null
-  return { keyId, id, version, sha256, sig, ...(typeof signedAt === 'string' ? { signedAt: new Date(signedAt).toISOString() } : {}) }
+  if (source !== undefined && (typeof source !== 'string' || !source || source.length > 300 || /[\u0000-\u001f\u007f\s]/.test(source))) return null
+  return { keyId, id, version, sha256, sig, ...(typeof signedAt === 'string' ? { signedAt: new Date(signedAt).toISOString() } : {}), ...(typeof source === 'string' ? { source } : {}) }
 }
 
 const b64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
@@ -68,13 +69,13 @@ export type SigCheck = { ok: true } | { ok: false; reason: string }
 export async function verifySig(sig: SigFile, expect: { id: string; version: string; sha256: string }, keys: PublicKeys): Promise<SigCheck> {
   if (sig.id !== expect.id || sig.version !== expect.version) return { ok: false, reason: `The signature is for ${sig.id} ${sig.version}, not ${expect.id} ${expect.version}.` }
   if (sig.sha256 !== expect.sha256) return { ok: false, reason: 'The package has changed since it was signed.' }
-  const problem = await check(keys, sig.keyId, sig.sig, signedMessage(sig.id, sig.version, sig.sha256))
+  const problem = await check(keys, sig.keyId, sig.sig, signedMessage(sig.id, sig.version, sig.sha256, sig.source))
   return problem ? { ok: false, reason: problem } : { ok: true }
 }
 
-export async function signPackage(privateKey: CryptoKey, keyId: string, id: string, version: string, sha256: string, signedAt = new Date()): Promise<SigFile> {
-  const sig = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, privateKey, signedMessage(id, version, sha256)))
-  return { keyId, id, version, sha256, sig: tob64(sig), signedAt: signedAt.toISOString() }
+export async function signPackage(privateKey: CryptoKey, keyId: string, id: string, version: string, sha256: string, signedAt = new Date(), source?: string): Promise<SigFile> {
+  const sig = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, privateKey, signedMessage(id, version, sha256, source)))
+  return { keyId, id, version, sha256, sig: tob64(sig), signedAt: signedAt.toISOString(), ...(source === undefined ? {} : { source }) }
 }
 
 export async function signRevocations(privateKey: CryptoKey, keyId: string, list: Revocations): Promise<SignedRevocations> {

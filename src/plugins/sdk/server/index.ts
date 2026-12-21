@@ -1,4 +1,4 @@
-import type { JobSpec, PanelMethod, PluginUser } from './protocol'
+import type { JobSpec, PanelMethod, PluginUser, WaitState } from './protocol'
 
 export type { PluginUser } from './protocol'
 
@@ -15,14 +15,61 @@ export type Settings = { all(): Promise<Record<string, unknown>>; get<T = unknow
 
 export type PowerSignal = 'start' | 'stop' | 'restart' | 'kill'
 
+export type { WaitState } from './protocol'
+
+export type Variable = { env: string; name: string; description: string; value: string; default: string; rules: string; required: boolean; editable: boolean; viewable?: boolean }
+
+export type Startup = { startup: string; templateStartup: string; image: string; images: { label: string; image: string }[]; memoryMiB: number; variables: Variable[] }
+
+export type FileStat = { name: string; path: string; directory: boolean; size: number; modified: string | null; mode: string | null; mime: string | null } & Record<string, unknown>
+
+export type ArchiveFormat = 'zip' | 'tar' | 'tar.gz' | 'tar.zst' | 'tar.xz' | 'tar.bz2'
+
+export type PullOptions = { url: string; dir?: string; name?: string; sha256?: string; sha512?: string }
+
+export type Files = {
+  list(server: string, path?: string): Promise<unknown>
+  read(server: string, path: string): Promise<unknown>
+  write(server: string, path: string, content: string): Promise<unknown>
+  writeBytes(server: string, path: string, data: Uint8Array | string): Promise<{ file: string; bytes: number }>
+  stat(server: string, path: string): Promise<FileStat | null>
+  search(server: string, query: string, opts?: { dir?: string; content?: boolean; limit?: number }): Promise<unknown[]>
+  mkdir(server: string, path: string): Promise<{ path: string }>
+  rename(server: string, from: string, to: string): Promise<{ renamed: number }>
+  copy(server: string, path: string): Promise<{ path: string | null }>
+  delete(server: string, paths: string | string[], opts?: { trash?: boolean }): Promise<{ ok: true }>
+  compress(server: string, paths: string | string[], opts?: { dir?: string; format?: ArchiveFormat; name?: string }): Promise<{ path: string | null }>
+  decompress(server: string, path: string, opts?: { dir?: string }): Promise<{ entries: number | null }>
+  pull(server: string, opts: PullOptions): Promise<{ path: string | null; bytes: number | null; verified: boolean }>
+}
+
 export type Panel = {
   call<T = unknown>(method: PanelMethod, params?: Record<string, unknown>): Promise<T>
-  servers: { list(): Promise<unknown[]>; get(server: string): Promise<unknown>; power(server: string, signal: PowerSignal): Promise<unknown> }
+  servers: {
+    list(): Promise<unknown[]>
+    get(server: string): Promise<unknown>
+    power(server: string, signal: PowerSignal): Promise<unknown>
+    waitFor(server: string, state: WaitState, timeoutMs?: number): Promise<{ state: string; reached: boolean }>
+    startup: { get(server: string): Promise<Startup> }
+    variables: { get(server: string): Promise<Variable[]>; set(server: string, values: Record<string, string | number | boolean | null>): Promise<Variable[]> }
+    reinstall(server: string): Promise<{ status: 'installing' }>
+  }
   console: { send(server: string, command: string): Promise<unknown>; logs(server: string, lines?: number): Promise<{ lines: string[] }> }
-  files: { list(server: string, path?: string): Promise<unknown>; read(server: string, path: string): Promise<unknown>; write(server: string, path: string, content: string): Promise<unknown> }
+  files: Files
   players: { list(server: string): Promise<unknown>; get(server: string, player: string): Promise<unknown>; action(server: string, player: string, action: Record<string, unknown>): Promise<unknown> }
   users: { list(query?: { q?: string; limit?: number }): Promise<unknown> }
   nodes: { list(): Promise<unknown> }
+}
+
+export type ServerData = {
+  game(server: string): Promise<{ server: string; game: string; inScope: boolean }>
+  settings: { all(server: string): Promise<Record<string, unknown>>; get<T = unknown>(server: string, key: string): Promise<T | undefined> }
+  kv: {
+    get<T = unknown>(server: string, key: string): Promise<T | null>
+    set(server: string, key: string, value: unknown): Promise<void>
+    delete(server: string, key: string): Promise<void>
+    list(server: string, prefix?: string): Promise<{ key: string; value: unknown }[]>
+  }
 }
 
 export type Log = { debug(...a: unknown[]): void; info(...a: unknown[]): void; warn(...a: unknown[]): void; error(...a: unknown[]): void }
@@ -33,6 +80,7 @@ export type Context = {
   db: Db
   kv: Kv
   settings: Settings
+  server: ServerData
   panel: Panel
   fetch(url: string, init?: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array }): Promise<Response>
   log: Log

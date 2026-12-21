@@ -4,6 +4,9 @@ export const PERMISSIONS = [
   'ui.account',
   'servers.read',
   'servers.power',
+  'servers.startup',
+  'servers.startup.admin',
+  'servers.reinstall',
   'console.read',
   'console.write',
   'files.read',
@@ -56,12 +59,44 @@ export const TWEAKS: Record<string, readonly string[]> = {
   network: ['mirror', 'lines', 'area'],
 }
 
+export const SETTING_SCOPES = ['panel', 'server'] as const
+
+export type SettingScope = (typeof SETTING_SCOPES)[number]
+
+type SettingBase = { key: string; label: string; description?: string; scope?: SettingScope }
+
 export type SettingDef =
-  | { key: string; type: 'text' | 'color'; label: string; description?: string; default?: string }
-  | { key: string; type: 'number'; label: string; description?: string; default?: number; min?: number; max?: number }
-  | { key: string; type: 'toggle'; label: string; description?: string; default?: boolean }
-  | { key: string; type: 'select'; label: string; description?: string; default?: string; options: { value: string; label: string }[] }
-  | { key: string; type: 'secret'; label: string; description?: string }
+  | (SettingBase & { type: 'text' | 'color'; default?: string })
+  | (SettingBase & { type: 'number'; default?: number; min?: number; max?: number })
+  | (SettingBase & { type: 'toggle'; default?: boolean })
+  | (SettingBase & { type: 'select'; default?: string; options: { value: string; label: string }[] })
+  | (SettingBase & { type: 'secret' })
+
+export const settingScope = (d: SettingDef): SettingScope => d.scope ?? 'panel'
+
+export const GAMES = ['minecraft', 'bedrock', 'rust', 'fivem', 'gmod', 'cs2', 'source', 'valheim', 'terraria', 'palworld', 'ark', 'ark-sa', 'dayz', 'reforger', 'zomboid', 'unturned', '7dtd', 'hytale', 'factorio', 'satisfactory', 'discord', 'generic'] as const
+
+export type Game = (typeof GAMES)[number]
+
+export const MATCH_KEYS = ['egg', 'image', 'startup'] as const
+
+export type ServerMatch = Partial<Record<(typeof MATCH_KEYS)[number], string>>
+
+export const RESERVED_PREFIX = 'imperium.'
+
+export const FIRST_PARTY_SOURCE = 'https://github.com/imperiumhq/'
+
+export const isReservedId = (id: string) => id === 'imperium' || id.startsWith(RESERVED_PREFIX)
+
+export function firstPartySource(source: unknown) {
+  if (typeof source !== 'string' || source.length > 300) return false
+  try {
+    const u = new URL(source)
+    return u.protocol === 'https:' && u.hostname === 'github.com' && !u.username && !u.password && !u.port && /^\/imperiumhq\/[A-Za-z0-9._-]+\/?$/.test(u.pathname) && !u.search && !u.hash
+  } catch {
+    return false
+  }
+}
 
 export type Author = { name: string; url?: string; email?: string }
 
@@ -74,6 +109,8 @@ export type PluginManifest = Base & {
   client?: string
   server?: string
   settings: SettingDef[]
+  games?: Game[]
+  match?: ServerMatch
 }
 
 export type ThemeTokens = Record<string, string>
@@ -105,7 +142,7 @@ export const MANIFEST_FILE = 'imperium.json'
 
 const KNOWN = {
   common: ['id', 'name', 'version', 'kind', 'engine', 'author', 'description', 'icon', 'homepage', 'license'],
-  plugin: ['permissions', 'network', 'client', 'server', 'settings'],
+  plugin: ['permissions', 'network', 'client', 'server', 'settings', 'games', 'match'],
   theme: ['tweaks', 'tokens', 'fonts', 'css', 'logo'],
 }
 
@@ -265,7 +302,7 @@ export const FONT_EXT = ['woff2', 'woff', 'ttf', 'otf']
 export const IMAGE_EXT = ['svg', 'png', 'webp', 'jpg', 'jpeg', 'gif', 'avif']
 export const SCRIPT_EXT = ['js', 'mjs']
 
-export function validateManifest(input: unknown, opts: { files?: Iterable<string> } = {}): ManifestResult {
+export function validateManifest(input: unknown, opts: { files?: Iterable<string>; reserved?: boolean } = {}): ManifestResult {
   const problems: ManifestProblem[] = []
   const fail = (path: string, message: string) => problems.push({ path, message })
   const files = opts.files ? new Set(opts.files) : null
@@ -285,7 +322,7 @@ export function validateManifest(input: unknown, opts: { files?: Iterable<string
 
   if (typeof m.id !== 'string' || !ID_RE.test(m.id)) fail('id', 'id must be reverse-domain style, lowercase letters, digits, dots and hyphens, like acme.player-notes.')
   else if (m.id.length > ID_MAX) fail('id', `id must be at most ${ID_MAX} characters.`)
-  else if (m.id.startsWith('imperium.') || m.id === 'imperium') fail('id', 'ids starting with imperium. are kept for official packages.')
+  else if (isReservedId(m.id) && !opts.reserved) fail('id', 'ids starting with imperium. are kept for official packages signed by the Imperium registry.')
   if (!text(m.name, 64)) fail('name', 'name is required and must be at most 64 characters.')
   if (typeof m.version !== 'string' || !parseVersion(m.version)) fail('version', 'version must be a semver version like 1.2.0.')
   if (typeof m.engine !== 'string' || !validRange(m.engine)) fail('engine', 'engine must be a semver range like >=1.0.0.')
@@ -344,8 +381,11 @@ export function validateManifest(input: unknown, opts: { files?: Iterable<string
     const serverOnly: PluginPermission[] = ['jobs', 'routes']
     if (!server) for (const p of serverOnly) if (permissions.includes(p)) fail('permissions', `${p} needs a server module.`)
     const settings = validateSettings(m.settings, fail)
+    if (permissions.includes('servers.startup.admin') && !permissions.includes('servers.startup')) fail('permissions', 'servers.startup.admin needs servers.startup too.')
+    const games = validateGames(m.games, fail)
+    const match = validateMatch(m.match, fail)
     if (problems.length) return { ok: false, problems }
-    return { ok: true, manifest: { ...base, kind: 'plugin', permissions, network, ...(client ? { client } : {}), ...(server ? { server } : {}), settings } }
+    return { ok: true, manifest: { ...base, kind: 'plugin', permissions, network, ...(client ? { client } : {}), ...(server ? { server } : {}), settings, ...(games ? { games } : {}), ...(match ? { match } : {}) } }
   }
 
   const tweaks: Record<string, string> = {}
@@ -408,6 +448,47 @@ export function validateManifest(input: unknown, opts: { files?: Iterable<string
   return { ok: true, manifest: { ...base, kind: 'theme', tweaks, tokens, fonts, ...(css ? { css } : {}), ...(logo ? { logo } : {}) } }
 }
 
+function validateGames(input: unknown, fail: (path: string, message: string) => void): Game[] | undefined {
+  if (input === undefined) return undefined
+  if (!Array.isArray(input) || !input.length || input.length > GAMES.length) {
+    fail('games', `games must be a list of 1 to ${GAMES.length} game keys.`)
+    return undefined
+  }
+  const out: Game[] = []
+  for (const [i, g] of input.entries()) {
+    if (!GAMES.includes(g as Game)) fail(`games.${i}`, `${String(g)} is not a game. Use one of ${GAMES.join(', ')}.`)
+    else if (out.includes(g as Game)) fail(`games.${i}`, `${g} is listed twice.`)
+    else out.push(g as Game)
+  }
+  return out
+}
+
+export function safePattern(v: unknown): RegExp | null {
+  if (typeof v !== 'string' || !v || v.length > 200) return null
+  if (/\\[1-9k]|\(\?<?[=!]|\(\?<[A-Za-z]/.test(v)) return null
+  if (/\([^)]*[+*][^)]*\)[+*{]/.test(v)) return null
+  try {
+    return new RegExp(v, 'i')
+  } catch {
+    return null
+  }
+}
+
+function validateMatch(input: unknown, fail: (path: string, message: string) => void): ServerMatch | undefined {
+  if (input === undefined) return undefined
+  if (!isObj(input) || !Object.keys(input).length) {
+    fail('match', 'match must be an object with egg, image or startup.')
+    return undefined
+  }
+  const out: ServerMatch = {}
+  for (const [k, v] of Object.entries(input)) {
+    if (!MATCH_KEYS.includes(k as never)) fail(`match.${k}`, `match.${k} is not a field. Use egg, image or startup.`)
+    else if (!safePattern(v)) fail(`match.${k}`, `match.${k} must be a regular expression up to 200 characters, without backreferences, lookarounds or nested repeats.`)
+    else out[k as keyof ServerMatch] = v as string
+  }
+  return out
+}
+
 function validateSettings(input: unknown, fail: (path: string, message: string) => void): SettingDef[] {
   if (input === undefined) return []
   if (!Array.isArray(input)) {
@@ -437,9 +518,10 @@ function validateSettings(input: unknown, fail: (path: string, message: string) 
     }
     if (!text(s.label, 64)) fail(`${at}.label`, `${at}.label is required and must be at most 64 characters.`)
     if (s.description !== undefined && !text(s.description, 300)) fail(`${at}.description`, `${at}.description must be at most 300 characters.`)
-    const allowedKeys = ['key', 'type', 'label', 'description', ...(type === 'secret' ? [] : ['default']), ...(type === 'number' ? ['min', 'max'] : []), ...(type === 'select' ? ['options'] : [])]
+    const allowedKeys = ['key', 'type', 'label', 'description', 'scope', ...(type === 'secret' ? [] : ['default']), ...(type === 'number' ? ['min', 'max'] : []), ...(type === 'select' ? ['options'] : [])]
     for (const k of Object.keys(s)) if (!allowedKeys.includes(k)) fail(`${at}.${k}`, type === 'secret' && k === 'default' ? 'Secret settings cannot have a default.' : `${at}.${k} is not a field for a ${type} setting.`)
-    const common = { key, label: String(s.label ?? '').trim(), ...(typeof s.description === 'string' ? { description: s.description.trim() } : {}) }
+    if (s.scope !== undefined && !SETTING_SCOPES.includes(s.scope as SettingScope)) fail(`${at}.scope`, `${at}.scope must be panel or server.`)
+    const common = { key, label: String(s.label ?? '').trim(), ...(typeof s.description === 'string' ? { description: s.description.trim() } : {}), ...(s.scope === 'server' ? { scope: 'server' as const } : {}) }
     const d = s.default
     switch (type) {
       case 'text':
