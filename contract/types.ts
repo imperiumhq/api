@@ -147,6 +147,11 @@ export type TemplateChoice = { id: Id; game: string; software: string; name: str
 export type LocationChoice = { id: Id; short: string; name: string; country: string; nodes: number; freeMemoryMiB: number | null; freeDiskMiB: number | null; freePorts: number }
 export type SftpDetails = { host: string; port: number; username: string }
 
+export type LiveCounts = Record<LivePower, number>
+export type LiveRow = { id: Id; status: ServerStatus; power: LivePower; players: number; cpuPct: number; memMiB: number; diskMiB: number }
+export type AdminLive = { at: Time; total: number; newest: Id | null; silent: Id[]; servers: LiveRow[] }
+export type Problem = { id: string; tone: 'bad' | 'warn'; kind: 'crash' | 'node' | 'backup' | 'disk' | 'update' | 'ports' | 'mail'; title: string; body: string; at: Time | null; to: string }
+
 export type LicenseState = 'none' | 'active' | 'grace' | 'expired' | 'invalid'
 export type LicensePayload = { id: string; customer: string; email: string; plan: 'enterprise'; features: string[]; seats: number; issuedAt: Time; expiresAt: Time }
 export type LicenseStatus = {

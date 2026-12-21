@@ -270,6 +270,11 @@ export async function updateJobs(db: Sql = sql) {
   return { checked: process.env.NODE_ENV === 'test' ? false : await checkOnSchedule(db) }
 }
 
+export async function withdrawnNow() {
+  const hit = (await checks()).releases.find((r) => sameVersion(r.version, INSTALLED) && r.withdrawn)
+  return hit ? { version: INSTALLED, reason: hit.withdrawn ?? '' } : null
+}
+
 export async function overview(userId: string): Promise<Updates> {
   if (!isDemo()) await reconcile()
   const [c, h, rows, history, [u]] = await Promise.all([
