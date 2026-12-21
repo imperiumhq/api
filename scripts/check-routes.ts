@@ -1,4 +1,4 @@
-import { adminPermissions, allPermissions } from '../contract/permissions'
+import { adminPermissions, allPermissions, rightsIn } from '../contract/permissions'
 import { bodyChecks, routes } from '../contract/routes'
 
 const problems: string[] = []
@@ -13,7 +13,7 @@ for (const r of routes) {
 }
 const used = new Set<string | undefined>([...routes.map((r) => r.perm), ...Object.values(bodyChecks).flat()])
 for (const k of Object.keys(bodyChecks)) if (!seen.has(k)) problems.push(`body check for missing route ${k}`)
-for (const p of [...allPermissions, ...adminPermissions]) if (!used.has(p)) problems.push(`permission ${p} is never checked`)
+for (const p of [...allPermissions, ...adminPermissions]) if (!used.has(p) && !rightsIn(p).length) problems.push(`permission ${p} is never checked`)
 
 if (problems.length) {
   for (const p of problems) console.error(p)

@@ -1,5 +1,5 @@
 import { isIP } from 'node:net'
-import { adminPermissions, allPermissions } from '../../contract/permissions'
+import { adminPermissions, allPermissions, holdsAdmin, type AdminPermission } from '../../contract/permissions'
 import type { ApiKey } from '../../contract/types'
 import type { User } from './auth'
 import { hash, token } from './crypto'
@@ -43,7 +43,7 @@ export function scopesFor(v: unknown, who: { admin: boolean; perms: readonly str
   const valid = new Set<string>(['*', 'admin', ...allPermissions, ...adminPermissions])
   return [...new Set(v as unknown[])].map((s) => {
     if (typeof s !== 'string' || !valid.has(s)) throw bad(`${String(s).slice(0, 60)} is not a permission.`, 'scopes')
-    if (!who.admin && (s === 'admin' || (s.startsWith('admin.') && !who.perms.includes(s)))) throw bad(`You can not give a key ${s}, because you do not have it yourself.`, 'scopes')
+    if (!who.admin && (s === 'admin' || (s.startsWith('admin.') && !holdsAdmin(who.perms, s as AdminPermission)))) throw bad(`You can not give a key ${s}, because you do not have it yourself.`, 'scopes')
     return s
   })
 }

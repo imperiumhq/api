@@ -4,7 +4,7 @@ import { people as adminPeople } from './admin/people'
 import { platform as adminPlatform } from './admin/platform'
 import { servers as adminServers } from './admin/servers'
 import { templates as adminTemplates } from './admin/templates'
-import type { Permission } from './permissions'
+import type { AdminPermission, Permission } from './permissions'
 import { r, s, type Route } from './route'
 
 export type { Route, Via } from './route'
@@ -238,7 +238,7 @@ export const settings = [
 
 export const admin = [
   r('GET', '/admin/overview', 'admin.overview'),
-  r('GET', '/admin/live', 'admin.servers', 'both', 'GET /api/servers'),
+  r('GET', '/admin/live', 'admin.servers.read', 'both', 'GET /api/servers'),
   r('GET', '/admin/setup', 'admin'),
   r('PUT', '/admin/setup', 'admin'),
   r('GET', '/admin/audit', 'admin.audit'),
@@ -327,7 +327,11 @@ export const demo = [
   r('POST', '/demo/enter', 'public'),
 ]
 
-export const bodyChecks: Record<string, Permission[]> = {
+export const bodyChecks: Record<string, (Permission | AdminPermission)[]> = {
+  'POST /servers': ['admin.servers.create'],
+  'PATCH /admin/users/:user': ['admin.users.access'],
+  'PATCH /admin/servers/:id': ['admin.servers'],
+  'PUT /admin/backup-destinations': ['admin.resources.delete'],
   'POST /servers/:id/power': ['power.start', 'power.stop', 'power.restart', 'power.kill'],
   'POST /servers/:id/players/:player/actions': ['players.message', 'players.kick', 'players.ban', 'players.in-game', 'map.teleport'],
   'GET /servers/:id/databases': ['databases.view-password'],

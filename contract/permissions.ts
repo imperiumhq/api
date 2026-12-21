@@ -20,9 +20,34 @@ export type Permission = (typeof permissions)[keyof typeof permissions][number]
 
 export const allPermissions = Object.values(permissions).flat() as Permission[]
 
-export const adminPermissions = ['admin.overview', 'admin.users', 'admin.servers', 'admin.nodes', 'admin.templates', 'admin.resources', 'admin.settings', 'admin.audit'] as const
+export const adminAreas = ['admin.overview', 'admin.users', 'admin.servers', 'admin.nodes', 'admin.templates', 'admin.resources', 'admin.settings', 'admin.audit'] as const
 
-export type AdminPermission = (typeof adminPermissions)[number]
+export type AdminArea = (typeof adminAreas)[number]
+
+export const adminRights = {
+  'admin.users': ['admin.users.read', 'admin.users.edit', 'admin.users.access', 'admin.users.delete'],
+  'admin.servers': ['admin.servers.read', 'admin.servers.power', 'admin.servers.create', 'admin.servers.edit', 'admin.servers.suspend', 'admin.servers.delete'],
+  'admin.nodes': ['admin.nodes.read', 'admin.nodes.edit', 'admin.nodes.delete'],
+  'admin.templates': ['admin.templates.read', 'admin.templates.edit', 'admin.templates.delete'],
+  'admin.resources': ['admin.resources.read', 'admin.resources.edit', 'admin.resources.delete'],
+  'admin.settings': ['admin.settings.read', 'admin.settings.edit'],
+} as const
+
+export type AdminRight = (typeof adminRights)[keyof typeof adminRights][number]
+
+export type AdminPermission = AdminArea | AdminRight
+
+export const rightsIn = (area: string): readonly AdminRight[] => (adminRights as Partial<Record<string, readonly AdminRight[]>>)[area] ?? []
+
+export const adminPermissions: readonly AdminPermission[] = adminAreas.flatMap((a) => [a, ...rightsIn(a)])
+
+export function holdsAdmin(has: readonly string[], need: AdminPermission): boolean {
+  const area = need.split('.').slice(0, 2).join('.')
+  if (has.includes(need) || has.includes(area)) return true
+  const rights = rightsIn(area)
+  if (need === area) return rights.length > 0 && rights.every((r) => has.includes(r))
+  return need.endsWith('.read') && rights.some((r) => has.includes(r))
+}
 
 export const enterpriseFeatures = ['saml', 'oidc', 'scim', 'audit', 'white-label'] as const
 

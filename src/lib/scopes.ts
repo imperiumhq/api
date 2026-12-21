@@ -1,4 +1,4 @@
-import type { AdminPermission, Permission } from '../../contract/permissions'
+import { holdsAdmin, type AdminPermission, type Permission } from '../../contract/permissions'
 import { routes } from '../../contract/routes'
 
 export type Scope = Permission | AdminPermission | 'admin'
@@ -8,7 +8,7 @@ export function keyAllows(auth: Key, need: Scope) {
   if (auth.via !== 'api') return true
   const has = auth.scopes ?? []
   if (has.includes('*') || has.includes(need)) return true
-  return need.startsWith('admin.') && has.includes('admin')
+  return need.startsWith('admin.') && (has.includes('admin') || holdsAdmin(has, need as AdminPermission))
 }
 
 export const actsAsAdmin = (auth: Key & { user: { admin: boolean } }) => auth.user.admin && keyAllows(auth, 'admin')
