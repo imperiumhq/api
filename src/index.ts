@@ -3,6 +3,7 @@ import { isDemo, startDemo } from './demo'
 import { startJobs } from './jobs'
 import { sql } from './lib/db'
 import { migrate } from './lib/migrate'
+import { codeNotice, issueCode } from './lib/setup'
 import { startAll, stopAll } from './plugins/supervisor'
 
 const applied = await migrate(sql)
@@ -17,3 +18,7 @@ else if (process.env.NODE_ENV !== 'test') {
   for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => void stopAll().finally(() => process.exit(0)))
 }
 console.log(`Imperium API on http://localhost:${port}/api`)
+if (!isDemo()) {
+  const code = await issueCode()
+  if (code) console.log(codeNotice(code))
+}
