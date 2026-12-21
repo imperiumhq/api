@@ -4,13 +4,14 @@ import { ApiError } from '../lib/http'
 import { setting, updateSettings } from '../lib/settings'
 import { registryKeys, signerName } from './keys'
 import { getPlugin, type PluginRow } from './registry'
+import { firstPartySource, isReservedId } from './sdk/manifest'
 import { parseSig, revokedReason, verifyRevocations, verifySig, type RevocationEntry } from './sdk/signature'
 import { assetPath, packageFile, sha256, sri } from './store'
 import { network, stop } from './supervisor'
 
 export type Status = 'verified' | 'unverified' | 'invalid'
 
-export type Verification = { status: Status; keyId: string | null; signedAt: string | null; reason: string | null; sigJson: string | null }
+export type Verification = { status: Status; keyId: string | null; signedAt: string | null; reason: string | null; sigJson: string | null; source: string | null }
 
 export const LABELS: Record<Status, string> = {
   verified: 'Verified by Imperium',
@@ -19,11 +20,11 @@ export const LABELS: Record<Status, string> = {
 }
 
 export async function verifyPackage(pkg: { id: string; version: string }, hash: string, sigText: string | null): Promise<Verification> {
-  if (!sigText || !sigText.trim()) return { status: 'unverified', keyId: null, signedAt: null, reason: null, sigJson: null }
+  if (!sigText || !sigText.trim()) return { status: 'unverified', keyId: null, signedAt: null, reason: null, sigJson: null, source: null }
   const sig = parseSig(sigText)
-  if (!sig) return { status: 'invalid', keyId: null, signedAt: null, reason: 'The signature file is not an Imperium signature.', sigJson: null }
+  if (!sig) return { status: 'invalid', keyId: null, signedAt: null, reason: 'The signature file is not an Imperium signature.', sigJson: null, source: null }
   const r = await verifySig(sig, { id: pkg.id, version: pkg.version, sha256: hash }, registryKeys())
-  const base = { keyId: sig.keyId, signedAt: sig.signedAt ?? null, sigJson: JSON.stringify(sig) }
+  const base = { keyId: sig.keyId, signedAt: sig.signedAt ?? null, sigJson: JSON.stringify(sig), source: sig.source ?? null }
   return r.ok ? { status: 'verified', reason: null, ...base } : { status: 'invalid', reason: r.reason, ...base }
 }
 
@@ -60,6 +61,10 @@ export async function revokedFor(pkg: { id: string; version: string; sha256: str
   return revokedReason(await revocationEntries(), pkg)
 }
 
+export const firstPartyOk = (id: string, v: Pick<Verification, 'status' | 'source'>) => !isReservedId(id) || (v.status === 'verified' && firstPartySource(v.source))
+
+export const RESERVED_MESSAGE = (id: string) => `${id} uses the imperium. namespace, which only packages signed by the Imperium registry from a repo under github.com/imperiumhq may use.`
+
 export class IntegrityError extends Error {
   constructor(message: string, public kind: 'integrity' | 'signature' | 'revoked' = 'integrity', public detail = '') {
     super(message)
@@ -86,7 +91,9 @@ export async function recheck(row: PluginRow) {
   if (row.signature_json) {
     const v = await verifyPackage({ id: row.id, version: row.version }, row.package_hash, row.signature_json)
     if (v.status !== 'verified') throw new IntegrityError(`The signature no longer checks out: ${v.reason}`, 'signature')
+    if (!firstPartyOk(row.id, v)) throw new IntegrityError(RESERVED_MESSAGE(row.id), 'signature')
   } else if (row.signature === 'invalid') throw new IntegrityError('The signature is invalid.', 'signature')
+  else if (isReservedId(row.id)) throw new IntegrityError(RESERVED_MESSAGE(row.id), 'signature')
   const revoked = await revokedFor({ id: row.id, version: row.version, sha256: row.package_hash, keyId: row.signed_by })
   if (revoked) throw new IntegrityError(`Revoked by Imperium: ${revoked}`, 'revoked', revoked)
   await sql`update plugins set verified_at = now() where id = ${row.id}`

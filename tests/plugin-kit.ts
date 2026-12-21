@@ -16,8 +16,8 @@ const testKey = crypto.subtle.importKey('pkcs8', Buffer.from(TEST_REGISTRY_PRIVA
 
 export const sha256Hex = (bytes: Uint8Array) => new Bun.CryptoHasher('sha256').update(bytes).digest('hex')
 
-export async function registrySign(bytes: Uint8Array, id: string, version: string, opts: { keyId?: string; key?: CryptoKey } = {}) {
-  return JSON.stringify(await signPackage(opts.key ?? (await testKey), opts.keyId ?? TEST_REGISTRY_KEY_ID, id, version, sha256Hex(bytes), new Date('2026-12-01T12:00:00Z')))
+export async function registrySign(bytes: Uint8Array, id: string, version: string, opts: { keyId?: string; key?: CryptoKey; source?: string } = {}) {
+  return JSON.stringify(await signPackage(opts.key ?? (await testKey), opts.keyId ?? TEST_REGISTRY_KEY_ID, id, version, sha256Hex(bytes), new Date('2026-12-01T12:00:00Z'), opts.source))
 }
 
 export async function revocationList(list: Revocations, key?: CryptoKey) {

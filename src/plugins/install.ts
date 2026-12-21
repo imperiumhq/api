@@ -4,7 +4,7 @@ import { CssError, sanitizeCss } from './css'
 import { getPlugin, type PluginRow } from './registry'
 import { compareVersions, MANIFEST_FILE, parseVersion, satisfies, validateManifest, type Manifest } from './sdk/manifest'
 import { readZip, ZipError } from './sdk/zip'
-import { revokedFor, verifiedOnly, verifyPackage } from './verify'
+import { firstPartyOk, RESERVED_MESSAGE, revokedFor, verifiedOnly, verifyPackage } from './verify'
 import { pruneVersions, sha256, sri, writePackage, type FileInfo } from './store'
 
 export const PANEL_VERSION = () => process.env.IMPERIUM_VERSION || '1.0.0'
@@ -34,7 +34,7 @@ export function unpack(bytes: Uint8Array): Unpacked {
   } catch {
     throw new ApiError(422, 'invalid_package', `${MANIFEST_FILE} is not valid JSON.`, 'file')
   }
-  const r = validateManifest(json, { files: files.keys() })
+  const r = validateManifest(json, { files: files.keys(), reserved: true })
   if (!r.ok) {
     const first = r.problems[0]!
     throw new ApiError(422, 'invalid_manifest', `${MANIFEST_FILE}: ${r.problems.map((p) => p.message).join(' ')}`.slice(0, 2000), first.path ? `manifest.${first.path}` : 'manifest')
@@ -64,6 +64,7 @@ export async function install(bytes: Uint8Array, signature: string | null, userI
   const detail = { id: m.id, version: m.version, sha256: u.hash }
   const sig = await verifyPackage({ id: m.id, version: m.version }, u.hash, signature)
   if (sig.status === 'invalid') throw new Refused(422, 'invalid_signature', `The signature does not check out, so ${m.name} was not installed: ${sig.reason}`, { ...detail, reason: sig.reason, keyId: sig.keyId }, 'signature')
+  if (!firstPartyOk(m.id, sig)) throw new Refused(403, 'reserved_id', RESERVED_MESSAGE(m.id), { ...detail, reason: 'reserved_id', source: sig.source }, 'manifest.id')
   const revoked = await revokedFor({ id: m.id, version: m.version, sha256: u.hash, keyId: sig.keyId })
   if (revoked) throw new Refused(409, 'revoked', `Imperium revoked ${m.name} ${m.version}: ${revoked}`, { ...detail, reason: revoked })
   if (sig.status !== 'verified' && (await verifiedOnly())) throw new Refused(403, 'verified_only', 'This panel only allows plugins verified by Imperium, and this package is not signed by the registry.', { ...detail, reason: 'unverified' })
