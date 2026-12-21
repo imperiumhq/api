@@ -7,6 +7,8 @@ export async function undoBlocker(importId: string): Promise<string | null> {
     select count(*)::int as n, min(s.name) as name from ptero_links l join servers s on s.id = l.target join nodes n on n.id = s.node_id
     where l.kind = 'server' and l.created and l.import_id = ${importId}::uuid and n.token_enc is not null`
   if (!r?.n) return null
+  const [m] = await sql`select n.name from ptero_takeovers t join nodes n on n.id = t.node_id where t.import_id = ${importId}::uuid and n.token_enc is not null and not exists (select 1 from jsonb_each(t.servers) where value ->> 'state' = 'imperium') limit 1`
+  if (m) return `${m.name} is connected to Imperium. Run 'sudo imperiumd wings rollback' on it first.`
   return `${r.n === 1 ? `${r.name} already runs` : `${r.n} servers already run`} on Imperium. Send ${r.n === 1 ? 'it' : 'them'} back to Wings first, so no files are lost.`
 }
 

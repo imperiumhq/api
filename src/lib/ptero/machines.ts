@@ -2,9 +2,9 @@ import { daemonFor } from '../../daemon/client'
 import { hash, seal, token } from '../crypto'
 import { sql, type Sql } from '../db'
 import { ApiError, bad, conflict, notFound } from '../http'
-import { toUtc } from '../cron'
 import { fetchAt } from '../net'
 import { fits, ONLINE } from '../nodes'
+import { resendSchedules } from '../schedules'
 import { httpUrl } from '../settings'
 import { specs } from '../spec'
 import { reveal } from './crypt'
@@ -131,7 +131,12 @@ export async function report(t: Takeover, b: Record<string, unknown>) {
   await sql.begin(async (tx) => {
     if (state === 'rolled_back') {
       await tx`update nodes set token_enc = null, api_url = null, last_seen_at = null where id = ${t.node_id}`
-      await tx`update schedules set daemon_id = null where server_id in (select id from servers where node_id = ${t.node_id})`
+      await tx`update schedules set daemon_id = null, sent_cron = null, waiting_since = null, wait_error = null where server_id in (select id from servers where node_id = ${t.node_id})`
+    }
+    for (const [uuid, v] of Object.entries(servers)) {
+      if (state === 'rolled_back' || v.state !== 'imperium' || (t.servers as Record<string, { state?: string }>)[uuid]?.state === 'imperium') continue
+      const [s] = await tx`select id::text from servers where uuid = ${uuid}::uuid and node_id = ${t.node_id}`
+      if (s) await resendSchedules(s.id, tx as unknown as Sql)
     }
     await tx`update ptero_takeovers set state = ${state}, servers = ${j(state === 'rolled_back' ? {} : servers)}::text::jsonb, message = ${message}, changed_at = now() where node_id = ${t.node_id}`
     if (state !== t.state && ['done', 'failed', 'partly', 'rolled_back'].includes(state)) await tx`insert into audit_log (actor_id, action, target, before, after) values (${t.created_by}, ${`import.node_${state}`}, ${t.name}, ${j({ state: t.state })}::text::jsonb, ${j({ state, message })}::text::jsonb)`
@@ -243,7 +248,7 @@ export async function putBack(ref: string) {
     const old = m.old_allocations as string[]
     await tx`update allocations set server_id = ${m.id} where id::text = any(${sql.array(old, 'TEXT')}) and server_id is null`
     await tx`update servers set node_id = ${m.from_node}, allocation_id = (select id from allocations where id::text = ${old[0] ?? null} and server_id = ${m.id}), updated_at = now() where id = ${m.id}`
-    await tx`update schedules set daemon_id = null where server_id = ${m.id}`
+    await tx`update schedules set daemon_id = null, sent_cron = null, waiting_since = null, wait_error = null where server_id = ${m.id}`
     await tx`update ptero_moves set state = 'put_back', finished_at = now() where server_id = ${m.id}`
   })
   return m.name as string
@@ -260,6 +265,7 @@ async function finishMove(m: any, ok: boolean, error: string | null) {
       await tx`update allocations set server_id = null where server_id = ${m.server_id}`
       await tx`update allocations set server_id = ${m.server_id} where id::text = any(${sql.array(next, 'TEXT')}) and server_id is null`
       await tx`update servers set node_id = ${m.to_node}, allocation_id = (select id from allocations where id::text = ${next[0] ?? null} and server_id = ${m.server_id}), updated_at = now() where id = ${m.server_id}`
+      await resendSchedules(m.server_id, tx as unknown as Sql)
       await tx`insert into activity (server_id, actor_kind, event, subject) values (${m.server_id}, 'system', 'server.transferred', ${m.to_name})`
     }
     if (m.started_by) await tx`insert into notifications (user_id, server_id, kind, title, body) values (${m.started_by}, ${m.server_id}, 'node', ${ok ? `${m.name} moved to ${m.to_name}` : `${m.name} did not move`}, ${ok ? 'Its files are on the new node. The old copy is still on the old machine.' : `It is still on its old machine. ${error ?? ''}`})`
@@ -287,31 +293,6 @@ export async function followMoves() {
     ended++
   }
   return ended
-}
-
-export async function sendSchedules(db: Sql = sql) {
-  const rows = await db`
-    select s.id::text, s.uuid::text, s.node_id::text, x.id::text as schedule, x.name, x.cron, x.timezone, x.enabled, x.only_when_online,
-      (select jsonb_agg(jsonb_build_object('action', st.action, 'payload', st.payload, 'delaySecs', st.delay_secs, 'continueOnFailure', st.continue_on_failure) order by st.sort) from schedule_steps st where st.schedule_id = x.id) as steps
-    from ptero_links l join schedules x on x.id = l.target join servers s on s.id = x.server_id join nodes n on n.id = s.node_id
-    where l.kind = 'schedule' and x.daemon_id is null and n.token_enc is not null and n.last_seen_at > now() - ${ONLINE}::interval order by x.id limit 200`
-  const known = new Map<string, Set<string>>()
-  let sent = 0
-  for (const x of rows) {
-    try {
-      const d = await daemonFor(x.node_id)
-      if (!known.has(x.node_id)) known.set(x.node_id, new Set((await d.call<{ uuid?: string }[]>('GET', '/api/servers')).map((s) => String(s.uuid).toLowerCase())))
-      if (!known.get(x.node_id)!.has(x.uuid)) continue
-      const tasks = (x.steps ?? []).map((st: any) => ({ action: st.action, ...(st.action === 'power' ? { power: st.payload } : st.action === 'backup' ? { ignore: st.payload } : { command: st.payload }), delay_secs: st.delaySecs, continue_on_failure: st.continueOnFailure }))
-      const made = await d.call<{ id?: string | number }>('POST', `/api/servers/${x.uuid}/schedules`, { name: x.name, cron: toUtc(x.cron, x.timezone), timezone: x.timezone, enabled: x.enabled, only_when_online: x.only_when_online, tasks })
-      if (made?.id === undefined) continue
-      await sql`update schedules set daemon_id = ${String(made.id)} where id = ${x.schedule} and daemon_id is null`
-      sent++
-    } catch (e) {
-      if (!(e instanceof ApiError)) throw e
-    }
-  }
-  return sent
 }
 
 export async function stillOnWings(importId: string) {
