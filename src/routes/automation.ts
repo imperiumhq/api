@@ -113,7 +113,7 @@ async function load(a: Access, id?: string) {
   const one = id ?? null
   const rows = (await sql`
     select id::text, daemon_id::text, name, cron, timezone, enabled, only_when_online, last_run_at, next_run_at
-    from schedules where server_id = ${a.server.id} and (${one}::bigint is null or id = ${one}::bigint) order by id`) as Row[]
+    from schedules where server_id = ${a.server.id} and (${one}::bigint is null or id = ${one}::bigint) order by schedules.id`) as Row[]
   const ids = rows.map((r) => r.id)
   const steps = ids.length ? ((await sql`select schedule_id::text, action, payload, delay_secs, continue_on_failure from schedule_steps where schedule_id = any(${sql.array(ids, 'INT8')}) order by schedule_id, sort`) as StepRow[]) : []
   return { rows, steps }

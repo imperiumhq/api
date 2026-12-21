@@ -64,7 +64,7 @@ network.get('/servers/:id/network', async (c) => {
   const primary = rows.find((r) => r.primary) ?? null
   const node = await nodeOf(a)
   const [sub] = await sql`select name, zone, records from subdomains where server_id = ${a.server.id}`
-  const domains = (await sql`select id::text, domain::text, kind, port, status, error, verify_token from custom_domains where server_id = ${a.server.id} order by id`) as DomainRow[]
+  const domains = (await sql`select id::text, domain::text, kind, port, status, error, verify_token from custom_domains where server_id = ${a.server.id} order by custom_domains.id`) as DomainRow[]
   const target = { fqdn: node.fqdn, ip: primary?.ip ?? '' }
   return c.json({
     primary: primary ? allocation(primary) : null,
