@@ -98,11 +98,11 @@ export async function gameList(opts: { all?: boolean; hidden?: boolean } = {}, d
   return out.filter((x) => opts.hidden || x.enabled).sort((a, b) => (a.order ?? 1e9) - (b.order ?? 1e9) || a.name.localeCompare(b.name))
 }
 
-export async function nameGame(db: Sql, id: string, from: string) {
+export async function nameGame(db: Sql, id: string, from: string, kind: GameKind | null = null) {
   if (Object.hasOwn(known, id) || id === 'generic') return
   const name = shortName(from)
   if (slug(name) !== id) return
-  await db`insert into games (id, name) values (${id}, ${name.slice(0, 64)}) on conflict (id) do nothing`
+  await db`insert into games (id, name, kind) values (${id}, ${name.slice(0, 64)}, ${kind}) on conflict (id) do nothing`
 }
 
 export async function offered(templateId: string, db: Sql = sql) {

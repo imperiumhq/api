@@ -251,7 +251,7 @@ export type CustomizeReset = CustomizePolicy & { cleared: number }
 export type Branding = { name: string; logoUrl: string | null; accent: string | null; hideAttribution: boolean; login: LoginLook; customize: CustomizePolicy }
 export type BrandingSettings = { name: string; logoUrl: string; accent: string; hideAttribution: boolean; hideAttributionLicensed: boolean; login: LoginLook }
 export type PublicServer = { name: string; game: string; status: 'online' | 'starting' | 'offline'; players: number | null }
-export type AuthMethods = { password: boolean; passkey: boolean; oauth: ('discord' | 'github' | 'google')[]; sso: { id: 'oidc' | 'saml'; name: string }[]; registration: 'open' | 'invite' | 'off'; setup: boolean }
+export type AuthMethods = { password: boolean; passkey: boolean; oauth: ('discord' | 'github' | 'google')[]; sso: { id: 'oidc' | 'saml'; name: string }[]; registration: 'open' | 'invite' | 'off'; setup: boolean; captcha: { siteKey: string } | null }
 
 export type UpdateChannel = 'stable' | 'beta'
 export type UpdateState = 'waiting' | 'running' | 'done' | 'failed' | 'rolled_back' | 'stuck' | 'restored'

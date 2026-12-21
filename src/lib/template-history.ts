@@ -10,7 +10,7 @@ const KEEP = 20
 type Row = Record<string, any>
 
 export function originOf(t: Row): TemplateOrigin | null {
-  return t.store_repo && t.store_path ? { repo: t.store_repo, path: t.store_path, commit: t.store_commit ?? '', sha: t.store_sha ?? '', license: t.store_license ?? '' } : null
+  return t.store_repo && t.store_path ? { repo: t.store_repo, path: t.store_path, commit: t.store_commit ?? '', sha: t.store_sha ?? '', license: t.store_license ?? '', print: t.store_print ?? '' } : null
 }
 
 export async function readTemplate(db: Sql, id: string, lock = false): Promise<{ row: Row; input: TemplateInput }> {
@@ -61,7 +61,7 @@ export async function versionOf(db: Sql, id: string, version: string): Promise<{
 }
 
 export async function setOrigin(db: Sql, id: string, o: TemplateOrigin | null) {
-  await db`update templates set store_repo = ${o?.repo ?? null}, store_path = ${o?.path ?? null}, store_commit = ${o?.commit ?? null}, store_sha = ${o?.sha ?? null}, store_license = ${o?.license ?? null}, store_skip = null where id = ${id}`
+  await db`update templates set store_repo = ${o?.repo ?? null}, store_path = ${o?.path ?? null}, store_commit = ${o?.commit ?? null}, store_sha = ${o?.sha ?? null}, store_license = ${o?.license ?? null}, store_print = ${o?.print ?? null}, store_skip = null where id = ${id}`
 }
 
 export async function restoreVersion(db: Sql, id: string, version: string, actor: string | null) {
