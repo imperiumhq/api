@@ -6,6 +6,7 @@ import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../l
 import { ONLINE, ip, parsePorts, usage } from '../../lib/nodes'
 import { httpUrl, panelUrl } from '../../lib/settings'
 import { daemonFor } from '../../daemon/client'
+import { LIVE_TIMEOUT_MS } from '../../lib/server-view'
 import { audit, idParam, iso, isObj, list, optId } from './common'
 
 export const nodes = new Hono()
@@ -48,9 +49,9 @@ async function allocCounts(id: string | null) {
 }
 
 async function one(id: string) {
-  const [n] = await select(id)
+  const [[n], used, allocs] = await Promise.all([select(id), usage(sql, id), allocCounts(id)])
   if (!n) throw notFound('Node')
-  return nodeRow(n, (await usage()).get(id), (await allocCounts(id)).get(id))
+  return nodeRow(n, used.get(id), allocs.get(id))
 }
 
 nodes.get('/admin/nodes', async (c) => {
@@ -128,15 +129,17 @@ nodes.post('/admin/nodes/enrol-token', async (c) => {
 
 nodes.get('/admin/nodes/:node', async (c) => {
   const id = idParam(c, 'node', 'Node')
-  const n = await one(id)
-  const ports = await sql`
+  const [n, ports] = await Promise.all([
+    one(id),
+    sql`
     select a.id::text, host(a.ip) as ip, a.alias, a.port, a.server_id::text, s.short_id, s.name as server_name, a.note
-    from allocations a left join servers s on s.id = a.server_id where a.node_id = ${id} order by a.ip, a.port`
+    from allocations a left join servers s on s.id = a.server_id where a.node_id = ${id} order by a.ip, a.port`,
+  ])
   let system: unknown = null
   let status = n.status
   if (n.linked && !n.maintenance) {
     try {
-      system = await (await daemonFor(id)).call('GET', '/api/system')
+      system = await (await daemonFor(id)).call('GET', '/api/system', undefined, undefined, LIVE_TIMEOUT_MS)
       status = 'online'
     } catch (e) {
       if (!(e instanceof ApiError)) throw e

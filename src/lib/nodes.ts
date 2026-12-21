@@ -6,8 +6,8 @@ export const ONLINE = '2 minutes'
 
 export type Usage = { node_id: string; memory_used: number; disk_used: number; servers: number }
 
-export async function usage(db: Sql = sql) {
-  const rows = await db`select node_id::text, coalesce(sum(memory_mib), 0)::bigint as memory_used, coalesce(sum(disk_mib), 0)::bigint as disk_used, count(*)::int as servers from servers group by node_id`
+export async function usage(db: Sql = sql, nodeId: string | null = null) {
+  const rows = await db`select node_id::text, coalesce(sum(memory_mib), 0)::bigint as memory_used, coalesce(sum(disk_mib), 0)::bigint as disk_used, count(*)::int as servers from servers where (${nodeId}::bigint is null or node_id = ${nodeId}::bigint) group by node_id`
   return new Map<string, { memory: number; disk: number; servers: number }>(rows.map((r: any) => [r.node_id, { memory: Number(r.memory_used), disk: Number(r.disk_used), servers: r.servers }]))
 }
 

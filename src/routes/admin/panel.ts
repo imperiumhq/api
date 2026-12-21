@@ -22,20 +22,22 @@ const auditRow = (r: any) => ({
 })
 
 panel.get('/admin/overview', async (c) => {
-  const [users] = await sql`select count(*)::int as total, count(*) filter (where suspended_at is not null)::int as suspended, count(*) filter (where admin)::int as admins from users`
-  const statuses = await sql`select coalesce(status, 'active') as status, count(*)::int as n from servers group by 1`
+  const [[users], statuses, nodes, used, recent] = await Promise.all([
+    sql`select count(*)::int as total, count(*) filter (where suspended_at is not null)::int as suspended, count(*) filter (where admin)::int as admins from users`,
+    sql`select coalesce(status, 'active') as status, count(*)::int as n from servers group by 1`,
+    sql`
+    select n.id::text, n.name, n.fqdn, n.maintenance, n.daemon_version, n.memory_mib, n.memory_over, n.disk_mib, n.disk_over, n.last_seen_at,
+      n.last_seen_at > now() - ${ONLINE}::interval as online, l.name as location
+    from nodes n left join locations l on l.id = n.location_id order by n.name`,
+    usage(),
+    sql`select a.id::text, a.actor_id::text, u.username, a.action, a.target, a.before, a.after, host(a.ip) as ip, a.created_at from audit_log a left join users u on u.id = a.actor_id order by a.id desc limit 10`,
+  ])
   const byStatus: Record<string, number> = { active: 0, installing: 0, install_failed: 0, reinstall_failed: 0, suspended: 0, restoring: 0, transferring: 0 }
   let total = 0
   for (const s of statuses) {
     byStatus[s.status] = s.n
     total += s.n
   }
-  const nodes = await sql`
-    select n.id::text, n.name, n.fqdn, n.maintenance, n.daemon_version, n.memory_mib, n.memory_over, n.disk_mib, n.disk_over, n.last_seen_at,
-      n.last_seen_at > now() - ${ONLINE}::interval as online, l.name as location
-    from nodes n left join locations l on l.id = n.location_id order by n.name`
-  const used = await usage()
-  const recent = await sql`select a.id::text, a.actor_id::text, u.username, a.action, a.target, a.before, a.after, host(a.ip) as ip, a.created_at from audit_log a left join users u on u.id = a.actor_id order by a.id desc limit 10`
   return c.json({
     users,
     servers: { total, byStatus },
