@@ -88,6 +88,12 @@ export const FIRST_PARTY_SOURCE = 'https://github.com/imperiumhq/'
 
 export const isReservedId = (id: string) => id === 'imperium' || id.startsWith(RESERVED_PREFIX)
 
+export const reservedMessage = (id: string) => `${id} uses the imperium. namespace, which only packages signed by the Imperium registry from a repo under github.com/imperiumhq may use.`
+
+export function firstPartyAllowed(id: string, sig: { verified: boolean; source?: string | null }) {
+  return !isReservedId(id) || (sig.verified && firstPartySource(sig.source))
+}
+
 export function firstPartySource(source: unknown) {
   if (typeof source !== 'string' || source.length > 300) return false
   try {

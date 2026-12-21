@@ -12,7 +12,7 @@ import { getPlugin, revealSettings, type PluginRow } from './registry'
 import { inScope, scopedServer, serverFacts } from './scope'
 import { serverKvDelete, serverKvGet, serverKvList, serverKvSet, serverSettings } from './server-data'
 import { domainAllowed, type PluginManifest } from './sdk/manifest'
-import { decode, encode, lines, parseEvery, PROTOCOL, type ChildCall, type ChildMessage, type Hello, type HostCall, type HostMessage, type PluginUser, type RouteRequest, type RouteResponse, type RpcError } from './sdk/server/protocol'
+import { decode, encode, lines, PANEL_METHODS, parseEvery, PROTOCOL, type PanelMethod, type ChildCall, type ChildMessage, type Hello, type HostCall, type HostMessage, type PluginUser, type RouteRequest, type RouteResponse, type RpcError } from './sdk/server/protocol'
 import { packageDir } from './store'
 import { guard } from './verify'
 
@@ -266,6 +266,12 @@ async function childCall(p: Proc, m: ChildCall): Promise<unknown> {
       if (!has(p, perm)) throw deny(`This plugin does not have the ${perm} permission.`)
       const inner = params.params && typeof params.params === 'object' && !Array.isArray(params.params) ? (params.params as Record<string, unknown>) : {}
       return panelCall(p.row, method, inner, asIdentity(p, ctx))
+    }
+    case 'capabilities': {
+      const background = ctx.kind !== 'user'
+      const m = p.row.manifest as { games?: string[]; match?: Record<string, string> }
+      const methods = (Object.keys(PANEL_METHODS) as PanelMethod[]).filter((k) => has(p, PANEL_METHODS[k]) && (k !== 'files.pull' || has(p, 'network')) && !(background && k === 'console.socket'))
+      return { protocol: PROTOCOL, permissions: [...p.row.granted], trusted: p.row.trusted, games: m.games ?? null, match: m.match ?? null, methods: background && !has(p, 'jobs') && !has(p, 'events') ? [] : methods, background }
     }
     case 'server.game': {
       if (!has(p, 'servers.read')) throw deny('This plugin does not have the servers.read permission.')

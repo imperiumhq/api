@@ -20,6 +20,7 @@ export default {
       const b = await c.req.json()
       return c.json(await attempt(() => c.panel.call(b.method, b.params ?? {})))
     })
+    r.get('/caps', async (c) => c.json(await c.panel.capabilities()))
     r.post('/server', async (c) => {
       const b = await c.req.json()
       return c.json(await attempt(async () => {
@@ -29,6 +30,7 @@ export default {
     })
   },
   jobs: [{ id: 'work', every: '1m', run: async (ctx) => {
+    await ctx.kv.set('caps', await ctx.panel.capabilities())
     const plan = (await ctx.kv.get('plan')) ?? []
     const results = []
     for (const step of plan) results.push(await attempt(() => ctx.panel.call(step.method, step.params ?? {})))
@@ -237,12 +239,16 @@ describe('server scoping', () => {
 describe('file operations', () => {
   test('map to the file routes under the plugin grants', async () => {
     const { a, rust } = await setup([...BASE, 'files.read', 'files.write'])
-    reply('GET /api/servers/.*/files/list-directory', [{ name: 'server.cfg', size: 12, file: true, directory: false, modified: '2026-12-01T00:00:00Z', mode: '-rw-r--r--', mime: 'text/plain' }])
+    reply('GET /api/servers/.*/files/list-directory', [{ name: 'server.cfg', kind: 'file', size: 12, mode: 420, modified_ts: 1764547200 }, { name: 'oxide', kind: 'directory', size: 4096, mode: 493, modified_ts: 1764547200 }])
     reply('POST /api/servers/.*/files/compress', { path: '/backup.tar.gz' })
     reply('POST /api/servers/.*/files/decompress', { entries: 3 })
     reply('POST /api/servers/.*/files/copy', { path: '/cfg/server copy.cfg' })
     const c = (m: string, p: Record<string, unknown>) => call(a.cookie, m, { server: rust.short_id, ...p }).then((r) => r.data)
-    expect((await c('files.stat', { path: 'cfg/server.cfg' })).value).toMatchObject({ name: 'server.cfg', path: '/cfg/server.cfg', directory: false, size: 12, mode: '-rw-r--r--' })
+    expect((await c('files.stat', { path: 'cfg/server.cfg' })).value).toEqual({ name: 'server.cfg', path: '/cfg/server.cfg', directory: false, size: 12, modified: '2025-12-01T00:00:00.000Z', mode: '644' })
+    expect((await c('files.list', { path: 'cfg' })).value).toEqual({ directory: '/cfg', items: [
+      { name: 'server.cfg', path: '/cfg/server.cfg', directory: false, size: 12, modified: '2025-12-01T00:00:00.000Z', mode: '644' },
+      { name: 'oxide', path: '/cfg/oxide', directory: true, size: 4096, modified: '2025-12-01T00:00:00.000Z', mode: '755' },
+    ] })
     expect((await c('files.stat', { path: '/cfg/missing.cfg' })).value).toBeNull()
     expect((await c('files.mkdir', { path: 'oxide/plugins' })).value).toEqual({ path: '/oxide/plugins' })
     await c('files.rename', { from: 'a.txt', to: 'b/a.txt' })
@@ -377,5 +383,24 @@ describe('first-party ids', () => {
     const [row] = await sql`select enabled, disabled_reason from plugins where id = 'imperium.rust'`
     expect(row.enabled).toBe(false)
     expect(row.disabled_reason).toContain('imperium. namespace')
+  })
+})
+
+describe('capabilities', () => {
+  test('list the calls the plugin may make, in routes and in the background', async () => {
+    const { a } = await setup([...BASE, 'console.read', 'files.write'])
+    const caps = (await api('GET', '/plugins/acme.notes/caps', { cookie: a.cookie })).data
+    expect(caps).toMatchObject({ protocol: 1, trusted: false, games: ['rust'], match: null, background: false })
+    expect(caps.permissions.sort()).toEqual([...BASE, 'console.read', 'files.write'].sort())
+    expect(caps.methods).toContain('console.socket')
+    expect(caps.methods).toContain('files.mkdir')
+    expect(caps.methods).not.toContain('files.pull')
+    expect(caps.methods).not.toContain('files.read')
+    expect(caps.methods).not.toContain('servers.reinstall')
+    await job([])
+    const [bg] = await sql`select value from plugin_kv where plugin_id = 'acme.notes' and user_id is null and key = 'caps'`
+    expect(bg.value.background).toBe(true)
+    expect(bg.value.methods).not.toContain('console.socket')
+    expect(bg.value.methods).toContain('servers.list')
   })
 })

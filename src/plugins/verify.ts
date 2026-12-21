@@ -4,7 +4,7 @@ import { ApiError } from '../lib/http'
 import { setting, updateSettings } from '../lib/settings'
 import { registryKeys, signerName } from './keys'
 import { getPlugin, type PluginRow } from './registry'
-import { firstPartySource, isReservedId } from './sdk/manifest'
+import { firstPartyAllowed, isReservedId, reservedMessage } from './sdk/manifest'
 import { parseSig, revokedReason, verifyRevocations, verifySig, type RevocationEntry } from './sdk/signature'
 import { assetPath, packageFile, sha256, sri } from './store'
 import { network, stop } from './supervisor'
@@ -61,9 +61,9 @@ export async function revokedFor(pkg: { id: string; version: string; sha256: str
   return revokedReason(await revocationEntries(), pkg)
 }
 
-export const firstPartyOk = (id: string, v: Pick<Verification, 'status' | 'source'>) => !isReservedId(id) || (v.status === 'verified' && firstPartySource(v.source))
+export const firstPartyOk = (id: string, v: Pick<Verification, 'status' | 'source'>) => firstPartyAllowed(id, { verified: v.status === 'verified', source: v.source })
 
-export const RESERVED_MESSAGE = (id: string) => `${id} uses the imperium. namespace, which only packages signed by the Imperium registry from a repo under github.com/imperiumhq may use.`
+export const RESERVED_MESSAGE = reservedMessage
 
 export class IntegrityError extends Error {
   constructor(message: string, public kind: 'integrity' | 'signature' | 'revoked' = 'integrity', public detail = '') {

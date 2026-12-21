@@ -38,7 +38,7 @@ export type ChildMessage = Hello | ChildCall | Reply | { t: 'log'; level: LogLev
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
 
-export const CHILD_METHODS = ['db.query', 'kv.get', 'kv.set', 'kv.delete', 'kv.list', 'settings.get', 'panel', 'fetch', 'server.kv.get', 'server.kv.set', 'server.kv.delete', 'server.kv.list', 'server.settings.get', 'server.game'] as const
+export const CHILD_METHODS = ['db.query', 'kv.get', 'kv.set', 'kv.delete', 'kv.list', 'settings.get', 'panel', 'fetch', 'server.kv.get', 'server.kv.set', 'server.kv.delete', 'server.kv.list', 'server.settings.get', 'server.game', 'capabilities'] as const
 
 export type ChildMethod = (typeof CHILD_METHODS)[number]
 
@@ -76,6 +76,16 @@ export const PANEL_METHODS = {
 } as const
 
 export type PanelMethod = keyof typeof PANEL_METHODS
+
+export type Capabilities = {
+  protocol: number
+  permissions: string[]
+  trusted: boolean
+  games: string[] | null
+  match: Record<string, string> | null
+  methods: PanelMethod[]
+  background: boolean
+}
 
 export const WAIT_STATES = ['running', 'offline', 'starting', 'stopping', 'installed'] as const
 

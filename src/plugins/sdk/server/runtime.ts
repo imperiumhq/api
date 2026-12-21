@@ -93,6 +93,7 @@ function makeContext(ctx: string, user: PluginUser | null): Context {
     },
     panel: {
       call: panel,
+      capabilities: () => call('capabilities', {}, ctx),
       servers: {
         list: () => panel('servers.list'),
         get: (server) => panel('servers.get', { server }),

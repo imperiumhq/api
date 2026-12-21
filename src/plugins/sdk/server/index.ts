@@ -1,4 +1,4 @@
-import type { JobSpec, PanelMethod, PluginUser, WaitState } from './protocol'
+import type { Capabilities, JobSpec, PanelMethod, PluginUser, WaitState } from './protocol'
 
 export type { PluginUser } from './protocol'
 
@@ -21,14 +21,15 @@ export type Variable = { env: string; name: string; description: string; value: 
 
 export type Startup = { startup: string; templateStartup: string; image: string; images: { label: string; image: string }[]; memoryMiB: number; variables: Variable[] }
 
-export type FileStat = { name: string; path: string; directory: boolean; size: number; modified: string | null; mode: string | null; mime: string | null } & Record<string, unknown>
+export type FileEntry = { name: string; path: string; directory: boolean; size: number; modified: string | null; mode: string | null }
+export type FileStat = FileEntry
 
 export type ArchiveFormat = 'zip' | 'tar' | 'tar.gz' | 'tar.zst' | 'tar.xz' | 'tar.bz2'
 
 export type PullOptions = { url: string; dir?: string; name?: string; sha256?: string; sha512?: string }
 
 export type Files = {
-  list(server: string, path?: string): Promise<unknown>
+  list(server: string, path?: string): Promise<{ directory: string; items: FileEntry[] }>
   read(server: string, path: string): Promise<unknown>
   write(server: string, path: string, content: string): Promise<unknown>
   writeBytes(server: string, path: string, data: Uint8Array | string): Promise<{ file: string; bytes: number }>
@@ -45,6 +46,7 @@ export type Files = {
 
 export type Panel = {
   call<T = unknown>(method: PanelMethod, params?: Record<string, unknown>): Promise<T>
+  capabilities(): Promise<Capabilities>
   servers: {
     list(): Promise<unknown[]>
     get(server: string): Promise<unknown>

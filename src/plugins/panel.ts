@@ -130,22 +130,41 @@ async function waitFor(row: PluginRow, p: P, auth: Auth) {
   }
 }
 
+const join = (dir: string, name: string) => (dir === '/' ? `/${name}` : `${dir}/${name}`)
+
+const isoOf = (v: unknown) => {
+  if (typeof v === 'number' && Number.isFinite(v)) return new Date(v < 1e12 ? v * 1000 : v).toISOString()
+  if (typeof v === 'string' && v && !Number.isNaN(Date.parse(v))) return new Date(v).toISOString()
+  return null
+}
+
+const modeOf = (v: unknown) => {
+  if (typeof v === 'number' && Number.isInteger(v) && v >= 0) return (v & 0o7777).toString(8).padStart(3, '0')
+  if (typeof v === 'string' && v) return v
+  return null
+}
+
+export function fileEntry(e: Record<string, unknown>, dir: string) {
+  const name = String(e.name ?? '')
+  const directory = e.kind === 'directory' || e.directory === true || e.isDirectory === true || e.file === false || e.isFile === false
+  return { name, path: join(dir, name), directory, size: Number(e.size ?? 0) || 0, modified: isoOf(e.modifiedTs ?? e.modified_ts ?? e.modified ?? e.modifiedAt ?? e.mtime), mode: modeOf(e.mode) }
+}
+
+async function list(p: P, auth: Auth) {
+  const r = await request(routes['files.list']!(p), auth)
+  const directory = typeof r?.directory === 'string' ? r.directory : '/'
+  const items: Record<string, unknown>[] = Array.isArray(r?.items) ? r.items : []
+  return { directory, items: items.filter((x) => x && typeof x === 'object').map((x) => fileEntry(x, directory)) }
+}
+
 async function stat(p: P, auth: Auth) {
   const full = cleanPath(p.path, 'path')
-  if (full === '/') return { name: '', path: '/', directory: true, size: 0, modified: null, mode: null, mime: null }
-  const listing = await request({ method: 'GET', path: `/servers/${server(p)}/files${qs({ directory: parent(full) })}` }, auth).catch((e) => {
-    if (e instanceof ApiError && e.status === 404) return { items: [] }
+  if (full === '/') return { name: '', path: '/', directory: true, size: 0, modified: null, mode: null }
+  const listing = await list({ server: p.server, path: parent(full) }, auth).catch((e) => {
+    if (e instanceof ApiError && e.status === 404) return { items: [] as ReturnType<typeof fileEntry>[] }
     throw e
   })
-  const items: Record<string, unknown>[] = Array.isArray(listing?.items) ? listing.items : []
-  const e = items.find((x) => x?.name === base(full))
-  if (!e) return null
-  const directory = e.directory === true || e.isDirectory === true || e.file === false || e.isFile === false
-  const pick = (...keys: string[]) => {
-    for (const k of keys) if (typeof e[k] === 'string' || typeof e[k] === 'number') return String(e[k])
-    return null
-  }
-  return { ...e, name: String(e.name), path: full, directory, size: Number(e.size ?? 0) || 0, modified: pick('modified', 'modifiedAt', 'mtime'), mode: pick('mode', 'modeBits'), mime: pick('mime', 'mimetype', 'mimeType') }
+  return listing.items.find((x) => x.name === base(full)) ?? null
 }
 
 const HEX = { sha256: /^[0-9a-fA-F]{64}$/, sha512: /^[0-9a-fA-F]{128}$/ }
@@ -210,6 +229,8 @@ export async function panelCall(row: PluginRow, method: PanelMethod, params: P, 
       return variables(row, method, p, auth)
     case 'files.stat':
       return stat(p, auth)
+    case 'files.list':
+      return list(p, auth)
     case 'files.pull':
       return pull(row, p, auth)
     case 'files.writeBytes':
