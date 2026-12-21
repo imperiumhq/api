@@ -7,6 +7,7 @@ import { ApiError } from '../lib/http'
 import { permFor } from '../lib/gamecmd'
 import { fetchAt } from '../lib/net'
 import { publicTarget } from '../lib/remote'
+import { actsAsAdmin } from '../lib/scopes'
 import { connect, ensureRole, migrateSchema } from './db'
 import { nextRun, normalise as normaliseCron, validTimezone } from '../lib/cron'
 import type { ProviderGrant } from './game'
@@ -670,7 +671,7 @@ async function withCtx<T>(p: Proc, ctx: Ctx, fn: (key: string) => Promise<T>) {
 export async function forward(id: string, auth: Auth, req: Omit<RouteRequest, 'user'>): Promise<RouteResponse> {
   const p = await running(id)
   if (!p.hello?.routes) throw new ApiError(404, 'not_found', 'This plugin has no routes.')
-  const user: PluginUser = { id: auth.user.id, username: auth.user.username, admin: auth.user.admin }
+  const user: PluginUser = { id: auth.user.id, username: auth.user.username, admin: actsAsAdmin(auth) }
   return withCtx(p, { kind: 'user', auth }, (ctx) => hostCall(p, { t: 'call', kind: 'route', ctx, req: { ...req, user } }, ROUTE_TIMEOUT) as Promise<RouteResponse>)
 }
 
@@ -698,7 +699,7 @@ export function playerProviders() {
   return [...procs.values()].filter((p) => p.state === 'running' && p.hello?.players).map((p) => ({ id: p.id, manifest: p.row.manifest, actions: p.hello!.players!.actions, inputs: p.hello!.players!.inputs ?? {} })).sort((a, b) => a.id.localeCompare(b.id))
 }
 
-const asUser = (auth: Auth): PluginUser | null => (auth.user.plugin ? null : { id: auth.user.id, username: auth.user.username, admin: auth.user.admin })
+const asUser = (auth: Auth): PluginUser | null => (auth.user.plugin ? null : { id: auth.user.id, username: auth.user.username, admin: actsAsAdmin(auth) })
 
 export async function providePlayers(id: string, auth: Auth, server: string): Promise<ProviderPlayer[]> {
   const p = procs.get(id)

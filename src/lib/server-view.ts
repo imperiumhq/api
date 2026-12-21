@@ -4,11 +4,12 @@ import type { Power, ServerCard, ServerStatus, Stats } from '../../contract/type
 import { daemonFor, type Method } from '../daemon/client'
 import { sql } from './db'
 import { ApiError, bad, forbidden } from './http'
+import { keyAllows } from './scopes'
 import type { Access } from './servers'
 
 export function allow(c: Context, a: Access, perm: Permission) {
   const auth = c.get('auth')
-  if (auth?.via === 'api' && auth.scopes?.length && !auth.scopes.includes(perm) && !auth.scopes.includes('*')) throw forbidden('This API key cannot do that.')
+  if (auth && !keyAllows(auth, perm)) throw forbidden('This API key cannot do that.')
   if (!a.permissions.includes(perm)) throw forbidden()
 }
 

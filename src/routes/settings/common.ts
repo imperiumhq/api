@@ -4,6 +4,7 @@ import type { Permission } from '../../../contract/permissions'
 import { daemonFor, type Daemon } from '../../daemon/client'
 import { sql } from '../../lib/db'
 import { ApiError, bad } from '../../lib/http'
+import { keyAllows } from '../../lib/scopes'
 import type { Access } from '../../lib/servers'
 
 export type Db = SQL
@@ -57,7 +58,7 @@ export async function webhookLog(serverId: string, event: string, subject: strin
 
 export function has(c: Context, a: Access, perm: Permission) {
   const auth = c.get('auth')
-  if (auth?.via === 'api' && auth.scopes?.length && !auth.scopes.includes(perm) && !auth.scopes.includes('*')) return false
+  if (auth && !keyAllows(auth, perm)) return false
   return a.permissions.includes(perm)
 }
 

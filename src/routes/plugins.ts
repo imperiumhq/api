@@ -4,6 +4,7 @@ import { isDemo } from '../demo/mode'
 import { me } from '../lib/auth'
 import { sql } from '../lib/db'
 import { ApiError, body, forbidden, notFound } from '../lib/http'
+import { actsAsAdmin } from '../lib/scopes'
 import { access } from '../lib/servers'
 import { clientIp, limit } from '../lib/ratelimit'
 import { isPanelMethod, panelCall, permissionFor } from '../plugins/panel'
@@ -19,11 +20,12 @@ import { forward, kvDelete, kvGet, kvList, kvSet, runtimeState } from '../plugin
 export const plugins = new Hono()
 
 plugins.get('/plugins', async (c) => {
-  const u = me(c)
+  me(c)
   const rows = await allPlugins()
   const theme = rows.find((r) => r.kind === 'theme' && r.enabled && r.default_theme)
-  const items = u.admin ? rows.map((r) => adminView(r, runtimeState(r.id))) : rows.filter((r) => r.enabled).map(clientView)
-  const policy = u.admin ? { verifiedOnly: await verifiedOnly(), forced: verifiedOnlyForced(), revocations: await revocationStatus() } : undefined
+  const full = actsAsAdmin(c.get('auth')!)
+  const items = full ? rows.map((r) => adminView(r, runtimeState(r.id))) : rows.filter((r) => r.enabled).map(clientView)
+  const policy = full ? { verifiedOnly: await verifiedOnly(), forced: verifiedOnlyForced(), revocations: await revocationStatus() } : undefined
   return c.json({ items, theme: theme ? clientView(theme) : null, ...(policy ? { policy } : {}) })
 })
 
@@ -57,7 +59,7 @@ async function enabledPlugin(id: string, adminSeesAll = false) {
 
 plugins.get('/plugins/:id/asset/*', async (c) => {
   const auth = c.get('auth')
-  const row = await enabledPlugin(c.req.param('id'), !!auth?.user.admin && !auth.user.suspended)
+  const row = await enabledPlugin(c.req.param('id'), !!auth && actsAsAdmin(auth) && !auth.user.suspended)
   const prefix = `/api/plugins/${row.id}/asset/`
   const rawPath = c.req.path.startsWith(prefix) ? c.req.path.slice(prefix.length) : ''
   let rel: string
@@ -124,6 +126,7 @@ async function serverAccess(userId: string, admin: boolean, f: ServerFacts) {
 async function clientRpc(c: Context, row: PluginRow, method: unknown, params: Record<string, unknown>) {
   const u = me(c)
   const auth = c.get('auth')!
+  const full = actsAsAdmin(auth)
   const deny = (perm: string) => new ApiError(403, 'plugin_permission', `This plugin does not have the ${perm} permission.`)
   if (method === 'settings.get') return publicSettings(row)
   if (method === 'images.sign') {
@@ -143,11 +146,11 @@ async function clientRpc(c: Context, row: PluginRow, method: unknown, params: Re
   if (method === 'server.scope') {
     const f = typeof params.server === 'string' ? await serverFacts(params.server) : null
     if (!f) throw notFound('Server')
-    await serverAccess(u.id, u.admin, f)
+    await serverAccess(u.id, full, f)
     return { server: f.id, game: f.game, inScope: inScope(row.manifest, f) }
   }
   if (method === 'server.settings.get' || method === 'server.settings.set') {
-    const s = await serverAccess(u.id, u.admin, await scopedServer(row.manifest, params.server))
+    const s = await serverAccess(u.id, full, await scopedServer(row.manifest, params.server))
     if (method === 'server.settings.get') return serverSettings(row, s.facts.pk, 'client')
     if (!s.manage) throw forbidden('Only the server owner or an admin can change plugin settings for this server.')
     if (isDemo()) throw readOnly()
