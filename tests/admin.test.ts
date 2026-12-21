@@ -65,6 +65,7 @@ test('settings hide secrets, keep them sealed and validate input', async () => {
   const [raw] = await sql`select value from panel_settings where key = 'mail'`
   expect(JSON.stringify(raw.value)).not.toContain('re_secret_123')
   expect((await setting('mail')).key).toBe('re_secret_123')
+  expect(put.data.addresses.oauth.github).toEndWith('/api/auth/oauth/github/callback')
   const keep = await api('PUT', '/admin/settings', { cookie: a.cookie, body: { mail: { from: 'Other <o@example.com>', key: { set: true } } } })
   expect(keep.data.mail.key).toEqual({ set: true })
   expect((await setting('mail')).key).toBe('re_secret_123')

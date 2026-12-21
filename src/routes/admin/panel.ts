@@ -5,7 +5,8 @@ import { admin as requireAdmin, me } from '../../lib/auth'
 import { auditFilter, auditPeople, auditRows } from '../../lib/audit-list'
 import { sql } from '../../lib/db'
 import { bad, body, str } from '../../lib/http'
-import { mails, rendered } from '../../lib/mail'
+import { mails, rendered, siteUrl } from '../../lib/mail'
+import { callbackUrl, oauthNames } from '../../lib/oauth'
 import { ONLINE, usage } from '../../lib/nodes'
 import { everyServer, liveRow, problems, silentNodes, tally, worthSaying } from '../../lib/panel-live'
 import { myAdminRole } from '../../lib/roles'
@@ -91,7 +92,12 @@ panel.get('/admin/live', async (c) => {
   return c.json({ at: new Date().toISOString(), total: every.rows.length, newest: every.rows[0]?.id ?? null, silent, servers } satisfies AdminLive)
 })
 
-panel.get('/admin/settings', async (c) => c.json(await publicSettings()))
+async function settingsPage() {
+  const oauth = Object.fromEntries(await Promise.all(oauthNames.map(async (n) => [n, await callbackUrl(n)] as const)))
+  return { ...(await publicSettings()), addresses: { panel: await siteUrl(), fixed: !!process.env.PANEL_URL, oauth } }
+}
+
+panel.get('/admin/settings', async (c) => c.json(await settingsPage()))
 
 panel.put('/admin/settings', async (c) => {
   const user = requireAdmin(c)
@@ -103,7 +109,7 @@ panel.put('/admin/settings', async (c) => {
     const r = await updateSettings(b, user.id, tx)
     await audit(c, 'settings.update', Object.keys(b).join(', '), r.before, r.after, tx)
   })
-  return c.json(await publicSettings())
+  return c.json(await settingsPage())
 })
 
 panel.post('/admin/settings/mail/test', async (c) => {
