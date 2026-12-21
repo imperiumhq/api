@@ -238,6 +238,13 @@ const serverPath = /^\/api\/servers\/([0-9a-f-]{36})(\/.*)?$/
 
 async function handle(method: Method, path: string, body: unknown, query: Record<string, string> = {}): Promise<unknown> {
   if (path === '/api/system') return { version: '1.0.0-demo', kernel_version: '6.8.0', architecture: 'amd64', os: 'linux', cpu_count: 16 }
+  if (method === 'GET' && path === '/api/servers') {
+    const rows = await sql`select uuid::text from servers`
+    return Promise.all(rows.map(async (r: { uuid: string }) => {
+      const st = await load(r.uuid)
+      return { uuid: r.uuid, state: st.power, stats: stats(r.uuid, st) }
+    }))
+  }
   if (method === 'POST' && path === '/api/servers') {
     const spec = body as { uuid?: string }
     if (spec?.uuid) {
