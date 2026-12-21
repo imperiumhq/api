@@ -370,6 +370,7 @@ export async function panelCall(row: PluginRow, method: PanelMethod, params: P, 
       return list(p, auth)
     case 'files.pull':
       return pull(row, p, auth, opts)
+    case 'files.copy':
     case 'files.compress':
     case 'files.decompress':
       return finish(row, p, await request(routes[method]!(p), auth, { hold: opts.holdMs }), {}, auth, opts)

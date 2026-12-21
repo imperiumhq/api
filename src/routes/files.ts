@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import type { Context } from 'hono'
 import { holdWork, readTask, taskError, taskId } from '../daemon/tasks'
 import { ApiError, bad, body, bool, int, notFound, str } from '../lib/http'
+import { nodeCan } from '../lib/node-features'
 import { relayUrl } from '../lib/relay'
 import { allow, camel, daemonOf, mint, raw } from '../lib/server-view'
 import { access, log, type Access } from '../lib/servers'
@@ -123,6 +124,66 @@ files.get('/servers/:id/files/download-url', async (c) => {
   return c.json({ url, expiresAt })
 })
 
+export const PART = 8 * 1024 * 1024
+
+type Part = { id?: string; offset?: number; size?: number; done?: boolean }
+
+const uploadAt = (a: Access, id?: string) => `/api/servers/${a.server.uuid}/uploads${id ? `/${id}` : ''}`
+
+const uploadId = (v: string) => {
+  if (!/^[0-9a-f-]{36}$/.test(v)) throw notFound('That upload')
+  return v
+}
+
+files.post('/servers/:id/files/uploads', async (c) => {
+  const a = await access(c, 'files.write')
+  await ensureFree(a.server.id, { writes: true })
+  const b = await body<Record<string, unknown>>(c)
+  const path = cleanPath(b.path, 'path')
+  if (path === '/') throw bad("path can't be the server's folder itself.", 'path')
+  const size = int(b.size, 'size', { min: 0, max: Number.MAX_SAFE_INTEGER })
+  if (!(await nodeCan(a.server.node_id, 'upload-parts'))) throw new ApiError(503, 'not_supported', 'This node takes a file in one go only. Update it for big uploads that can go on after a break.')
+  const r = await (await daemonOf(a)).call<Part>('POST', uploadAt(a), { path, size })
+  if (typeof r?.id !== 'string') throw new ApiError(502, 'daemon_error', 'The node did not start the upload.')
+  await log(a, 'file.upload', path, { bytes: size }, ip(c))
+  return c.json({ id: r.id, offset: Number(r.offset) || 0, size, part: PART, done: r.done === true }, 201)
+})
+
+files.get('/servers/:id/files/uploads/:upload', async (c) => {
+  const a = await access(c, 'files.write')
+  const id = uploadId(c.req.param('upload'))
+  const r = await (await daemonOf(a)).call<Part>('GET', uploadAt(a, id)).catch(overUpload)
+  return c.json({ id, offset: Number(r?.offset) || 0, size: Number(r?.size) || 0, part: PART, done: false })
+})
+
+const overUpload = (e: unknown): never => {
+  if (e instanceof ApiError && /over or was never started/.test(e.message)) throw new ApiError(404, 'upload_gone', 'The node no longer has the start of this upload. Send the file again.')
+  throw e
+}
+
+files.put('/servers/:id/files/uploads/:upload', async (c) => {
+  const a = await access(c, 'files.write')
+  await ensureFree(a.server.id, { writes: true })
+  const id = uploadId(c.req.param('upload'))
+  const offset = int(c.req.query('offset'), 'offset', { min: 0, max: Number.MAX_SAFE_INTEGER })
+  const bytes = new Uint8Array(await c.req.arrayBuffer())
+  if (!bytes.length) throw bad('This part of the file is empty.', 'data')
+  if (bytes.length > PART) throw bad(`Send at most ${PART / 1024 / 1024} MiB at a time.`, 'data')
+  const text = await raw(a.server.node_id, 'POST', uploadAt(a, id), bytes, { offset: String(offset) }).catch(overUpload)
+  let r: Part = {}
+  try {
+    r = JSON.parse(text) as Part
+  } catch {}
+  if (typeof r.offset !== 'number') throw new ApiError(502, 'daemon_error', 'The node did not say how much of the file it has.')
+  return c.json({ id, offset: r.offset, done: r.done === true })
+})
+
+files.delete('/servers/:id/files/uploads/:upload', async (c) => {
+  const a = await access(c, 'files.write')
+  await (await daemonOf(a)).call('DELETE', uploadAt(a, uploadId(c.req.param('upload'))))
+  return c.body(null, 204)
+})
+
 files.post('/servers/:id/files/folder', async (c) => {
   const a = await access(c, 'files.write')
   await ensureFree(a.server.id, { writes: true })
@@ -158,8 +219,10 @@ files.post('/servers/:id/files/copy', async (c) => {
   const location = cleanPath(b.location ?? b.file, 'location')
   if (location === '/') throw bad("location can't be the server's folder itself.", 'location')
   const d = await daemonOf(a)
-  const res = await d.call<{ path?: string }>('POST', at(a, 'copy'), { location })
+  const w = await holdWork<{ path?: string }>(d, a.server.uuid, 'files/copy', { location }, holdFor(c))
+  const res = 'result' in w ? w.result : null
   await log(a, 'file.copy', location, {}, ip(c))
+  if ('task' in w) return c.json({ task: w.task, state: 'running' }, 202)
   return c.json({ path: res?.path ?? null })
 })
 
@@ -266,7 +329,7 @@ files.post('/servers/:id/files/pull', async (c) => {
   return c.json({ path: res?.path ?? null, bytes: res?.bytes ?? null, ...(sha256 || sha512 ? { verified: res?.verified === true } : {}) })
 })
 
-const NEEDS = { pull: 'files.write', compress: 'files.archive', decompress: 'files.archive' } as const
+const NEEDS = { pull: 'files.write', copy: 'files.write', compress: 'files.archive', decompress: 'files.archive' } as const
 
 files.get('/servers/:id/files/tasks/:task', async (c) => {
   const a = await access(c, 'files.read')
@@ -329,11 +392,28 @@ files.get('/servers/:id/files/trash', async (c) => {
   return c.json((Array.isArray(items) ? items : []).map((t) => ({ id: t.id, path: t.path, bytes: t.bytes, directory: t.directory, deletedAt: t.deleted_at ? new Date(t.deleted_at * 1000).toISOString() : null })))
 })
 
+const trashItem = (item: string) => {
+  if (!/^[A-Za-z0-9_.-]{1,128}$/.test(item) || item === '.' || item === '..') throw notFound('That trash item')
+  return item
+}
+
+files.delete('/servers/:id/files/trash/:item', async (c) => {
+  const a = await access(c, 'files.delete')
+  await ensureFree(a.server.id, { writes: true })
+  const item = trashItem(c.req.param('item'))
+  const d = await daemonOf(a)
+  const items = await d.call<{ id: string; path: string }[]>('GET', at(a, 'trash'))
+  const found = Array.isArray(items) ? items.find((t) => t.id === item) : undefined
+  if (!found) throw notFound('That trash item')
+  await d.call('DELETE', at(a, `trash/${item}`))
+  await log(a, 'file.trash.delete', found.path, {}, ip(c))
+  return c.body(null, 204)
+})
+
 files.post('/servers/:id/files/trash/:item/restore', async (c) => {
   const a = await access(c, 'files.write')
   await ensureFree(a.server.id, { writes: true })
-  const item = c.req.param('item')
-  if (!/^[A-Za-z0-9_.-]{1,128}$/.test(item) || item === '.' || item === '..') throw notFound('That trash item')
+  const item = trashItem(c.req.param('item'))
   const d = await daemonOf(a)
   const res = await d.call<{ path?: string }>('POST', at(a, `trash/${item}/restore`))
   await log(a, 'file.trash.restore', res?.path ?? item, {}, ip(c))

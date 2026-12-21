@@ -105,6 +105,10 @@ export const files = [
   s('GET', '/files/download-url', 'files.read-content', 'both', 'POST /api/servers/{uuid}/tokens'),
   s('POST', '/files/folder', 'files.write', 'daemon', 'POST /api/servers/{uuid}/files/create-directory'),
   s('PUT', '/files/rename', 'files.write', 'daemon', 'PUT /api/servers/{uuid}/files/rename'),
+  s('POST', '/files/uploads', 'files.write', 'daemon', 'POST /api/servers/{uuid}/uploads'),
+  s('GET', '/files/uploads/:upload', 'files.write', 'daemon', 'GET /api/servers/{uuid}/uploads/{id}'),
+  s('PUT', '/files/uploads/:upload', 'files.write', 'daemon', 'POST /api/servers/{uuid}/uploads/{id}'),
+  s('DELETE', '/files/uploads/:upload', 'files.write', 'daemon', 'DELETE /api/servers/{uuid}/uploads/{id}'),
   s('POST', '/files/copy', 'files.write', 'daemon', 'POST /api/servers/{uuid}/files/copy'),
   s('POST', '/files/chmod', 'files.write', 'daemon', 'POST /api/servers/{uuid}/files/chmod'),
   s('POST', '/files/delete', 'files.delete', 'daemon', 'POST /api/servers/{uuid}/files/delete'),
@@ -117,6 +121,7 @@ export const files = [
   s('GET', '/files/sizes', 'files.read', 'daemon', 'GET /api/servers/{uuid}/files/directory-sizes'),
   s('GET', '/files/trash', 'files.read', 'daemon', 'GET /api/servers/{uuid}/files/trash'),
   s('POST', '/files/trash/:item/restore', 'files.write', 'daemon', 'POST /api/servers/{uuid}/files/trash/{id}/restore'),
+  s('DELETE', '/files/trash/:item', 'files.delete', 'daemon', 'DELETE /api/servers/{uuid}/files/trash/{id}'),
   s('DELETE', '/files/trash', 'files.delete', 'daemon', 'DELETE /api/servers/{uuid}/files/trash'),
 ]
 

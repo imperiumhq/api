@@ -7,7 +7,7 @@ export const taskTiming = { waitSecs: 15, lostMs: 120_000, pauseMs: 1000 }
 
 export const WORK_MAX = 3_600_000
 
-export type Work = 'files/pull' | 'files/compress' | 'files/decompress' | 'backup'
+export type Work = 'files/pull' | 'files/copy' | 'files/compress' | 'files/decompress' | 'backup'
 
 const isTask = (v: unknown): v is NodeTask => !!v && typeof v === 'object' && typeof (v as NodeTask).task === 'string' && typeof (v as NodeTask).state === 'string'
 

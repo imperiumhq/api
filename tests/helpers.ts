@@ -70,6 +70,11 @@ export async function world() {
   return { owner, node: node.id as string, template: tpl.id as string, allocation: alloc.id as string, server: srv as { id: string; uuid: string; short_id: string }, cookie: await signIn(owner.id) }
 }
 
+export async function sendBytes(method: string, path: string, bytes: Uint8Array, cookie: string) {
+  const res = await app.request(`/api${path}`, { method, headers: { cookie, 'content-type': 'application/octet-stream' }, body: new Uint8Array(bytes) })
+  return { status: res.status, data: (await res.json()) as any }
+}
+
 export async function api(method: string, path: string, opts: { cookie?: string; body?: unknown; headers?: Record<string, string> } = {}) {
   const res = await app.request(`/api${path}`, {
     method,
