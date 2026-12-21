@@ -9,6 +9,10 @@ export type ApiError = { error: { code: string; message: string; field?: string 
 export type Power = 'running' | 'starting' | 'stopping' | 'offline'
 export type ServerStatus = 'installing' | 'install_failed' | 'reinstall_failed' | 'suspended' | 'restoring' | 'transferring' | null
 
+export type TaskKind = 'game' | 'version' | 'modpack' | 'reinstall' | 'restore' | 'transfer'
+export type ServerTask = { id: string; kind: TaskKind; subject: string; state: 'running' | 'done' | 'failed'; steps: string[]; step: string | null; result: Record<string, unknown> | null; error: string | null; startedAt: Time; finishedAt: Time | null }
+export type TaskStarted = { task: string; state: 'running' }
+
 export type Me = { id: Id; username: string; email: string; name: string; admin: boolean; twoFactor: boolean; emailVerified: boolean; appearance: Record<string, unknown>; hasPassword: boolean; createdAt: Time; avatar: string | null; locale: string; timeZone: string; pendingEmail: string | null; adminRole: MyAdminRole | null }
 export type MyAdminRole = { id: Id; name: string; permissions: AdminPermission[] }
 export type RecoveryCodes = { enabled: boolean; remaining: number }
@@ -80,6 +84,7 @@ export type Server = ServerCard & {
   crashRestart: boolean
   parent: Id | null
   children: { id: Id; name: string }[]
+  task: ServerTask | null
 }
 
 export type Stats = { power: Power; cpuPct: number; memMiB: number; diskMiB: number; rxBytes: number; txBytes: number; uptimeSecs: number; players: number | null }
@@ -118,7 +123,7 @@ export type ContentSource = 'modrinth' | 'hangar' | 'curseforge' | 'spigot' | 's
 export type Installed = { id: Id; kind: ContentKind; source: ContentSource; projectId: string; versionId: string | null; versionName: string | null; name: string; path: string; world: string | null; enabled: boolean; sort: number; latest: string | null; latestName: string | null; dependsOn: Id[] }
 export type ContentSearchHit = { projectId: string; name: string; description: string; author: string; version: string | null; downloads: number; iconUrl: string | null; url: string }
 export type WorkshopCollection = { id: string; title: string; items: { id: string; title: string; updatedAt: Time | null; found: boolean }[] }
-export type VersionChange = { software: string; version: string; build: string | null; variables: Record<string, string>; template: Id; backup: Id | null }
+export type VersionChange = { software: string; version: string; build: string | null; variables: Record<string, string>; template: Id; backup: Id | null } & TaskStarted
 
 export type GamePlayer = { id: Id; gameId: string; name: string; online: boolean; ping: number | null; sessionSecs: number | null; playtimeSecs: number; identifiers: Record<string, string>; watched: boolean; banned: boolean; firstSeen: Time; lastSeen: Time }
 export type ActionField = { key: string; label: string; type: 'text' | 'number' | 'toggle' | 'select' | 'player' | 'destination'; required?: boolean; placeholder?: string; min?: number; max?: number; options?: { value: string; label: string }[] }
