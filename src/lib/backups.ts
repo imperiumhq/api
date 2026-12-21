@@ -2,11 +2,12 @@ import type { Backup } from '../../contract/types'
 import { daemonFor, type Daemon } from '../daemon/client'
 import { followTask, taskError } from '../daemon/tasks'
 import { emit } from '../plugins/events'
-import { sql } from './db'
+import { sql, type Sql } from './db'
 import { ApiError, conflict, notFound } from './http'
 import { abandon, begin, complete, explain, look, missing, partSize, passing, presign, remove, sentParts, StorageError, wholeEtag, type Bucket, type Fault } from './s3'
 import { log, type Access } from './servers'
 import { destination, destinationFor, type Destination, type Keep } from './storage'
+import { claim, ensureFree, settleWork } from './work'
 
 type Stored = { key: string; bucket: string; endpoint: string; etag?: string; version?: string | null }
 
@@ -234,7 +235,7 @@ async function pack(r: Row, quiet: Quiet): Promise<Row> {
   }
 }
 
-type Options = { name: string; ignored?: string[]; locked?: boolean; wait?: boolean; holdMs?: number; anyLimit?: boolean }
+type Options = { name: string; ignored?: string[]; locked?: boolean; wait?: boolean; holdMs?: number; anyLimit?: boolean; work?: string }
 
 export async function inTime<T>(work: Promise<T>, ms: number): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -245,16 +246,28 @@ export async function inTime<T>(work: Promise<T>, ms: number): Promise<T | null>
   }
 }
 
+export async function slotsUsed(serverId: string, db: Sql = sql) {
+  const [{ n }] = await db`select count(*)::int as n from backups where server_id = ${serverId} and ok is distinct from false and (source = 'manual' or locked)`
+  return n as number
+}
+
+async function checkSlots(serverId: string, limit: number, db: Sql) {
+  if (limit <= 0) throw conflict('This server is not allowed any backups. Ask an admin to raise the limit.')
+  if ((await slotsUsed(serverId, db)) >= limit) throw conflict(`This server already has ${limit} backup${limit === 1 ? '' : 's'}, which is its limit. Delete one first.`)
+}
+
+export async function roomForBackup(a: Pick<Access, 'server'>) {
+  const [s] = await sql`select backup_limit from servers where id = ${a.server.id}`
+  await checkSlots(a.server.id, Number(s?.backup_limit ?? 0), sql)
+}
+
 export async function createBackup(a: Pick<Access, 'server' | 'user'>, opts: Options): Promise<Backup> {
   const { name, ignored = [], locked = false } = opts
   const id = await sql.begin(async (tx) => {
     const [s] = await tx`select backup_limit, node_id::text from servers where id = ${a.server.id} for update`
+    await ensureFree(a.server.id, { except: opts.work }, tx as unknown as Sql)
     const limit = Number(s.backup_limit)
-    if (!opts.anyLimit) {
-      const [{ n }] = await tx`select count(*)::int as n from backups where server_id = ${a.server.id} and ok is distinct from false and (source = 'manual' or locked)`
-      if (limit <= 0) throw conflict('This server is not allowed any backups. Ask an admin to raise the limit.')
-      if (n >= limit) throw conflict(`This server already has ${limit} backup${limit === 1 ? '' : 's'}, which is its limit. Delete one first.`)
-    }
+    if (!opts.anyLimit) await checkSlots(a.server.id, limit, tx as unknown as Sql)
     const [busy] = await tx`select 1 from backups where server_id = ${a.server.id} and ok is null and completed_at is null and (task is not null or created_at > now() - interval '2 hours')`
     if (busy) throw conflict('A backup is already being made. Wait for it to finish.')
     const dest = await destinationFor(s.node_id, tx)
@@ -271,6 +284,20 @@ export async function createBackup(a: Pick<Access, 'server' | 'user'>, opts: Opt
   const now = made ?? (await load(id))
   if (!now) throw notFound('Backup')
   return view(now)
+}
+
+const same = (r: Row, there: DaemonBackup | undefined) => !!there && (r.bytes === null || Number(there.bytes ?? there.total_bytes ?? -1) === Number(r.bytes))
+
+export async function confirmBackup(id: string) {
+  const r = await load(id)
+  if (r?.ok === true && r.completed_at && r.daemon_id) {
+    if (r.upload_state === 'stored') return
+    const d = await daemonFor(r.node_id ?? r.server_node)
+    const list = await patient(() => d.call<DaemonBackup[]>('GET', at(r, 'backups')))
+    if (same(r, Array.isArray(list) ? list.find((b) => b?.id === r.daemon_id) : undefined)) return
+    if ((await load(id))?.upload_state === 'stored') return
+  }
+  throw new ApiError(502, 'backup_failed', 'The backup could not be found again on the node, so nothing was changed.')
 }
 
 const objectKey = (b: Bucket, r: Row) => [b.prefix, r.server_uuid, `${r.uuid}.tar.zst`].filter(Boolean).join('/')
@@ -487,13 +514,17 @@ export async function onItsNode(r: Row) {
 export async function startRestore(a: Access, r: Row, truncate: boolean): Promise<{ done: Promise<void> }> {
   if (r.ok !== true || !r.daemon_id) throw conflict('This backup did not finish, so it cannot be restored.')
   if (!inStorage(r)) await onItsNode(r)
-  const [claimed] = await sql`update servers set status = 'restoring' where id = ${a.server.id} and (status is null or status in ('install_failed', 'reinstall_failed')) returning id`
-  if (!claimed) {
-    const [s] = await sql`select status from servers where id = ${a.server.id}`
-    throw conflict(s?.status === 'restoring' ? 'A restore is already running on this server.' : 'Wait until the server has finished its current task.')
-  }
-  await sql`update backups set restore_state = 'running', restore_error = null, restore_task = null, restore_at = now() where id = ${r.id}`
+  await claim(a, { kind: 'restore', subject: r.name, steps: ['restore'], status: 'restoring' })
   restoring.add(r.id)
+  try {
+    await sql`update backups set restore_state = 'running', restore_error = null, restore_task = null, restore_at = now() where id = ${r.id}`
+    r = (await load(r.id)) ?? r
+    if (!inStorage(r)) await onItsNode(r)
+  } catch (e) {
+    restoring.delete(r.id)
+    await settleRestore(r, restoreError(e))
+    throw e
+  }
   const work = async () => {
     try {
       const d = await daemonFor(r.server_node)
@@ -526,7 +557,10 @@ const restoreError = (e: unknown) => (e instanceof ApiError ? e.message : 'The r
 
 async function settleRestore(r: Row, error: string | null) {
   await sql`update backups set restore_state = ${error ? 'failed' : 'done'}, restore_error = ${error}, restore_task = null where id = ${r.id} and restore_state = 'running'`
-  await sql`update servers set status = null where id = ${r.server_id} and status = 'restoring'`
+  await sql.begin(async (tx) => {
+    await tx`update servers set status = null where id = ${r.server_id} and status = 'restoring'`
+    await settleWork(tx as unknown as Sql, r.server_id, 'restoring', !error, error)
+  })
 }
 
 export async function removeBackup(r: Row) {
