@@ -620,7 +620,7 @@ account.put('/me/folders', async (c) => {
   const seen = new Set<string>()
   const list = (b.folders as unknown[]).map((f) => {
     const v = (f && typeof f === 'object' ? f : {}) as Record<string, unknown>
-    const name = str(v.name, 'name', { max: 48 })
+    const name = str(v.name, 'name', { max: 64 })
     if (seen.has(name.toLowerCase())) throw bad(`There are two folders called ${name}.`, 'folders')
     seen.add(name.toLowerCase())
     const id = v.id === undefined || v.id === null ? null : String(v.id)
