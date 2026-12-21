@@ -1,4 +1,5 @@
 import { daemonFor, type Daemon } from '../daemon/client'
+import { calm, changeKey } from '../daemon/secure'
 import { finishInstall, type InstallTarget } from '../routes/daemon'
 import { crashInput, saveCrashes } from './crashes'
 import { sql, type Sql } from './db'
@@ -40,7 +41,7 @@ export function hostFacts(v: unknown) {
 function sftpFacts(v: unknown) {
   if (!isObj(v)) return null
   const port = num(v.port)
-  return { enabled: v.enabled !== false, port: port && Number.isInteger(port) && port < 65536 ? port : null, fingerprint: short(v.fingerprint, 128) }
+  return { enabled: v.enabled !== false, port: port && Number.isInteger(port) && port < 65536 ? port : null, fingerprint: short(v.fingerprint, 128), ...(typeof v.passwords === 'string' && ['safe', 'allowed', 'refused'].includes(v.passwords) ? { passwords: v.passwords } : {}) }
 }
 
 const minute = (now: Date) => new Date(Math.floor(now.getTime() / 60_000) * 60_000).toISOString()
@@ -159,6 +160,7 @@ export async function syncNode(db: Sql, id: string, now = new Date()): Promise<n
   const facts = { selfUpdate: features.includes('self-update'), features, ...(typeof sys.container_runtime === 'boolean' ? { containerRuntime: sys.container_runtime } : {}), ...(host ? { host } : {}), ...(sftp ? { sftp } : {}), ...(allowedMounts ? { allowedMounts } : {}) }
   const [was] = await db`select facts from nodes where id = ${id}`
   await db`update nodes set last_seen_at = now(), daemon_version = coalesce(${version}, daemon_version), facts = facts || ${facts} where id = ${id}`
+  calm(id)
   await cameBack(db, id)
   const learned = features.filter((f) => ['limits', 'mounts', 'suspend'].includes(f) && !(featuresOf(was?.facts) ?? []).includes(f))
   if (learned.length) await queueSpecs({ node: id }, db)
@@ -182,6 +184,7 @@ export async function syncNode(db: Sql, id: string, now = new Date()): Promise<n
     steps.push(() => readCrashes(db, d, id, states, now), () => sampleServers(db, d, id, states, now))
     if (Math.floor(now.getTime() / 60_000) % 5 === 0) steps.push(() => readRuns(id, db))
   }
+  if (features.includes('tls')) steps.push(() => changeKey(id))
   for (const step of steps) {
     try {
       await step()

@@ -11,6 +11,7 @@ import { fits } from '../../lib/nodes'
 import { queueSpec, sendSpec } from '../../lib/spec'
 import { claim, ensureFree, recentWork } from '../../lib/work'
 import { daemonFor } from '../../daemon/client'
+import { fingerprintOf, placeOf } from '../../daemon/place'
 import { adminView, changeVariables, variables } from '../settings/startup'
 import { forgetPublicServers } from './branding'
 import { hook } from '../../lib/webhooks'
@@ -268,10 +269,11 @@ servers.post('/admin/servers/:id/transfer', async (c) => {
   if (!target) throw bad('Pick a node to move the server to.', 'node')
   if (target === s.node_id) throw bad('The server is already on that node.', 'node')
   if (s.status) throw conflict(s.status === 'transferring' ? 'This server is already moving.' : `This server is ${s.status.replace('_', ' ')}. Sort that out before moving it.`)
-  const [node] = await sql`select id::text, name, maintenance, api_url, token_enc is not null as linked from nodes where id = ${target}`
+  const [node] = await sql`select id::text, name, maintenance, api_url, tls_cert, token_enc is not null as linked from nodes where id = ${target}`
   if (!node) throw bad('That node was not found.', 'node')
   if (node.maintenance) throw conflict(`${node.name} is under maintenance.`)
   if (!node.api_url || !node.linked) throw conflict(`${node.name} has not finished connecting yet.`)
+  if (node.tls_cert && !(await nodeCan(s.node_id, 'tls'))) throw conflict(`${node.name} only takes encrypted moves, and the daemon on ${s.node_name} is too old for that. Update ${s.node_name} first.`)
   const f = await fits(target, s.memory_mib, s.disk_mib)
   if (!f.memory) throw conflict(`${node.name} does not have enough memory for this server.`)
   if (!f.disk) throw conflict(`${node.name} does not have enough disk for this server.`)
@@ -295,7 +297,7 @@ servers.post('/admin/servers/:id/transfer', async (c) => {
     })
     try {
       const source = await daemonFor(s.node_id)
-      await source.call('POST', `/api/servers/${s.uuid}/transfer`, { url: node.api_url, token: minted.token, delete_after: true })
+      await source.call('POST', `/api/servers/${s.uuid}/transfer`, { url: placeOf(node.api_url, node.tls_cert).url, token: minted.token, delete_after: true, ...(node.tls_cert ? { fingerprint: fingerprintOf(node.tls_cert) } : {}) })
     } catch (e) {
       await sql`update server_transfers set finished_at = now(), ok = false, error = ${e instanceof Error ? e.message : 'The source node did not start the transfer.'} where id = ${transfer}`
       throw e
