@@ -147,28 +147,28 @@ export function nextRun(cron: string | Cron, tz = 'UTC', from: Date = new Date()
 }
 
 const join = (xs: number[]) => xs.join(',')
+const sorted = (xs: Iterable<number>) => [...new Set(xs)].sort((a, b) => a - b)
+const wrap = (n: number, size: number) => ((n % size) + size) % size
 
-export function toUtc(cron: string, tz: string, at: Date = new Date()): string {
+export function utcCron(cron: string, tz: string, at: Date = new Date()): string | null {
   const text = normalise(cron)
-  if (tz === 'UTC' || tz === 'Etc/UTC') return text
   const offset = offsetMinutes(tz, at.getTime())
   if (offset === 0) return text
-  if (offset % 60 !== 0) return text
   const c = parse(text)
-  if (c.hour.length === 24) return text
-  const parts = (aliases[text.toLowerCase()] ?? text).split(' ')
-  const shift = offset / 60
-  const moved = c.hour.map((h) => h - shift)
-  const days = new Set(moved.map((h) => Math.floor(h / 24)))
-  const hours = [...new Set(moved.map((h) => ((h % 24) + 24) % 24))].sort((a, b) => a - b)
-  const hourText = join(hours)
-  if (parts[2] === '*' && parts[3] === '*' && parts[4] === '*') return [parts[0], hourText, '*', '*', '*'].join(' ')
-  if (days.size !== 1) return text
-  const dayShift = [...days][0]
-  if (dayShift === 0) return [parts[0], hourText, parts[2], parts[3], parts[4]].join(' ')
-  if (parts[2] === '*' && parts[3] === '*') {
-    const weekdays = [...new Set(c.weekday.map((w) => (((w + dayShift) % 7) + 7) % 7))].sort((a, b) => a - b)
-    return [parts[0], hourText, '*', '*', join(weekdays)].join(' ')
-  }
-  return text
+  const parts = (aliases[text.toLowerCase()] ?? text).split(' ') as [string, string, string, string, string]
+  const anyDay = parts[2] === '*' && parts[3] === '*' && parts[4] === '*'
+  if (c.hour.length === 24 && anyDay) return offset % 60 === 0 ? text : [join(sorted(c.minute.map((m) => wrap(m - offset, 60)))), '*', '*', '*', '*'].join(' ')
+  const moved = c.hour.flatMap((h) => c.minute.map((m) => h * 60 + m - offset))
+  const minutes = sorted(moved.map((t) => wrap(t, 60)))
+  const hours = sorted(moved.map((t) => Math.floor(wrap(t, 1440) / 60)))
+  if (minutes.length * hours.length !== moved.length) return null
+  const minuteText = offset % 60 === 0 ? parts[0] : join(minutes)
+  if (anyDay) return [minuteText, join(hours), '*', '*', '*'].join(' ')
+  const days = sorted(moved.map((t) => Math.floor(t / 1440)))
+  if (days.length !== 1) return null
+  if (days[0] === 0) return [minuteText, join(hours), parts[2], parts[3], parts[4]].join(' ')
+  if (parts[2] !== '*' || parts[3] !== '*') return null
+  return [minuteText, join(hours), '*', '*', join(sorted(c.weekday.map((w) => wrap(w + days[0]!, 7))))].join(' ')
 }
+
+export const toUtc = (cron: string, tz: string, at: Date = new Date()): string => utcCron(cron, tz, at) ?? normalise(cron)
