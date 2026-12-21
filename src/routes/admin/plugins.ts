@@ -107,10 +107,10 @@ plugins.post('/admin/plugins', async (c) => {
   }
   const m = r.row.manifest
   const requested = m.kind === 'plugin' ? m.permissions : []
-  await audit(c, r.previous ? 'plugins.update' : 'plugins.install', r.row.id, r.previous ? summary(r.previous) : null, { ...summary(r.row), source: pkg.source, requested, network: m.kind === 'plugin' ? m.network : [] })
+  await audit(c, r.previous ? 'plugins.update' : 'plugins.install', r.row.id, r.previous ? summary(r.previous) : null, { ...summary(r.row), source: pkg.source, requested, network: m.kind === 'plugin' ? m.network : [], images: m.kind === 'plugin' ? (m.images ?? []) : [] })
   if (r.previous?.enabled && r.row.enabled) await restart(r.row.id).catch(() => {})
   else if (r.previous?.enabled) await stop(r.row.id)
-  return c.json({ plugin: await view(r.row.id), update: !!r.previous, addedPermissions: r.added, review: { permissions: requested, network: m.kind === 'plugin' ? m.network : [], signature: r.row.signature, unverified: r.row.signature !== 'verified', verification: verificationView(r.row) } }, r.previous ? 200 : 201)
+  return c.json({ plugin: await view(r.row.id), update: !!r.previous, addedPermissions: r.added, review: { permissions: requested, network: m.kind === 'plugin' ? m.network : [], images: m.kind === 'plugin' ? (m.images ?? []) : [], signature: r.row.signature, unverified: r.row.signature !== 'verified', verification: verificationView(r.row) } }, r.previous ? 200 : 201)
 })
 
 plugins.post('/admin/plugins/:id/enable', async (c) => {

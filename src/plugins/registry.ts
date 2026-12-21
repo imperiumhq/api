@@ -124,6 +124,7 @@ export function adminView(row: PluginRow, runtime: { state: string; isolation: s
     requested: m.kind === 'plugin' ? m.permissions : [],
     permissions: row.granted,
     network: m.kind === 'plugin' ? m.network : [],
+    images: m.kind === 'plugin' ? (m.images ?? []) : [],
     settingsSchema: settingDefs(m),
     serverSettingsSchema: serverSettingDefs(m),
     settings: adminSettings(row),
