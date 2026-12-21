@@ -401,3 +401,71 @@ describe('game query and rcon', () => {
     expect(v({ permissions: ['game.rcon'], rcon: [{ protocol: 'source', passwordVar: ['P'], games: ['gmod'] }, { protocol: 'webrcon', passwordVar: ['RCON_PASSWORD'], games: ['rust'] }] }).ok).toBe(true)
   })
 })
+
+describe('player providers', () => {
+  const PROVIDER = SERVER.replace(
+    'export default {',
+    `export default {
+  players: {
+    async list(server, ctx) {
+      if (await ctx.kv.get('fail')) throw new Error('rcon down')
+      const inner = await ctx.panel.players.list(server)
+      await ctx.kv.set('inner', inner.items.map((p) => p.name))
+      await ctx.kv.set('who', ctx.user)
+      return [{ name: 'Alice', id: 7, ping: 31, x: 10, y: 1, z: 20, identifiers: { steam: '76561198000000001', bad_key_toolong_aaaaaaaaaaaaaaaa: 'x' } }, { name: '' }, 'junk']
+    },
+    actions: ['kick', 'ban'],
+    async action(server, input, ctx) {
+      await ctx.kv.set('acted', { server, ...input })
+      return { command: 'kick ' + input.player.identifiers.steam }
+    },
+  },`,
+  )
+
+  const perms = [...BASE, 'players.read', 'players.manage']
+
+  test('the core players list and actions use the provider for servers in scope', async () => {
+    const { w, rust } = await setup(perms, { games: ['rust'] }, PROVIDER)
+    reply('POST /api/servers/.*/query', { online: true, list: [{ name: 'Bob' }] })
+    const kv = async (k: string) => (await sql`select value from plugin_kv where plugin_id = 'acme.notes' and user_id is null and key = ${k}`)[0]?.value
+    const list = await api('GET', `/servers/${rust.short_id}/players`, { cookie: w.cookie })
+    expect(list.data.reachable).toBe(true)
+    expect(list.data.items.map((p: { name: string }) => p.name)).toEqual(['Alice'])
+    expect(list.data.items[0]).toMatchObject({ online: true, ping: 31, identifiers: { steam: '76561198000000001' } })
+    expect(await kv('inner')).toEqual(['Bob'])
+    expect(await kv('who')).toMatchObject({ username: 'owner' })
+    const map = await api('GET', `/servers/${rust.short_id}/map`, { cookie: w.cookie })
+    expect(map.status).toBe(200)
+    expect(JSON.stringify(map.data)).toContain('Alice')
+    const alice = list.data.items[0].id
+    calls.length = 0
+    const kick = await api('POST', `/servers/${rust.short_id}/players/${alice}/actions`, { cookie: w.cookie, body: { action: 'kick', reason: 'afk' } })
+    expect(kick.status).toBe(201)
+    expect(kick.data.command).toBe('kick 76561198000000001')
+    expect(await kv('acted')).toMatchObject({ server: rust.short_id, action: 'kick', reason: 'afk', player: { name: 'Alice' } })
+    expect(calls.some((c) => c.path.endsWith('/commands'))).toBe(false)
+    const ban = await api('POST', `/servers/${rust.short_id}/players/${alice}/actions`, { cookie: w.cookie, body: { action: 'ban', reason: 'cheats' } })
+    expect(ban.status).toBe(201)
+    expect((await api('GET', `/servers/${rust.short_id}/bans`, { cookie: w.cookie })).data[0]).toMatchObject({ name: 'Alice', identifier: '7', reason: 'cheats' })
+    const warn = await api('POST', `/servers/${rust.short_id}/players/${alice}/actions`, { cookie: w.cookie, body: { action: 'message', text: 'hi' } })
+    expect(warn.status).toBe(201)
+    expect(calls.some((c) => c.path.endsWith('/commands'))).toBe(true)
+    const mc = await api('GET', `/servers/${w.server.short_id}/players`, { cookie: w.cookie })
+    expect(mc.data.items.map((p: { name: string }) => p.name)).toEqual(['Bob'])
+    const [bg] = await job([{ method: 'players.list', params: { server: rust.short_id } }])
+    expect(bg.value.items.map((p: { name: string }) => p.name)).toEqual(['Alice'])
+  })
+
+  test('a failing provider falls back to the game query', async () => {
+    const { w, rust } = await setup(perms, { games: ['rust'] }, PROVIDER)
+    reply('POST /api/servers/.*/query', { online: true, list: [{ name: 'Bob' }] })
+    await sql`insert into plugin_kv (plugin_id, user_id, key, value) values ('acme.notes', null, 'fail', 'true'::jsonb)`
+    expect((await api('GET', `/servers/${rust.short_id}/players`, { cookie: w.cookie })).data.items.map((p: { name: string }) => p.name)).toEqual(['Bob'])
+  })
+
+  test('providers without players.read are not used', async () => {
+    const { w, rust } = await setup(BASE, { games: ['rust'] }, PROVIDER)
+    reply('POST /api/servers/.*/query', { online: true, list: [{ name: 'Bob' }] })
+    expect((await api('GET', `/servers/${rust.short_id}/players`, { cookie: w.cookie })).data.items.map((p: { name: string }) => p.name)).toEqual(['Bob'])
+  })
+})
