@@ -163,7 +163,34 @@ export type UsagePoint = { t: Time; cpu: number | null; cpuPeak: number | null; 
 
 export type Job = { id: Id; kind: string; status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled'; progress: number | null; step: string | null; error: string | null }
 
-export type TemplateChoice = { id: Id; game: string; software: string; name: string; description: string; images: { label: string; image: string }[]; variables: { env: string; name: string; description: string; defaultValue: string; rules: string; userEditable: boolean }[] }
+export type TemplateDefaults = { memoryMiB?: number; cpuPct?: number; diskMiB?: number }
+export type TemplateChoice = { id: Id; game: string; software: string; name: string; description: string; images: { label: string; image: string }[]; defaults: TemplateDefaults; variables: { env: string; name: string; description: string; defaultValue: string; rules: string; userEditable: boolean }[] }
+export type GameKind = 'game' | 'voice' | 'bot' | 'app'
+export type GameInfo = { id: string; name: string; ownName: boolean; kind: GameKind; enabled: boolean; order: number | null; templates: number; servers: number; memoryMiB: number | null; cpuPct: number | null; diskMiB: number | null }
+export type TemplatePart = 'description' | 'author' | 'images' | 'startup' | 'stop' | 'ready' | 'files' | 'logs' | 'install' | 'features' | 'denylist' | 'variables'
+export type TemplateChange = { part: TemplatePart; before: string; after: string }
+export type EggReading = {
+  name: string
+  game: string
+  software: string
+  description: string
+  author: string
+  images: { label: string; image: string }[]
+  startup: string
+  stop: string
+  ready: string[]
+  files: string[]
+  features: string[]
+  installImage: string | null
+  installEntrypoint: string | null
+  installScript: string | null
+  variables: { env: string; name: string; description: string; defaultValue: string; rules: string; userViewable: boolean; userEditable: boolean }[]
+  notes: string[]
+}
+export type TemplateMatch = { id: Id; name: string; game: string; software: string; servers: number; changes: TemplateChange[]; mine: TemplatePart[] | null }
+export type EggPreview = { name: string; egg: unknown; reading: EggReading | null; match: TemplateMatch | null; error: string | null }
+export type TemplateOrigin = { repo: string; path: string; commit: string; sha: string; license: string }
+export type TemplateVersion = { id: Id; reason: 'edit' | 'import' | 'store' | 'restore'; by: string | null; at: Time; origin: TemplateOrigin | null }
 export type LocationChoice = { id: Id; short: string; name: string; country: string; nodes: number; freeMemoryMiB: number | null; freeDiskMiB: number | null; freePorts: number }
 export type SftpDetails = { host: string; port: number; username: string; fingerprint: string | null; ready: boolean; message: string | null }
 

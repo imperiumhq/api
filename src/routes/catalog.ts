@@ -3,12 +3,20 @@ import type { LocationChoice, TemplateChoice } from '../../contract/types'
 import { me } from '../lib/auth'
 import { sql } from '../lib/db'
 import { imageList } from '../lib/eggs'
+import { gameList } from '../lib/games'
 
 export const catalog = new Hono()
 
+catalog.get('/games', async (c) => {
+  me(c)
+  return c.json(await gameList())
+})
+
 catalog.get('/templates', async (c) => {
   me(c)
-  const rows = await sql`select id::text, game, software, name, description, images from templates order by game, software, name`
+  const rows = await sql`
+    select t.id::text, t.game, t.software, t.name, t.description, t.images, t.defaults from templates t left join games g on g.id = t.game
+    where t.enabled and coalesce(g.enabled, true) order by g.sort nulls last, t.game, t.sort nulls last, t.software, t.name`
   const ids = rows.map((t: { id: string }) => t.id)
   const vars = ids.length
     ? await sql`select template_id::text, env, name, description, default_value, rules, user_editable from template_variables where template_id::text = any(${ids}) and user_viewable order by sort, id`
@@ -20,6 +28,7 @@ catalog.get('/templates', async (c) => {
     name: t.name,
     description: t.description,
     images: imageList(t.images),
+    defaults: t.defaults ?? {},
     variables: vars
       .filter((v: { template_id: string }) => v.template_id === t.id)
       .map((v: any) => ({ env: v.env, name: v.name, description: v.description, defaultValue: v.default_value, rules: v.rules, userEditable: v.user_editable })),

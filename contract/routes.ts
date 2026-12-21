@@ -70,6 +70,7 @@ export const account = [
 
 export const catalog = [
   r('GET', '/templates', 'self'),
+  r('GET', '/games', 'self'),
   r('GET', '/locations', 'self'),
 ]
 
