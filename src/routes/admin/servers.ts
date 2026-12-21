@@ -90,8 +90,10 @@ const STAGES = ['stopping', 'packing', 'sending', 'done', 'failed']
 
 async function moveStage(s: { uuid: string; node_id: string; status: string | null }) {
   if (s.status !== 'transferring') return null
-  const m = await (await daemonFor(s.node_id)).call<{ stage?: unknown; bytes?: unknown } | null>('GET', `/api/servers/${s.uuid}/transfer`, undefined, undefined, LIVE_TIMEOUT_MS).catch(() => null)
-  return m && STAGES.includes(String(m.stage)) ? { stage: String(m.stage), bytes: Number(m.bytes) || 0 } : null
+  const m = await (await daemonFor(s.node_id)).call<{ stage?: unknown; bytes?: unknown; progress?: { bytes_done?: unknown; bytes_total?: unknown } } | null>('GET', `/api/servers/${s.uuid}/transfer`, undefined, undefined, LIVE_TIMEOUT_MS).catch(() => null)
+  if (!m || !STAGES.includes(String(m.stage))) return null
+  const [done, total] = [Number(m.progress?.bytes_done), Number(m.progress?.bytes_total)]
+  return { stage: String(m.stage), bytes: Number(m.bytes) || 0, ...(total > 0 && done >= 0 ? { pct: Math.min(99, Math.floor((done / total) * 100)) } : {}) }
 }
 
 servers.get('/admin/servers/:id', async (c) => {

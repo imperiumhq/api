@@ -62,6 +62,8 @@ describe('one server', () => {
     await sql`update servers set status = 'transferring' where short_id = 'smp00001'`
     reply('GET /api/servers/.*/transfer', () => ({ stage: 'sending', bytes: 2048 }))
     expect((await api('GET', at(), { cookie })).data.move).toEqual({ stage: 'sending', bytes: 2048 })
+    reply('GET /api/servers/.*/transfer', () => ({ stage: 'sending', bytes: 0, progress: { bytes_done: 30, bytes_total: 40 } }))
+    expect((await api('GET', at(), { cookie })).data.move).toEqual({ stage: 'sending', bytes: 0, pct: 75 })
     expect(w.node).toBeTruthy()
   })
 
