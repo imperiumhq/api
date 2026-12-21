@@ -107,6 +107,11 @@ async function readCrashes(db: Sql, d: Daemon, nodeId: string, states: Map<strin
   }
 }
 
+async function stopSuspended(db: Sql, d: Daemon, nodeId: string, states: Map<string, NodeServer>) {
+  const rows = (await db`select uuid::text from servers where node_id = ${nodeId} and status = 'suspended'`) as { uuid: string }[]
+  for (const r of rows) if (['running', 'starting'].includes(states.get(r.uuid)?.state ?? '')) await d.call('POST', `/api/servers/${r.uuid}/power`, { action: 'kill' }).catch(() => {})
+}
+
 export const OFFLINE_ALERT_MINS = 5
 
 const tellAdmins = (db: Sql, title: string, body: string) => db`insert into notifications (user_id, kind, title, body) select id, 'node', ${title}, ${body} from users where admin and suspended_at is null`
@@ -165,6 +170,7 @@ export async function syncNode(db: Sql, id: string, now = new Date()): Promise<n
     await finishInstall(id, s, end.ok, end.error)
     installed++
   }
+  if (!features.includes('suspend')) await stopSuspended(db, d, id, states)
   const steps: (() => Promise<unknown>)[] = [() => clearNodeRemovals(id, db), () => deliverSpecs(id, db), () => deliverSchedules(id, db)]
   if (!features.includes('reports')) {
     steps.push(() => readCrashes(db, d, id, states, now), () => sampleServers(db, d, id, states, now))
