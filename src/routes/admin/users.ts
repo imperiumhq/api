@@ -130,7 +130,7 @@ users.patch('/admin/users/:user', async (c) => {
       tx,
     )
   })
-  if (email && email !== before.email.toLowerCase() && before.status !== 'invited') void later(() => send(mails.emailMoved(before.email, before.username)))
+  if (email && email !== before.email.toLowerCase() && before.status !== 'invited') await later(() => send(mails.emailMoved(before.email, before.username)))
   return c.json(await one(id))
 })
 
