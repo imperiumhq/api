@@ -60,6 +60,8 @@ const columns = () => sql`k.id::text, k.name, k.prefix, k.scopes, k.allowed_ips:
 
 export const keysOf = async (userId: string) => (await sql`select ${columns()} from api_keys k where k.user_id = ${userId} and not k.application order by k.created_at desc`).map(keyView)
 
+export const everyKeyOf = async (userId: string) => (await sql`select ${columns()}, k.application from api_keys k where k.user_id = ${userId} order by k.created_at desc`).map((r: any) => ({ ...keyView(r), application: r.application as boolean }))
+
 const chars = 'abcdefghijklmnopqrstuvwxyz0123456789'
 const newPrefix = () => 'imp_' + Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => chars[b % chars.length]).join('')
 

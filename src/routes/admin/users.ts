@@ -12,11 +12,13 @@ import { emit } from '../../plugins/events'
 import { password as newPassword } from '../account'
 import { freeUsername } from '../auth'
 import { userAccess } from './user-access'
+import { userKeys } from './user-keys'
 import { mayServers, mayTakeOver, one, staffOnly, userRow } from './user-view'
 
 export const users = new Hono()
 
 users.route('/', userAccess)
+users.route('/', userKeys)
 
 const USERNAME = /^[a-zA-Z0-9_.-]{2,32}$/
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/

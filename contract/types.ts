@@ -29,6 +29,11 @@ export type MyAdminRole = { id: Id; name: string; permissions: AdminPermission[]
 export type RecoveryCodes = { enabled: boolean; remaining: number }
 export type ApiKey = { id: Id; name: string; prefix: string; scopes: string[]; allowedIps: string[]; createdAt: Time; usedAt: Time | null; usedIp: string | null; expiresAt: Time | null }
 export type AdminApiKey = ApiKey & { application: boolean; owner: { id: Id; username: string; suspended: boolean } }
+export type PersonKeys = {
+  passkeys: { id: Id; name: string; createdAt: Time; usedAt: Time | null }[]
+  apiKeys: (ApiKey & { application: boolean })[]
+  sshKeys: { id: Id; name: string; fingerprint: string; createdAt: Time; usedAt: Time | null }[]
+}
 export type LimitKey = 'servers' | 'memoryMiB' | 'diskMiB' | 'cpuPct' | 'databases' | 'backups' | 'ports'
 export type PersonLimits = Record<LimitKey, number>
 export type PersonUsage = Record<LimitKey, number>

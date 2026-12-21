@@ -108,6 +108,7 @@ const reads = [
   'GET /admin/backups',
   'GET /admin/users/:user/sessions',
   'GET /admin/users/:user/limits',
+  'GET /admin/users/:user/keys',
   'GET /admin/license',
   'GET /admin/updates',
   'GET /admin/roles',
