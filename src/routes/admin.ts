@@ -1,7 +1,8 @@
 import { Hono } from 'hono'
 import { me } from '../lib/auth'
 import { forbidden } from '../lib/http'
-import { adminGrant } from '../lib/roles'
+import { holdsAdmin } from '../../contract/permissions'
+import { rolePerms } from '../lib/roles'
 import { areaOf, keyAllows } from '../lib/scopes'
 import { needsTwoFactor, twoFactorFirst } from '../lib/staff'
 import { activity } from './admin/activity'
@@ -33,10 +34,12 @@ admin.use('/admin/*', async (c, next) => {
   const u = me(c)
   const auth = c.get('auth')!
   const perm = areaOf(c.req.method, c.req.path.replace(/^\/api/, ''))
-  if (!u.admin && !(perm && u.adminRoleId && (await adminGrant(u.adminRoleId, perm)))) throw forbidden('Only admins can do that.')
+  const role = u.admin || !u.adminRoleId ? [] : await rolePerms(u.adminRoleId)
+  if (!u.admin && !(perm && holdsAdmin(role, perm))) throw forbidden('Only admins can do that.')
   if (!keyAllows(auth, perm ?? 'admin')) throw forbidden('This API key cannot do that.')
   if (auth.sessionId && (await needsTwoFactor(u.id))) throw twoFactorFirst()
   c.set('adminGrant', perm ?? 'admin')
+  c.set('adminMay', (p) => keyAllows(auth, p) && (u.admin || holdsAdmin(role, p)))
   if (!keyAllows(auth, 'admin')) c.set('auth', { ...auth, user: { ...u, admin: false } })
   await next()
 })

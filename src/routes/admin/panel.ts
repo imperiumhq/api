@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import type { AdminPermission } from '../../../contract/permissions'
+import { holdsAdmin, rightsIn, type AdminPermission } from '../../../contract/permissions'
 import type { AdminLive, LiveRow } from '../../../contract/types'
 import { admin as requireAdmin, me } from '../../lib/auth'
 import { auditFilter, auditPeople, auditRows } from '../../lib/audit-list'
@@ -34,7 +34,7 @@ panel.get('/admin/overview', async (c) => {
   const who = me(c)
   const auth = c.get('auth')!
   const role = who.admin ? null : await myAdminRole(who.id)
-  const may = (perm: AdminPermission | 'admin') => keyAllows(auth, perm) && (!role || (perm !== 'admin' && role.permissions.includes(perm)))
+  const may = (perm: AdminPermission | 'admin') => keyAllows(auth, perm) && (!role || (perm !== 'admin' && holdsAdmin(role.permissions, perm)))
   const [[users], statuses, nodes, used, recent, every] = await Promise.all([
     sql`select count(*)::int as total, count(*) filter (where suspended_at is not null)::int as suspended, count(*) filter (where admin)::int as admins from users`,
     sql`select coalesce(status, 'active') as status, count(*)::int as n from servers group by 1`,
@@ -56,7 +56,7 @@ panel.get('/admin/overview', async (c) => {
   return c.json({
     users,
     servers: { total, byStatus, live: live.counts, players: live.players },
-    problems: await problems(every, may),
+    problems: await problems(every, (perm) => may(perm !== 'admin' && rightsIn(perm).length ? (`${perm}.read` as AdminPermission) : perm)),
     nodes: {
       total: nodes.length,
       online: nodes.filter((n: { online: boolean }) => n.online).length,

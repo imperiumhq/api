@@ -5,7 +5,7 @@ import { ApiError, bad, body, bool, conflict, forbidden, str } from '../../lib/h
 import { issue, mailInvite } from '../../lib/account-mail'
 import { later, mails, send } from '../../lib/mail'
 import { deleteServers } from '../../lib/removal'
-import { audit, idParam, like, optId, pageOf, paging } from './common'
+import { audit, idParam, like, needRight, optId, pageOf, paging } from './common'
 import { hook } from '../../lib/webhooks'
 import { emit } from '../../plugins/events'
 import { password as newPassword } from '../account'
@@ -79,7 +79,7 @@ users.patch('/admin/users/:user', async (c) => {
     if (!EMAIL.test(email)) throw bad('That email address does not look right.', 'email')
     const [t] = await sql`select 1 from users where email = ${email} and id <> ${id}`
     if (t) throw conflict('Someone already uses that email address.')
-    if (!self && email !== before.email.toLowerCase()) await mayTakeOver(c, actor, before)
+    if (!self && email !== before.email.toLowerCase()) await mayTakeOver(c, before)
   }
   let username: string | undefined
   if (b.username !== undefined) {
@@ -91,6 +91,7 @@ users.patch('/admin/users/:user', async (c) => {
   const externalId = b.externalId === undefined ? undefined : extId(b.externalId)
   if (externalId !== undefined) await extFree(externalId, id)
   const note = b.note === undefined ? undefined : str(b.note, 'note', { max: 2000, optional: true })
+  if ((email !== undefined && email !== before.email.toLowerCase()) || b.emailVerified !== undefined) needRight(c, 'admin.users.access')
   const verified = b.emailVerified === undefined ? undefined : bool(b.emailVerified, 'emailVerified')
   if (verified && before.status === 'invited') throw conflict(`${before.username} has not accepted the invite yet. Accepting it confirms the address.`)
   if (verified === false) throw bad('An address can only be marked as confirmed.', 'emailVerified')
@@ -150,7 +151,7 @@ users.delete('/admin/users/:user', async (c) => {
     if (!t) throw bad('The user to hand the servers to was not found.', 'transferTo')
   }
   if (before.servers > 0 && !transferTo && !wipe) throw conflict(`${before.username} owns ${before.servers} server${before.servers === 1 ? '' : 's'}. Pick someone to hand them to, or say that the servers go too.`)
-  if (before.servers > 0 && !(await mayServers(c, actor))) throw forbidden(`${before.username} owns servers, and your role can not hand them over or delete them. Ask someone who manages servers.`)
+  if (before.servers > 0 && !mayServers(c)) throw forbidden(`${before.username} owns servers, and your role can not hand them over or delete them. Ask someone who manages servers.`)
   const gone: string[] = []
   if (wipe)
     for (;;) {

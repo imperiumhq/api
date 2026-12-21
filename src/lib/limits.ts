@@ -55,7 +55,7 @@ export async function usedBy(userId: string, db: Sql = sql): Promise<PersonUsage
 export async function isStaff(userId: string, db: Sql = sql) {
   const [u] = await db`select admin, admin_role_id::text as role from users where id = ${userId}`
   if (!u) throw notFound('User')
-  return u.admin || (!!u.role && (await adminGrant(u.role, 'admin.servers')))
+  return u.admin || (!!u.role && (await adminGrant(u.role, 'admin.servers.create')))
 }
 
 export async function mayCreate(userId: string, db: Sql = sql) {

@@ -1,9 +1,7 @@
 import type { Context } from 'hono'
 import { allOf, sql } from '../../lib/db'
 import { forbidden, notFound } from '../../lib/http'
-import { adminGrant } from '../../lib/roles'
-import { keyAllows } from '../../lib/scopes'
-import { iso } from './common'
+import { iso, mayDo } from './common'
 
 export const userRow = (r: any) => ({
   id: r.id,
@@ -56,13 +54,10 @@ export function staffOnly(actor: { admin: boolean }, target?: { admin: boolean; 
   if (!actor.admin && target && (target.admin || target.adminRole)) throw forbidden('Only full admins can change admins and staff.')
 }
 
-export async function mayServers(c: Context, actor: { admin: boolean; adminRoleId: string | null }) {
-  if (!keyAllows(c.get('auth')!, 'admin.servers')) return false
-  return actor.admin || (!!actor.adminRoleId && (await adminGrant(actor.adminRoleId, 'admin.servers')))
-}
+export const mayServers = (c: Context) => mayDo(c, 'admin.servers')
 
-export async function mayTakeOver(c: Context, actor: { admin: boolean; adminRoleId: string | null }, target: { id: string; username: string }) {
-  if (await mayServers(c, actor)) return
+export async function mayTakeOver(c: Context, target: { id: string; username: string }) {
+  if (mayServers(c)) return
   const [r] = await sql`select exists (select 1 from servers where owner_id = ${target.id}) or exists (select 1 from server_members where user_id = ${target.id}) as has`
   if (r.has) throw forbidden(`${target.username} can use servers that your role does not manage, so only a full admin can do this.`)
 }

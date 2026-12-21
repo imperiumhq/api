@@ -1,6 +1,7 @@
 import type { Context, MiddlewareHandler } from 'hono'
 import { timingSafeEqual } from 'node:crypto'
 import { getCookie } from 'hono/cookie'
+import type { AdminPermission } from '../../contract/permissions'
 import { sql } from './db'
 import { hash } from './crypto'
 import { ApiError, forbidden } from './http'
@@ -13,6 +14,7 @@ declare module 'hono' {
   interface ContextVariableMap {
     auth: Auth | undefined
     adminGrant: string | undefined
+    adminMay: ((perm: AdminPermission) => boolean) | undefined
   }
 }
 

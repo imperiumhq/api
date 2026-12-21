@@ -14,7 +14,7 @@ import { daemonFor } from '../../daemon/client'
 import { adminView, changeVariables, variables } from '../settings/startup'
 import { forgetPublicServers } from './branding'
 import { hook } from '../../lib/webhooks'
-import { audit, iso, like, optId, pageOf, paging } from './common'
+import { audit, iso, like, mayDo, needRight, optId, pageOf, paging } from './common'
 import { serverTools } from './server-tools'
 
 export const servers = new Hono()
@@ -128,6 +128,7 @@ servers.patch('/admin/servers/:id', async (c) => {
   if (ownerId) {
     const [u] = await sql`select id from users where id = ${ownerId}`
     if (!u) throw bad('That owner was not found.', 'ownerId')
+    if (ownerId !== s.owner_id) needRight(c, 'admin.servers')
   }
   const lim: Partial<Record<keyof typeof limitKeys, number>> = {}
   if (b.limits !== undefined) {
@@ -212,9 +213,13 @@ servers.patch('/admin/servers/:id', async (c) => {
   return c.json({ ...serverRow(r), synced })
 })
 
+const secretName = /pass|secret|token|key|licen[cs]e/i
+const sealed = (v: ReturnType<typeof adminView>) => (v.value && (!v.viewable || secretName.test(v.env)) ? { ...v, value: '', hidden: true } : v)
+
 servers.get('/admin/servers/:id/variables', async (c) => {
   const s = await find(c)
-  return c.json({ variables: (await variables(sql, s.id, true)).map(adminView) })
+  const rows = (await variables(sql, s.id, true)).map(adminView)
+  return c.json({ variables: mayDo(c, 'admin.servers.edit') ? rows : rows.map(sealed) })
 })
 
 servers.put('/admin/servers/:id/variables', async (c) => {

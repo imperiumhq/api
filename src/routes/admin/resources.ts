@@ -10,7 +10,7 @@ import { limit } from '../../lib/ratelimit'
 import { queueSpecs } from '../../lib/spec'
 import { checkConfig, destination, endpointOf, isSecret, secretFields, unseal, type Config } from '../../lib/storage'
 import { testStorage } from '../../lib/storage-test'
-import { audit, idParam, isObj, iso, list, optId } from './common'
+import { audit, idParam, isObj, iso, list, needRight, optId } from './common'
 
 export const resources = new Hono()
 
@@ -287,6 +287,7 @@ resources.put('/admin/backup-destinations', async (c) => {
   if (input.length && !defaults) input[0].isDefault = true
   const keep = input.map((d) => d.id).filter(Boolean) as string[]
   const gone = current.filter((d) => !keep.includes(d.id))
+  if (gone.length) needRight(c, 'admin.resources.delete')
   const busy = gone.find((d) => d.held > 0)
   if (busy) throw conflict(`${busy.name} still holds ${busy.held} backup${busy.held === 1 ? '' : 's'}. Delete them first.`)
   const leaving = gone.find((d) => d.leaving > 0)

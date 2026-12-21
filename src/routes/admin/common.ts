@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
+import type { AdminPermission } from '../../../contract/permissions'
 import { sql, type Sql } from '../../lib/db'
-import { bad, notFound } from '../../lib/http'
+import { bad, forbidden, notFound } from '../../lib/http'
 import { clientIp } from '../../lib/settings'
 
 const hidden = /(pass(word)?|secret|token|private_?key|access_?key|application_?key|api_?key|^key)$/i
@@ -20,6 +21,12 @@ export async function audit(c: Context, action: string, target: string, before: 
   const actor = c.get('auth')?.user.id ?? null
   const ip = clientIp(c.req.header('x-forwarded-for') ?? c.req.header('x-real-ip'))
   await db`insert into audit_log (actor_id, action, target, before, after, ip) values (${actor}, ${action}, ${target}, ${before === undefined ? null : redact(before)}, ${after === undefined ? null : redact(after)}, ${ip})`
+}
+
+export const mayDo = (c: Context, perm: AdminPermission) => !!c.get('adminMay')?.(perm)
+
+export function needRight(c: Context, perm: AdminPermission) {
+  if (!mayDo(c, perm)) throw forbidden(c.get('auth')?.via === 'api' ? 'This API key cannot do that.' : 'Your role does not allow that.')
 }
 
 export function paging(c: Context, max = 100) {
