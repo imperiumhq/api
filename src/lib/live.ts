@@ -15,13 +15,14 @@ const WIDTH = 16
 
 const known: readonly string[] = ['running', 'starting', 'stopping', 'offline', 'crashed']
 
+const powerOf = (state: unknown): LivePower => (typeof state === 'string' && known.includes(state) ? (state as LivePower) : state === 'installing' ? 'offline' : 'unknown')
+
 export function readServers(list: unknown): Map<string, LiveServer> {
   const out = new Map<string, LiveServer>()
   if (!Array.isArray(list)) return out
   for (const s of list as Raw[]) {
     if (typeof s?.uuid !== 'string') continue
-    const state = typeof s.state === 'string' ? s.state : ''
-    const power = (known.includes(state) ? state : state === 'installing' ? 'offline' : 'unknown') as LivePower
+    const power = powerOf(s.state)
     const mib = (v: unknown) => Math.max(0, Math.round((Number(v) || 0) / 1048576))
     out.set(s.uuid.toLowerCase(), { power, cpuPct: Math.max(0, Math.round((Number(s.stats?.cpu_absolute) || 0) * 10) / 10), memMiB: mib(s.stats?.memory_bytes), diskMiB: mib(s.stats?.disk_bytes) })
   }
@@ -36,6 +37,17 @@ let busy = 0
 export function forgetLive(node?: string) {
   if (node === undefined) cache.clear()
   else cache.delete(node)
+}
+
+export function noteStates(node: string, list: { uuid: string; state: string }[]) {
+  const snap = cache.get(node)
+  if (!snap?.ok) return
+  for (const s of list) {
+    const power = powerOf(s.state)
+    const had = snap.servers.get(s.uuid.toLowerCase())
+    if (power === 'unknown') continue
+    snap.servers.set(s.uuid.toLowerCase(), had && (power === 'running' || power === 'starting' || power === 'stopping') ? { ...had, power } : { power, cpuPct: 0, memMiB: 0, diskMiB: had?.diskMiB ?? 0 })
+  }
 }
 
 async function slot<T>(work: () => Promise<T>): Promise<T> {
