@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { deflateRawSync } from 'node:zlib'
 import { sql } from '../src/lib/db'
 import { updateSettings } from '../src/lib/settings'
+import { settledWork } from '../src/lib/work'
 import { clearCache, useFetch, USER_AGENT } from '../src/lib/sources/fetch'
 import { entries, index, read, serverFiles } from '../src/lib/sources/mrpack'
 import { api, calls, reply, signIn, user, world } from './helpers'
@@ -304,10 +305,16 @@ describe('modpacks', () => {
     on(`${MR}/version/pv1`, { ...mrVersion('pv1', 'tinyid', 'Tiny-2.0.mrpack', [], '2.0'), files: [{ url: 'https://cdn.modrinth.com/data/tinyid/versions/pv1/Tiny-2.0.mrpack', filename: 'Tiny-2.0.mrpack', primary: true, size: pack.length, hashes: {} }] })
     on(esc('https://cdn.modrinth.com/data/tinyid/versions/pv1/Tiny-2.0.mrpack'), pack)
     reply('GET /api/servers/.*/files/list-directory', (c: { query?: Record<string, string> }) => (c.query?.directory === 'config' ? [{ name: 'a.txt' }] : []))
+    reply('POST /api/servers/.*/backup', { id: 'bk-1', bytes: 9 })
+    reply('GET /api/servers/.*/backups', [{ id: 'bk-1', bytes: 9 }])
     const r = await api('POST', `/servers/${w.server.short_id}/content/modpack`, { cookie: w.cookie, body: { source: 'modrinth', projectId: 'tiny', versionId: 'pv1', backupFirst: true, clean: false } })
-    expect(r.status).toBe(201)
-    expect(r.data).toMatchObject({ installed: 2, skipped: 3, overrides: 2, software: 'fabric', version: '1.21.1', loader: '0.16.9' })
-    expect(r.data.skippedFiles.sort()).toEqual(['../escape.jar', 'mods/sketchy.jar', 'mods/sodium.jar'])
+    expect(r.status).toBe(202)
+    expect(r.data).toMatchObject({ state: 'running', installed: 0, skippedFiles: [], failed: [], warnings: [expect.stringContaining('still being installed')] })
+    await settledWork()
+    const { data: task } = await api('GET', `/servers/${w.server.short_id}/tasks/${r.data.task}`, { cookie: w.cookie })
+    expect(task).toMatchObject({ kind: 'modpack', state: 'done', subject: 'Tiny', step: null, error: null })
+    expect(task.result).toMatchObject({ installed: 2, skipped: 3, overrides: 2, software: 'fabric', version: '1.21.1', loader: '0.16.9' })
+    expect(task.result.skippedFiles.sort()).toEqual(['../escape.jar', 'mods/sketchy.jar', 'mods/sodium.jar'])
     const pulls = daemon('/files/pull').map((c) => c.body as Record<string, string>)
     expect(pulls.filter((p) => p.directory !== '.imperium-modpack')).toEqual(
       expect.arrayContaining([
@@ -322,7 +329,7 @@ describe('modpacks', () => {
       { from: '.imperium-modpack/server-overrides/config/a.txt', to: 'config/a.txt' },
       { from: '.imperium-modpack/overrides/server.properties', to: 'server.properties' },
     ])
-    expect(daemon('/files/delete').map((c) => c.body)).toEqual([{ root: 'config', files: ['a.txt'] }, { root: '/', files: ['.imperium-modpack'] }])
+    expect(daemon('/files/delete').map((c) => c.body)).toEqual([{ root: 'config', files: ['a.txt'], trash: true, offline: true, spare: 20 * 1024 ** 3 }, { root: '/', files: ['.imperium-modpack'] }])
     expect(daemon('/backup')).toHaveLength(1)
     const [s] = await sql`select software, version from servers where id = ${w.server.id}`
     expect(s).toEqual({ software: 'fabric', version: '1.21.1' })
@@ -388,6 +395,7 @@ describe('versions', () => {
     const r = await api('POST', `/servers/${w.server.short_id}/versions`, { cookie: w.cookie, body: { version: '1.21.3', build: '83' } })
     expect(r.status).toBe(202)
     expect(r.data.variables).toEqual({ MINECRAFT_VERSION: '1.21.3', BUILD_NUMBER: '83' })
+    await settledWork()
     const vars = await sql`select v.env, sv.value from server_variables sv join template_variables v on v.id = sv.variable_id order by v.env`
     expect(vars).toEqual([{ env: 'BUILD_NUMBER', value: '83' }, { env: 'MINECRAFT_VERSION', value: '1.21.3' }])
     const [s] = await sql`select version from servers where id = ${w.server.id}`

@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { sql } from '../src/lib/db'
 import { ApiError } from '../src/lib/http'
 import { clearCache, useFetch } from '../src/lib/sources/fetch'
+import { settledWork } from '../src/lib/work'
 import { gameVersion } from '../src/lib/sources/versions'
 import { api, calls, reply, world } from './helpers'
 
@@ -231,11 +232,14 @@ describe('version changes', () => {
     const w = await paper()
     await sql`update servers set backup_limit = 2 where id = ${w.server.id}`
     reply('POST /api/servers/.*/backup', { id: 'bk-1', bytes: 42 })
+    reply('GET /api/servers/.*/backups', [{ id: 'bk-1', bytes: 42 }])
     const r = await api('POST', `/servers/${w.server.short_id}/versions`, { cookie: w.cookie, body: { version: '1.21.3', backupFirst: true } })
     expect(r.status).toBe(202)
+    await settledWork()
     const [b] = await sql`select id::text, locked, ok, name from backups`
     expect(b).toMatchObject({ locked: true, ok: true, name: 'Before 1.21.3' })
-    expect(r.data.backup).toBe(b.id)
+    const { data: task } = await api('GET', `/servers/${w.server.short_id}/tasks/${r.data.task}`, { cookie: w.cookie })
+    expect(task).toMatchObject({ state: 'running', step: 'install', result: { version: '1.21.3', backup: b.id } })
     const order = calls.map((c) => c.path.split('/').pop())
     expect(order.indexOf('backup')).toBeLessThan(order.indexOf('reinstall'))
   })
@@ -247,8 +251,12 @@ describe('version changes', () => {
       throw new ApiError(503, 'node_offline', 'The node is not answering right now.')
     })
     const r = await api('POST', `/servers/${w.server.short_id}/versions`, { cookie: w.cookie, body: { version: '1.21.3', backupFirst: true } })
-    expect(r.status).toBe(503)
-    expect(r.data.error.code).toBe('backup_failed')
+    expect(r.status).toBe(202)
+    await settledWork()
+    const { data: task } = await api('GET', `/servers/${w.server.short_id}/tasks/${r.data.task}`, { cookie: w.cookie })
+    expect(task.state).toBe('failed')
+    expect(task.error).toContain('nothing was changed')
+    expect((await sql`select status from servers`)[0].status).toBeNull()
     const [s] = await sql`select version from servers where id = ${w.server.id}`
     expect(s.version).toBe('1.21.4')
     expect(await sql`select 1 from server_variables`).toHaveLength(0)
@@ -268,6 +276,7 @@ describe('version changes', () => {
     const r = await api('POST', `/servers/${w.server.short_id}/versions`, { cookie: w.cookie, body: { version: '1.21.3', software: 'purpur' } })
     expect(r.status).toBe(202)
     expect(r.data).toMatchObject({ software: 'purpur', version: '1.21.3', template: purpur.id, variables: { MINECRAFT_VERSION: '1.21.3' } })
+    await settledWork()
     const [s] = await sql`select template_id::text, software, startup, image, version from servers where id = ${w.server.id}`
     expect(s).toEqual({ template_id: purpur.id, software: 'purpur', startup: 'java -jar purpur.jar', image: 'ghcr.io/imperiumhq/java:21', version: '1.21.3' })
     const vars = await sql`select v.env, sv.value from server_variables sv join template_variables v on v.id = sv.variable_id where v.template_id = ${purpur.id} order by v.env`

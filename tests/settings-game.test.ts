@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { sql } from '../src/lib/db'
 import { ApiError } from '../src/lib/http'
+import { settledWork } from '../src/lib/work'
 import { api, calls, reply, signIn, user, world } from './helpers'
 
 async function member(serverId: string, permissions: string[]) {
@@ -25,14 +26,18 @@ describe('POST /game', () => {
     const tpl = await rustTemplate()
     reply('GET /api/servers/[^/]+', { state: 'offline' })
     reply('POST /api/servers/.*/backup', { id: 'bk-1', bytes: 1234 })
+    reply('GET /api/servers/.*/backups', [{ id: 'bk-1', bytes: 1234 }])
     reply('GET /api/servers/.*/files/list-directory', [{ name: 'world', kind: 'directory' }, { name: 'server.jar', kind: 'file' }])
     const r = await api('POST', '/servers/smp00001/game', { cookie: w.cookie, body: { template: tpl, keepFiles: false, backupFirst: true } })
     expect(r.status).toBe(202)
-    expect(r.data).toMatchObject({ status: 'installing', game: 'rust', software: 'oxide' })
+    expect(r.data).toMatchObject({ state: 'running', status: 'installing', game: 'rust', software: 'oxide' })
+    await settledWork()
     const u = w.server.uuid
-    expect(paths()).toEqual([`GET /api/servers/${u}`, `POST /api/servers/${u}/backup`, `GET /api/servers/${u}/files/list-directory`, `POST /api/servers/${u}/files/delete`, `PUT /api/servers/${u}`, `POST /api/servers/${u}/reinstall`])
-    expect(calls[3]!.body).toEqual({ root: '/', files: ['world', 'server.jar'] })
-    const spec = calls[4]!.body as any
+    expect(paths().filter((p) => p !== `GET /api/servers/${u}`)).toEqual([`POST /api/servers/${u}/backup`, `GET /api/servers/${u}/backups`, `GET /api/servers/${u}/files/list-directory`, `POST /api/servers/${u}/files/delete`, `PUT /api/servers/${u}`, `POST /api/servers/${u}/reinstall`])
+    const wipe = calls.findIndex((c) => c.path.endsWith('/files/delete'))
+    expect(calls[wipe - 1]!.path).toBe(`/api/servers/${u}`)
+    expect(calls[wipe]!.body).toEqual({ root: '/', files: ['world', 'server.jar'], trash: true, offline: true, spare: 20 * 1024 ** 3 })
+    const spec = calls.find((c) => c.method === 'PUT')!.body as any
     expect(spec.startup).toBe('./RustDedicated')
     expect(spec.image).toBe('ghcr.io/imperiumhq/steamcmd:debian')
     const [s] = await sql`select game, software, template_id::text, status from servers`
@@ -47,6 +52,7 @@ describe('POST /game', () => {
     const tpl = await rustTemplate()
     const r = await api('POST', '/servers/smp00001/game', { cookie: w.cookie, body: { template: tpl, keepFiles: true, backupFirst: false } })
     expect(r.status).toBe(202)
+    await settledWork()
     expect(paths().filter((p) => p.includes('backup') || p.includes('files'))).toEqual([])
   })
 
@@ -76,8 +82,12 @@ describe('POST /game', () => {
     reply('POST /api/servers/.*/reinstall', () => {
       throw new ApiError(502, 'daemon_error', 'the server has no install script')
     })
-    expect((await api('POST', '/servers/smp00001/game', { cookie: w.cookie, body: { template: tpl, keepFiles: true, backupFirst: false } })).status).toBe(502)
+    expect((await api('POST', '/servers/smp00001/game', { cookie: w.cookie, body: { template: tpl, keepFiles: true, backupFirst: false } })).status).toBe(202)
+    await settledWork()
     expect((await sql`select status from servers`)[0].status).toBe('reinstall_failed')
+    const { data } = await api('GET', '/servers/smp00001/tasks', { cookie: w.cookie })
+    expect(data.items[0]).toMatchObject({ kind: 'game', state: 'failed', error: 'the server has no install script' })
+    expect((await sql`select title from notifications`)[0].title).toBe('The game switch failed on Survival SMP')
   })
 
   test('needs settings.game', async () => {
@@ -131,6 +141,7 @@ describe('split', () => {
     const w = await splitWorld()
     await sql`update servers set backup_limit = 2 where id = ${w.server.id}`
     await sql`insert into backups (server_id, name) values (${w.server.id}, 'a'), (${w.server.id}, 'b')`
+    await sql`insert into backups (server_id, name, ok, source) values (${w.server.id}, 'nightly', true, 'schedule'), (${w.server.id}, 'broken', false, 'manual')`
     const r = await api('POST', '/servers/smp00001/split', { cookie: w.cookie, body: { name: 'Child', memoryMiB: 1024, diskMiB: 2048, cpuPct: 100, backups: 1 } })
     expect(r.status).toBe(422)
     expect(r.data.error.message).toContain('uses 2 of its 2 backups')
