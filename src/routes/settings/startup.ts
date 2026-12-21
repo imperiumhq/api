@@ -9,15 +9,17 @@ import { ip, type Db } from './common'
 
 export const startup = new Hono()
 
-type Var = { id: string; env: string; name: string; description: string; default_value: string; rules: string; user_editable: boolean; value: string }
+type Var = { id: string; env: string; name: string; description: string; default_value: string; rules: string; user_editable: boolean; user_viewable: boolean; value: string }
 
-const variables = (db: Db, serverId: string) => db`
-  select v.id::text, v.env, v.name, v.description, v.default_value, v.rules, v.user_editable, coalesce(sv.value, v.default_value) as value
+export const variables = (db: Db, serverId: string, all = false) => db`
+  select v.id::text, v.env, v.name, v.description, v.default_value, v.rules, v.user_editable, v.user_viewable, coalesce(sv.value, v.default_value) as value
   from template_variables v join servers s on s.template_id = v.template_id
   left join server_variables sv on sv.variable_id = v.id and sv.server_id = s.id
-  where s.id = ${serverId} and v.user_viewable order by v.sort, v.id` as Promise<Var[]>
+  where s.id = ${serverId} and (${all} or v.user_viewable) order by v.sort, v.id` as Promise<Var[]>
 
 const view = (v: Var) => ({ env: v.env, name: v.name, description: v.description, value: v.value, default: v.default_value, rules: v.rules, required: /(^|\|)required(\||$)/.test(v.rules), editable: v.user_editable })
+
+export const adminView = (v: Var) => ({ ...view(v), viewable: v.user_viewable })
 
 async function info(a: Access) {
   const [s] = await sql`select s.startup, s.image, s.memory_mib, t.startup as template_startup, t.images from servers s join templates t on t.id = s.template_id where s.id = ${a.server.id}`
@@ -43,17 +45,15 @@ function values(raw: unknown): [string, unknown][] {
   throw bad('Send the variables to change.', 'variables')
 }
 
-startup.put('/servers/:id/startup/variables', async (c) => {
-  const a = await access(c, 'startup.write')
-  const b = await body(c)
-  const wanted = values(b.variables)
+export async function changeVariables(serverId: string, raw: unknown, opts: { admin: boolean }) {
+  const wanted = values(raw)
   if (!wanted.length) throw bad('Send the variables to change.', 'variables')
-  const all = await variables(sql, a.server.id)
+  const all = await variables(sql, serverId, opts.admin)
   const changes: { v: Var; value: string }[] = []
   for (const [env, raw] of wanted) {
     const v = all.find((x) => x.env === env)
     if (!v) throw bad(`${env || 'That'} isn't a startup variable on this server.`, `variables.${env}`)
-    if (!v.user_editable) throw forbidden(`${v.name} can't be changed on this server.`)
+    if (!v.user_editable && !opts.admin) throw forbidden(`${v.name} can't be changed on this server.`)
     if (raw !== null && raw !== undefined && typeof raw !== 'string' && typeof raw !== 'number' && typeof raw !== 'boolean') throw bad(`${v.name} must be text.`, `variables.${env}`)
     const value = raw === null || raw === undefined ? '' : String(raw).trim()
     if (value.length > 4096) throw bad(`${v.name} is too long.`, `variables.${env}`)
@@ -62,10 +62,17 @@ startup.put('/servers/:id/startup/variables', async (c) => {
     changes.push({ v, value })
   }
   await sql.begin(async (tx) => {
-    for (const ch of changes) await tx`insert into server_variables (server_id, variable_id, value) values (${a.server.id}, ${ch.v.id}, ${ch.value}) on conflict (server_id, variable_id) do update set value = excluded.value`
-    await pushSpec(a.server.id, tx)
+    for (const ch of changes) await tx`insert into server_variables (server_id, variable_id, value) values (${serverId}, ${ch.v.id}, ${ch.value}) on conflict (server_id, variable_id) do update set value = excluded.value`
+    await pushSpec(serverId, tx)
   })
-  await log(a, 'startup.variables', changes.map((x) => x.v.env).join(', '), { variables: changes.map((x) => x.v.env) }, ip(c))
+  return changes.map((x) => x.v.env)
+}
+
+startup.put('/servers/:id/startup/variables', async (c) => {
+  const a = await access(c, 'startup.write')
+  const b = await body(c)
+  const changed = await changeVariables(a.server.id, b.variables, { admin: false })
+  await log(a, 'startup.variables', changed.join(', '), { variables: changed }, ip(c))
   return c.json({ variables: (await variables(sql, a.server.id)).map(view) })
 })
 

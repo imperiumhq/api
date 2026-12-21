@@ -6,6 +6,7 @@ import { imageList } from '../../lib/eggs'
 import { fits } from '../../lib/nodes'
 import { pushSpec } from '../../lib/spec'
 import { daemonFor } from '../../daemon/client'
+import { adminView, changeVariables, variables } from '../settings/startup'
 import { forgetPublicServers } from './branding'
 import { audit, iso, like, optId, pageOf, paging } from './common'
 
@@ -165,6 +166,20 @@ servers.get('/admin/servers/:id/databases', async (c) => {
     select d.id::text, d.name, d.username, d.remote, h.host, h.port, h.id::text as host_id, h.name as host_name
     from server_databases d join database_hosts h on h.id = d.host_id where d.server_id = ${s.id} order by d.id`
   return c.json(rows.map((r: any) => ({ id: r.id, name: r.name, username: r.username, host: r.host, port: Number(r.port), hostId: r.host_id, hostName: r.host_name, remote: r.remote })))
+})
+
+servers.get('/admin/servers/:id/variables', async (c) => {
+  const s = await find(c)
+  return c.json({ variables: (await variables(sql, s.id, true)).map(adminView) })
+})
+
+servers.put('/admin/servers/:id/variables', async (c) => {
+  requireAdmin(c)
+  const s = await find(c)
+  const b = await body(c)
+  const changed = await changeVariables(s.id, b.variables, { admin: true })
+  await audit(c, 'servers.variables', s.short_id, null, { variables: changed })
+  return c.json({ variables: (await variables(sql, s.id, true)).map(adminView) })
 })
 
 servers.post('/admin/servers/:id/suspend', async (c) => {
