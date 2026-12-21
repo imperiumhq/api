@@ -1,11 +1,12 @@
 import { Hono } from 'hono'
 import type { Activity, UsagePoint } from '../../../contract/types'
 import { sql } from '../../lib/db'
-import { ApiError, bad, body, bool, forbidden, str } from '../../lib/http'
+import { ApiError, bad, body, bool, conflict, forbidden, str } from '../../lib/http'
+import { featuresOf } from '../../lib/node-features'
 import { deleteServers } from '../../lib/removal'
 import { sendSpec } from '../../lib/spec'
 import { syncStateVars } from '../../lib/state-vars'
-import { access, log } from '../../lib/servers'
+import { access, log, type Access } from '../../lib/servers'
 import { startInstall } from '../../lib/swap'
 import { claim } from '../../lib/work'
 import { daemon, ip, iso } from './common'
@@ -23,6 +24,28 @@ function icon(v: unknown): string | null {
   if (bytes.length > 64 * 1024) throw bad('The icon must be 64 KiB or smaller.', 'icon')
   if (bytes.length < 8 || PNG.some((b, i) => bytes[i] !== b)) throw bad('The icon must be a PNG image.', 'icon')
   return v
+}
+
+const ICON_FILE = 'server-icon.png'
+
+async function placeIcon(a: Access, data: string | null): Promise<{ written: boolean; reason: string | null }> {
+  if (a.server.game !== 'minecraft') return { written: false, reason: null }
+  const at = `/api/servers/${a.server.uuid}/files`
+  try {
+    const d = await daemon(a)
+    if (data === null) {
+      await d.call('POST', `${at}/delete`, { root: '/', files: [ICON_FILE] })
+      return { written: true, reason: null }
+    }
+    const bytes = Buffer.from(data.slice(data.indexOf(',') + 1), 'base64')
+    if (bytes.length < 24 || bytes.readUInt32BE(16) !== 64 || bytes.readUInt32BE(20) !== 64) return { written: false, reason: 'Minecraft only shows icons of exactly 64 by 64 pixels, so players do not see this one.' }
+    await d.raw('POST', `${at}/write`, new Uint8Array(bytes), { file: ICON_FILE })
+    return { written: true, reason: null }
+  } catch (e) {
+    if (!(e instanceof ApiError)) throw e
+    if (data === null && e.status === 404) return { written: true, reason: null }
+    return { written: false, reason: `The panel has the icon, but the server did not get it. ${e.message}` }
+  }
 }
 
 general.patch('/servers/:id/settings', async (c) => {
@@ -49,17 +72,27 @@ general.patch('/servers/:id/settings', async (c) => {
   const auto = changes.autoUpdate === undefined ? null : await syncStateVars(sql, a.server.id, 'steam', { autoUpdate: changes.autoUpdate })
   if (auto) synced = auto.synced
   if (row.crash_restart !== before.crash_restart) synced = (await sendSpec(a.server.id, sql, { anyError: true })).synced
+  const serverIcon = 'icon' in changes ? await placeIcon(a, row.icon) : null
   await log(a, 'server.settings', row.name, { changed: Object.keys(changes) }, ip(c))
-  return c.json({ name: row.name, description: row.description, icon: row.icon, autoUpdate: row.auto_update, crashRestart: row.crash_restart, autoUpdateVariable: auto?.applied.autoUpdate ?? null, synced })
+  return c.json({ name: row.name, description: row.description, icon: row.icon, autoUpdate: row.auto_update, crashRestart: row.crash_restart, autoUpdateVariable: auto?.applied.autoUpdate ?? null, serverIcon, synced })
 })
 
 general.get('/servers/:id/sftp', async (c) => {
   const a = await access(c, 'files.sftp')
-  const [n] = await sql`select n.fqdn, n.facts from servers s join nodes n on n.id = s.node_id where s.id = ${a.server.id}`
+  const [n] = await sql`select n.fqdn, n.facts, n.sftp_port from servers s join nodes n on n.id = s.node_id where s.id = ${a.server.id}`
   const f = (n?.facts ?? {}) as Record<string, unknown>
-  const nested = f.sftp && typeof f.sftp === 'object' ? (f.sftp as Record<string, unknown>).port : undefined
-  const raw = [f.sftp_port, f.sftpPort, nested].map(Number).find((x) => Number.isInteger(x) && x > 0 && x < 65536)
-  return c.json({ host: n.fqdn as string, port: raw ?? 2022, username: `${a.user.username}.${a.server.short_id}` })
+  const nested = f.sftp && typeof f.sftp === 'object' ? (f.sftp as { port?: unknown; enabled?: unknown; fingerprint?: unknown }) : null
+  const port = [n.sftp_port, nested?.port, f.sftp_port, f.sftpPort].map(Number).find((x) => Number.isInteger(x) && x > 0 && x < 65536)
+  const known = featuresOf(f)
+  const ready = nested?.enabled !== false && (known === null || known.includes('sftp-panel'))
+  return c.json({
+    host: n.fqdn as string,
+    port: port ?? 2022,
+    username: `${a.user.username}.${a.server.short_id}`,
+    fingerprint: typeof nested?.fingerprint === 'string' ? nested.fingerprint : null,
+    ready,
+    message: ready ? null : nested?.enabled === false ? 'SFTP is turned off on this node.' : 'The daemon on this node is too old to let people sign in over SFTP. An admin has to update it.',
+  })
 })
 
 general.delete('/servers/:id', async (c) => {
@@ -136,4 +169,12 @@ general.post('/servers/:id/reinstall', async (c) => {
   }
   await log(a, 'server.reinstall', a.server.name, {}, ip(c))
   return c.json({ task: w.id, state: 'running', status: 'installing' }, 202)
+})
+
+general.post('/servers/:id/install/abort', async (c) => {
+  const a = await access(c, 'settings.reinstall')
+  if (a.server.status !== 'installing') throw conflict('Nothing is being installed on this server.')
+  await (await daemon(a)).call('POST', `/api/servers/${a.server.uuid}/install/abort`)
+  await log(a, 'server.install_abort', a.server.name, {}, ip(c))
+  return c.json({ ok: true }, 202)
 })
