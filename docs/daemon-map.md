@@ -47,7 +47,7 @@ The panel can reach the game API in one of two ways:
 | Game admin for Rust, FiveM and Garry's Mod | `/players/:player/actions`, `/bans` | `commands` | 🟡 Kick, ban and say work through console commands. Ping, identifiers and position need RCON (Rust WebRCON) or the companion resource |
 | Live map | `/map` | - | ⬜ Rust: PanelMap.cs plugin posts positions. Minecraft: read player positions from query or a small plugin |
 | Server split | `/split` | `POST /servers` | 🟡 The panel creates the child. The daemon needs to lower the parent's limits in the same step |
-| Import from another host | `/imports/*` | `files/pull`, `remote/list`, `remote/import` | 🟡 Links work. SFTP, FTP and FTPS work once the node has `remote-import` |
+| Import from another host | `/imports/*` | `files/pull`, `remote/list`, `remote/import` | ✅ SFTP, FTP and FTPS need `remote-import` on the node |
 | GitHub deploys | `/github/*`, webhook | `files/pull`, `files/decompress`, `files/rename` | ✅ Private repositories go through a short lived link from GitHub, the token stays in the panel |
 | Custom domains | `/network/domains` | - | 🟡 Game addresses only (DNS check). Web addresses are refused until nodes have a proxy with certificates |
 | Rust plugins from uMod | `/content`, `/content/search` | `files/pull`, `files/list-directory` | ✅ The panel finds Oxide or Carbon and pulls the `.cs` into its plugins folder |
@@ -63,9 +63,9 @@ The panel can reach the game API in one of two ways:
 2. **Per-server telemetry**: one sample a minute for each server over the link.
 3. ✅ **Hash-checked pulls**: `sha256` and `sha512` on `files/pull`.
 4. **Several ports per server**: allocations mapped to env variables.
-5. **Jobs**: remote import and git deploy. Each reports progress as a `JobUpdate`.
+5. ✅ **Jobs**: copying from another host runs on the node with progress. Git deploys are fetched by the panel and sent as an archive.
 6. **Split**: create the child and lower the parent's limits in one step.
-7. **Schedules**: take the `timezone` field, and add a `delete_files` task. Until then the panel sends UTC, moves half hour zones too, sends them again when the clocks change and refuses times that UTC can not say.
+7. ✅ **Schedules**: nodes with `schedule-timezone` run in the schedule's own zone, and `schedule-delete-files` adds that task. For older nodes the panel sends UTC, moves half hour zones too, sends them again when the clocks change and refuses times that UTC can not say.
 8. ✅ **Long backups and restores**: `?background=true` answers at once with a job, and the panel polls `tasks/{id}`. Older nodes still answer when the work is done.
 9. **Game admin**: Rust WebRCON client. FiveM and Garry's Mod use console commands until the companion resources exist.
 

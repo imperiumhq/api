@@ -116,6 +116,14 @@ Admins add S3 compatible storage at `/api/admin/backup-destinations`: one defaul
 
 A failed upload keeps the copy on the node and tries again after 1, 5, 15, 60 and 180 minutes, sending only the missing parts. `POST /api/servers/:id/backups/:backup/upload` tries at once. Retention from the storage settings applies to backups that schedules made; backups made by hand and locked ones stay until someone deletes them. When uploads keep failing, each server keeps its newest three unsent scheduled backups on the node, and admins are told once a day. An endpoint on a private network needs `privateNetwork: true` in the storage's config. Storage saved without a key makes nodes use their own `targets.json`.
 
+## Imports
+
+`POST /api/servers/:id/imports` takes a `url`, or a host with `protocol`, `host`, `port`, `username`, `secret` and `path` for SFTP, FTP and FTPS. The node copies the files and the panel keeps the progress. For SFTP, `POST /api/servers/:id/imports/test` answers `{ "ok": false, "kind": "host-key" }` with the fingerprint until it is sent back as `hostKey`. The panel then remembers it per server in `import_hosts` and refuses another one. `DELETE /api/servers/:id/imports/hosts/:host?port=22` forgets it. `overwrite: false` leaves files alone that are there.
+
+## Deleting a server
+
+`GET /api/servers/:id/losses` lists what goes with a server: split servers, databases, addresses and backups per node and per storage. `DELETE /api/servers/:id` removes all of it. It answers 409 `locked_backups` when there are locked backups, until `?locked=1` says they may go too. Nodes that still hold backups from before a move are told as well, and when one is away the panel tries again later.
+
 ## Databases and subdomains
 
 Admins add MySQL or MariaDB servers at `/api/admin/database-hosts`, for one node, a location or everywhere. The login needs the right to create databases and users, with the grant option. The panel tries it by making and dropping a small database, and shows the result. Databases that older versions only wrote down are made in the background with the same name and password, or marked when half of one is there. Deleted ones that a host could not drop are tried again.
@@ -140,7 +148,9 @@ Admin roles give staff some admin areas without making them full admins. The are
 
 ## Daemon link
 
-Nodes run `imperiumd`. A node enrols with `POST /api/daemon/enrol` and a one-time token from the admin area, and gets back a bearer token of the form `<node uuid>.<secret>`. Every other `/api/daemon/*` route needs that token. The daemon uses them to fetch server specs, report installs, backups, transfers, crashes, usage and activity, and to check SFTP logins.
+Nodes run `imperiumd`. A node pairs with `POST /api/daemon/pair` and a one-time token from the admin area. The panel keeps the node's own certificate and talks to nothing else from then on. Older daemons still use `POST /api/daemon/enrol` and get a bearer token of the form `<node uuid>.<secret>`. Every other `/api/daemon/*` route needs that key, sent or as a signature. The daemon uses them to report usage, states, installs, transfers, crashes, activity and schedule runs, and to ask about SFTP sign-ins. An install that is reported twice is told once. The design is in [docs/node-connections.md](https://github.com/imperiumhq/daemon/blob/main/docs/node-connections.md) of the daemon.
+
+`GET /api/system` of a node lists its `features`, and the panel only uses what is in that list. An older node keeps working with fewer options.
 
 The panel calls the daemon's game API through `daemonFor(nodeId)` in `src/daemon/client.ts`. In local development without a node, server create and power calls fail with 502 or 503. The tests use a fake daemon instead. See `docs/daemon-map.md` for the full map.
 
