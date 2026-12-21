@@ -5,6 +5,7 @@ import { adminGame, unbanIdCommand } from './lib/gamecmd'
 import { enterprise } from './lib/license'
 import { accountJobs } from './lib/account-jobs'
 import { databaseJobs } from './lib/databases'
+import { storeJobs } from './lib/egg-store'
 import { adoptScheduled, clearRemovals, newRound, pruneBackups, resumeBackups } from './lib/backups'
 import { ONLINE } from './lib/nodes'
 import { importJobs } from './lib/ptero/jobs'
@@ -244,7 +245,11 @@ export async function updates(db: Sql = sql) {
   return updateJobs(db)
 }
 
-export const jobs = { syncNodes, serverWork, schedules, broadcasts, stale, usage, dns, updates, backups, databases, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations, importJobs, accountJobs }
+export async function templateStore(db: Sql = sql) {
+  return storeJobs(db)
+}
+
+export const jobs = { templateStore, syncNodes, serverWork, schedules, broadcasts, stale, usage, dns, updates, backups, databases, liftExpiredBans, deleteExpired, pruneUsage, advanceSchedules, pruneAudit, pluginJobs, pluginSchedules, pluginRevocations, importJobs, accountJobs }
 
 type Job = (db: Sql) => Promise<unknown>
 type Name = keyof typeof jobs
