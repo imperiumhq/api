@@ -13,6 +13,7 @@ import { plugins } from './admin/plugins'
 import { resources } from './admin/resources'
 import { roles } from './admin/roles'
 import { servers } from './admin/servers'
+import { setup } from './admin/setup'
 import { templates } from './admin/templates'
 import { users } from './admin/users'
 
@@ -37,4 +38,4 @@ admin.use('/admin/*', async (c, next) => {
   await next()
 })
 
-for (const r of [panel, license, branding, customize, roles, users, servers, nodes, templates, resources, plugins]) admin.route('/', r)
+for (const r of [panel, setup, license, branding, customize, roles, users, servers, nodes, templates, resources, plugins]) admin.route('/', r)

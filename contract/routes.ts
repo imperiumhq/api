@@ -19,6 +19,7 @@ export const auth = [
   r('POST', '/auth/sso/:provider/callback', 'public'),
   r('GET', '/auth/sso/saml/metadata', 'public'),
   r('POST', '/auth/register', 'public'),
+  r('POST', '/auth/setup', 'public'),
   r('POST', '/auth/forgot', 'public'),
   r('POST', '/auth/reset', 'public'),
   r('POST', '/auth/verify-email', 'public'),
@@ -210,6 +211,8 @@ export const settings = [
 
 export const admin = [
   r('GET', '/admin/overview', 'admin.overview'),
+  r('GET', '/admin/setup', 'admin'),
+  r('PUT', '/admin/setup', 'admin'),
   r('GET', '/admin/settings', 'admin.settings'),
   r('PUT', '/admin/settings', 'admin.settings'),
   r('POST', '/admin/settings/mail/test', 'admin.settings'),

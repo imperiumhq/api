@@ -12,6 +12,7 @@ import { authenticationOptions, verifyAuthentication } from '../lib/passkeys'
 import { DEMO_USERNAME, isDemo } from '../demo/mode'
 import { clientIp, limit } from '../lib/ratelimit'
 import { log } from '../lib/servers'
+import { claimLock, codeMatches, setupRow, unclaimed } from '../lib/setup'
 import { normalizeRecovery, verifyTotp } from '../lib/totp'
 import { email, meView, password, username } from './account'
 import { emit } from '../plugins/events'
@@ -312,7 +313,7 @@ auth.get('/auth/oauth/:provider/callback', async (c) => {
 auth.get('/auth/methods', async (c) => {
   const oauth: ('discord' | 'github' | 'google')[] = []
   for (const p of ['discord', 'github', 'google'] as const) if (await oauthConfig(p)) oauth.push(p)
-  return c.json({ password: true, passkey: true, oauth, sso: await enterprise.ssoMethods(), registration: await registration() })
+  return c.json({ password: true, passkey: true, oauth, sso: await enterprise.ssoMethods(), registration: await registration(), setup: !isDemo() && (await unclaimed()) })
 })
 
 async function registration(): Promise<'open' | 'invite' | 'off'> {
@@ -331,8 +332,7 @@ const closed = () => forbidden('Sign-ups are closed on this panel. Ask an admin 
 
 auth.post('/auth/register', async (c) => {
   const mode = await registration()
-  const installing = !(await sql`select 1 from users limit 1`).length
-  if (mode === 'off' && !installing) throw closed()
+  if (mode === 'off') throw closed()
   limit(`register:ip:${clientIp(c) ?? 'unknown'}`, 5, 60 * MINUTE)
   const b = await body(c)
   const uname = username(b.username)
@@ -340,7 +340,7 @@ auth.post('/auth/register', async (c) => {
   const pw = password(b.password)
   const name = str(b.name, 'name', { max: 64, optional: true }) || uname
   limit(`register:account:${mail}`, 3, 60 * MINUTE)
-  const invite = b.invite === undefined || b.invite === null || b.invite === '' ? (mode === 'invite' && !installing ? str(b.invite, 'invite') : null) : str(b.invite, 'invite', { max: 256 })
+  const invite = b.invite === undefined || b.invite === null || b.invite === '' ? (mode === 'invite' ? str(b.invite, 'invite') : null) : str(b.invite, 'invite', { max: 256 })
   if (invite) {
     const [ok] = await sql`select 1 from server_invites where token_hash = ${hash(invite)} and email = ${mail}::citext and accepted_at is null and expires_at > now()`
     if (!ok) throw bad('That invite is not valid for this email address, or it expired.', 'invite')
@@ -349,26 +349,50 @@ auth.post('/auth/register', async (c) => {
   if (taken) throw taken.name_taken ? conflict('That username is taken.') : conflict('An account with that email already exists. Try signing in or resetting your password.')
   const pwHash = await Bun.password.hash(pw)
   const t = token()
-  const ip = clientIp(c)
   const made = await sql.begin(async (tx) => {
-    await tx`select pg_advisory_xact_lock(hashtext('imperium.register'))`
-    const first = !(await tx`select 1 from users limit 1`).length
-    if (!first && mode === 'off') throw closed()
-    if (!first && mode === 'invite' && !invite) throw bad('invite is required.', 'invite')
-    const [u] = await tx`insert into users (username, email, name, password_hash, admin, email_verified_at)
-      values (${uname}, ${mail}, ${name}, ${pwHash}, ${first}, ${invite ? new Date() : null})
+    const [u] = await tx`insert into users (username, email, name, password_hash, email_verified_at)
+      values (${uname}, ${mail}, ${name}, ${pwHash}, ${invite ? new Date() : null})
       on conflict do nothing returning id::text`
     if (!u) throw conflict('That username or email is already in use.')
     const joined = invite ? await claimInvite(tx, invite, { id: u.id, username: uname, email: mail }, 'invite') : null
     if (!joined) await tx`insert into email_tokens (token_hash, user_id, purpose, expires_at) values (${hash(t)}, ${u.id}, 'verify', now() + interval '48 hours')`
-    if (first) await tx`insert into audit_log (actor_id, action, target, before, after, ip) values (${u.id}, 'users.first_admin', ${uname}, null, ${{ username: uname, email: mail, registration: mode }}, ${ip})`
-    return { id: u.id as string, first, joined }
+    return { id: u.id as string, joined }
   })
   if (!made.joined) await send(mails.verify(mail, uname, panelLink(`/verify-email?token=${t}`), true))
   emit('user.created', { user: made.id, username: uname })
-  await audit(c, made.id, 'account.registered', uname, { method: 'password', ...(made.first ? { admin: true } : {}), ...(made.joined ? { server: made.joined.shortId } : {}) })
+  await audit(c, made.id, 'account.registered', uname, { method: 'password', ...(made.joined ? { server: made.joined.shortId } : {}) })
   await startSession(c, made.id)
   return c.json({ twoFactor: false, user: await meView(made.id), ...(made.joined ? { server: { id: made.joined.shortId, name: made.joined.name } } : {}) }, 201)
+})
+
+const claimed = () => new ApiError(409, 'setup_closed', 'This panel already has an admin. Sign in instead.')
+const wrongCode = () => new ApiError(422, 'setup_code_invalid', 'That setup code is wrong or expired. Make a new one with: bun scripts/imperium.ts setup-code', 'code')
+
+auth.post('/auth/setup', async (c) => {
+  const ip = clientIp(c)
+  limit(`setup:ip:${ip ?? 'unknown'}`, 10, 15 * MINUTE)
+  if (!(await unclaimed())) throw claimed()
+  const b = await body(c)
+  const code = str(b.code, 'code', { max: 64 })
+  if (!codeMatches(code, await setupRow())) throw wrongCode()
+  const uname = username(b.username)
+  const mail = email(b.email)
+  const pwHash = await Bun.password.hash(password(b.password))
+  const id = await sql.begin(async (tx) => {
+    await claimLock(tx)
+    const row = await setupRow(tx, true)
+    if (!(await unclaimed(tx))) throw claimed()
+    if (!codeMatches(code, row)) throw wrongCode()
+    const [u] = await tx`insert into users (username, email, name, password_hash, admin, email_verified_at)
+      values (${uname}, ${mail}, ${uname}, ${pwHash}, true, now()) on conflict do nothing returning id::text`
+    if (!u) throw conflict('That username or email is already in use.')
+    await tx`insert into audit_log (actor_id, action, target, before, after, ip) values (${u.id}, 'users.first_admin', ${uname}, null, ${{ username: uname, email: mail, via: 'setup code' }}, ${ip})`
+    return u.id as string
+  })
+  emit('user.created', { user: id, username: uname })
+  await audit(c, id, 'account.registered', uname, { method: 'password', admin: true })
+  await startSession(c, id)
+  return c.json({ twoFactor: false, user: await meView(id) }, 201)
 })
 
 auth.post('/auth/forgot', async (c) => {

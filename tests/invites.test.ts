@@ -95,36 +95,15 @@ describe('POST /invites/accept', () => {
   })
 })
 
-describe('first admin', () => {
-  test('the first account is an admin even with sign-ups off, and it is audited', async () => {
-    const r = await api('POST', '/auth/register', { body: form })
-    expect(r.status).toBe(201)
-    expect(r.data.user.admin).toBe(true)
-    const [log] = await sql`select a.action, a.target, a.actor_id::text from audit_log a`
-    expect(log).toEqual({ action: 'users.first_admin', target: 'newbie', actor_id: r.data.user.id })
-    const next = await api('POST', '/auth/register', { body: { ...form, username: 'second', email: 'second@example.com' } })
-    expect(next.status).toBe(403)
-  })
-
-  test('later accounts are not admins', async () => {
-    await setRegistration('open')
-    expect((await api('POST', '/auth/register', { body: form })).data.user.admin).toBe(true)
-    const r = await api('POST', '/auth/register', { body: { ...form, username: 'second', email: 'second@example.com' } })
-    expect(r.data.user.admin).toBe(false)
-    expect((await sql`select count(*)::int as n from audit_log where action = 'users.first_admin'`)[0].n).toBe(1)
-  })
-
-  test('the first account needs no invite in invite mode', async () => {
+describe('signing up on a panel without an admin', () => {
+  test('follows the registration setting and never makes an admin', async () => {
+    expect((await api('POST', '/auth/register', { body: form })).status).toBe(403)
     await setRegistration('invite')
-    const r = await api('POST', '/auth/register', { body: form })
-    expect(r.status).toBe(201)
-    expect(r.data.user.admin).toBe(true)
-  })
-
-  test('two sign-ups at once make only one admin', async () => {
+    expect((await api('POST', '/auth/register', { body: form })).data.error.field).toBe('invite')
     await setRegistration('open')
     const rs = await Promise.all([0, 1, 2].map((i) => api('POST', '/auth/register', { body: { ...form, username: `racer${i}`, email: `r${i}@example.com` } })))
-    expect(rs.every((r) => r.status === 201)).toBe(true)
-    expect((await sql`select count(*)::int as n from users where admin`)[0].n).toBe(1)
+    expect(rs.map((r) => [r.status, r.data.user.admin])).toEqual([[201, false], [201, false], [201, false]])
+    expect((await sql`select count(*)::int as n from users where admin`)[0].n).toBe(0)
+    expect((await api('GET', '/auth/methods')).data.setup).toBe(true)
   })
 })
