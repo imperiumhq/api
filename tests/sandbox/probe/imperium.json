@@ -1,0 +1,11 @@
+{
+  "id": "lab.sandbox-probe",
+  "name": "Sandbox probe",
+  "version": "1.0.0",
+  "kind": "plugin",
+  "engine": ">=0.1.0",
+  "description": "Tries to break out of the plugin sandbox and reports what it could reach.",
+  "permissions": ["routes", "network"],
+  "network": ["example.com"],
+  "server": "server.js"
+}
