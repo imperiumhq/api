@@ -6,6 +6,7 @@ import { sql, type Sql } from '../lib/db'
 import { imageList } from '../lib/eggs'
 import { offered } from '../lib/games'
 import { ApiError, bad, body, bool, conflict, forbidden, int, notFound, str } from '../lib/http'
+import { holdPerson, ownSlots } from '../lib/limits'
 import { noteStates } from '../lib/live'
 import { findPrompt, promptsFor } from '../lib/prompts'
 import { coveredPrompts } from '../plugins/quiet'
@@ -206,6 +207,8 @@ servers.post('/servers', async (c) => {
     ports: staff && b.ports !== undefined ? int(b.ports, 'ports', { min: 0, max: 1000 }) : 0,
   }
 
+  if (!staff) Object.assign(limits, await ownSlots(u.id))
+
   const port = given(b.port) ? int(b.port, 'port', { min: 1, max: 65535 }) : null
   const allocation = given(b.allocation) ? (typeof b.allocation === 'number' ? String(b.allocation) : str(b.allocation, 'allocation')) : null
   if (allocation !== null && !/^\d{1,18}$/.test(allocation)) throw bad('allocation must be a port id.', 'allocation')
@@ -217,6 +220,7 @@ servers.post('/servers', async (c) => {
   const node = await pickNode({ node: b.node, location: b.location }, memory, disk, staff)
 
   const created = await sql.begin(async (tx) => {
+    if (!staff) await holdPerson(tx as unknown as Sql, u.id, { servers: 1, memoryMiB: memory, diskMiB: disk, cpuPct: cpu })
     const [alloc] = allocation !== null
       ? await tx`select id::text, host(ip) as ip, port from allocations where id = ${allocation} and node_id = ${node.id} and server_id is null and ${unreserved} for update skip locked`
       : port === null
@@ -229,6 +233,7 @@ servers.post('/servers', async (c) => {
       insert into servers (owner_id, node_id, template_id, allocation_id, name, description, game, software, status, memory_mib, swap_mib, disk_mib, cpu_pct, io_weight, threads, oom_killer, database_limit, backup_limit, port_limit, startup, image, start_on_install, accept_eula, pids_limit, external_id)
       values (${ownerId}, ${node.id}, ${t.id}, ${alloc.id}, ${name}, ${description}, ${t.game}, ${t.software}, 'installing', ${memory}, ${swap}, ${disk}, ${cpu}, ${ioWeight}, ${threads}, ${oomKiller}, ${limits.databases}, ${limits.backups}, ${limits.ports}, ${startup}, ${image}, ${start}, ${eula}, ${pids}, ${externalId})
       returning id::text, uuid::text, short_id`
+    if (!staff) await tx`update servers set self_made = true where id = ${s.id}`
     await tx`update allocations set server_id = ${s.id} where id = ${alloc.id}`
     if (extras.length) await tx`update allocations set server_id = ${s.id} where id::text = any(${sql.array(extras, 'TEXT')})`
     for (const v of values) await tx`insert into server_variables (server_id, variable_id, value) values (${s.id}, ${v.id}, ${v.value})`

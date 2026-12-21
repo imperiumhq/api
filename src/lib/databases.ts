@@ -2,6 +2,7 @@ import { randomText } from './random'
 import { open, seal } from './crypto'
 import { sql, type Sql } from './db'
 import { ApiError, bad, conflict, notFound } from './http'
+import { holdFor } from './limits'
 import { mysql, remoteOk, type Account } from './mysql'
 import { relinkDatabase } from './state-vars'
 
@@ -99,6 +100,7 @@ export async function makeDatabase(want: NewDatabase): Promise<DatabaseRow> {
       const [{ n }] = await tx`select count(*)::int as n from server_databases where server_id = ${want.server.id}`
       if (limit === 0) throw conflict('This server has no databases on its plan.')
       if (n >= limit) throw conflict(`You have used all ${limit} databases on your plan. Delete one first.`)
+      await holdFor(db, want.server.id, { databases: 1 })
     }
     const [dupe] = await tx`select 1 from server_databases where server_id = ${want.server.id} and name = ${name}`
     if (dupe) throw conflict('You already have a database with this name.')

@@ -5,6 +5,7 @@ import { sql, type Sql } from '../../lib/db'
 import { domainOk, domainRecords, labelOk, nodeIps, verifyDomain, bare } from '../../lib/dns'
 import { dnsToken } from '../../lib/cloudflare'
 import { bad, body, conflict, int, notFound, str } from '../../lib/http'
+import { holdFor } from '../../lib/limits'
 import { unreserved } from '../../lib/nodes'
 import { access, log, type Access } from '../../lib/servers'
 import { sendSpec } from '../../lib/spec'
@@ -96,6 +97,7 @@ network.post('/servers/:id/network/ports', async (c) => {
     const [{ n }] = await tx`select count(*)::int as n from allocations where server_id = ${a.server.id} and id is distinct from ${s.allocation_id}`
     const limit = Number(s.port_limit)
     if (n >= limit) throw conflict(limit === 0 ? 'This server has no extra ports on its plan.' : `Your plan has ${limit} extra ${limit === 1 ? 'port' : 'ports'}. Remove one first.`)
+    await holdFor(tx as unknown as Sql, a.server.id, { ports: 1 })
     if (variable) {
       const [taken] = await tx`select 1 from extra_ports where server_id = ${a.server.id} and variable = ${variable}`
       if (taken) throw conflict(`${variable} already has a port.`)

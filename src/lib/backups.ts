@@ -4,6 +4,7 @@ import { followTask, taskError } from '../daemon/tasks'
 import { emit } from '../plugins/events'
 import { sql, type Sql } from './db'
 import { ApiError, conflict, notFound } from './http'
+import { holdFor } from './limits'
 import { abandon, begin, complete, explain, look, missing, partSize, passing, presign, remove, sentParts, StorageError, versionOf, whole, type Bucket, type Fault } from './s3'
 import { log, type Access } from './servers'
 import { destination, destinationFor, type Destination, type Keep } from './storage'
@@ -267,7 +268,10 @@ export async function createBackup(a: Pick<Access, 'server' | 'user'>, opts: Opt
     const [s] = await tx`select backup_limit, node_id::text from servers where id = ${a.server.id} for update`
     await ensureFree(a.server.id, { except: opts.work }, tx as unknown as Sql)
     const limit = Number(s.backup_limit)
-    if (!opts.anyLimit) await checkSlots(a.server.id, limit, tx as unknown as Sql)
+    if (!opts.anyLimit) {
+      await checkSlots(a.server.id, limit, tx as unknown as Sql)
+      await holdFor(tx as unknown as Sql, a.server.id, { backups: 1 })
+    }
     const [busy] = await tx`select 1 from backups where server_id = ${a.server.id} and ok is null and completed_at is null and (task is not null or created_at > now() - interval '2 hours')`
     if (busy) throw conflict('A backup is already being made. Wait for it to finish.')
     const dest = await destinationFor(s.node_id, tx)
