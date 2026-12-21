@@ -29,11 +29,13 @@ export const auth = [
   r('POST', '/auth/invite/accept', 'public'),
   r('POST', '/auth/verify-email', 'public'),
   r('POST', '/auth/resend-verification', 'self'),
+  r('POST', '/auth/return', 'public'),
   r('POST', '/auth/logout', 'self'),
 ]
 
 export const account = [
   r('GET', '/me', 'self'),
+  r('GET', '/me/limits', 'self'),
   r('PATCH', '/me', 'self'),
   r('PUT', '/me/password', 'self'),
   r('PUT', '/me/email', 'self'),

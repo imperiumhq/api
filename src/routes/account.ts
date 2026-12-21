@@ -1,6 +1,6 @@
 import { Hono, type Context } from 'hono'
 import { deleteCookie } from 'hono/cookie'
-import type { AccountActivity, Me, Page } from '../../contract/types'
+import type { AccountActivity, Me, MyLimits, Page } from '../../contract/types'
 import { COOKIE, me } from '../lib/auth'
 import { hash, open, seal, token } from '../lib/crypto'
 import { sql } from '../lib/db'
@@ -11,6 +11,7 @@ import { registrationOptions, verifyRegistration } from '../lib/passkeys'
 import { clientIp, limit } from '../lib/ratelimit'
 import { myAdminRole } from '../lib/roles'
 import { keyInput, keysOf, makeKey } from '../lib/keys'
+import { isStaff, limitsFor, mayCreate, usedBy } from '../lib/limits'
 import { accountReach } from '../lib/scopes'
 import { log } from '../lib/servers'
 import { otpauthUrl, newSecret, recoveryCodes, verifyTotp } from '../lib/totp'
@@ -52,6 +53,8 @@ export async function meView(userId: string): Promise<Me> {
     timeZone: u.time_zone,
     pendingEmail: u.pending_email ?? null,
     adminRole: u.admin ? null : await myAdminRole(u.id),
+    canCreate: await mayCreate(u.id),
+    staff: null,
   }
 }
 
@@ -137,7 +140,13 @@ function page<T>(rows: T[], limit: number, id: (r: T) => string): Page<T> {
 const audit = (c: Context, userId: string, event: string, subject = '', properties: Record<string, unknown> = {}) =>
   log({ server: null, user: { id: userId } }, event, subject, properties, clientIp(c) ?? undefined)
 
-account.get('/me', async (c) => c.json(await meView(me(c).id)))
+account.get('/me', async (c) => c.json({ ...(await meView(me(c).id)), staff: c.get('auth')?.staff?.username ?? null }))
+
+account.get('/me/limits', async (c) => {
+  const u = me(c)
+  const [limits, used, staff, canCreate] = await Promise.all([limitsFor(u.id), usedBy(u.id), isStaff(u.id), mayCreate(u.id)])
+  return c.json({ canCreate, staff, limits, used } satisfies MyLimits)
+})
 
 account.patch('/me', async (c) => {
   const u = me(c)
@@ -186,14 +195,17 @@ account.put('/me/email', async (c) => {
   const next = email(b.email)
   await checkPassword(user.id, b.password)
   if (next === user.email.toLowerCase()) throw bad('That is already your email address.', 'email')
-  const [taken] = await sql`select 1 from users where email = ${next}::citext`
-  if (taken) throw conflict('Another account already uses that email address.')
+  limit(`email-change:user:${user.id}`, 5, 60 * 60_000)
   const t = token()
   await sql.begin(async (tx) => {
     await tx`delete from email_tokens where user_id = ${user.id} and purpose = 'change'`
     await tx`insert into email_tokens (token_hash, user_id, purpose, new_email, expires_at) values (${hash(t)}, ${user.id}, 'change', ${next}, now() + interval '24 hours')`
   })
-  await send(mails.emailChange(next, user.username, await siteLink(pages.verify(t))))
+  const sent = await send(mails.emailChange(next, user.username, await siteLink(pages.verify(t))))
+  if (!sent.sent) {
+    await sql`delete from email_tokens where token_hash = ${hash(t)}`
+    throw new ApiError(502, sent.code, 'The email to the new address could not be sent, so nothing was changed. Ask an admin to check the mail settings.')
+  }
   await send(mails.emailChanging(user.email, next))
   await audit(c, user.id, 'account.email_requested', next)
   return c.json({ pending: next }, 202)

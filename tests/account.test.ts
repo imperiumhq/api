@@ -110,10 +110,12 @@ describe('email', () => {
     expect((await sql`select email from users where id = ${id}`)[0].email).toBe('new@example.com')
   })
 
-  test('refuses an address someone else has', async () => {
+  test('does not say that an address belongs to someone else, and never moves it', async () => {
     const { cookie } = await person()
     await user({ username: 'bea' })
-    expect((await api('PUT', '/me/email', { cookie, body: { email: 'bea@example.com', password: 'correct horse' } })).status).toBe(409)
+    expect((await api('PUT', '/me/email', { cookie, body: { email: 'bea@example.com', password: 'correct horse' } })).status).toBe(202)
+    const t = outbox.find((m) => m.to === 'bea@example.com')!.text.match(/token=([A-Za-z0-9_-]+)/)![1]!
+    expect((await api('POST', '/auth/verify-email', { body: { token: t } })).status).toBe(409)
     expect((await api('PUT', '/me/email', { cookie, body: { email: 'nonsense', password: 'correct horse' } })).status).toBe(422)
   })
 

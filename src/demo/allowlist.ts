@@ -11,6 +11,7 @@ export type Rule = {
 const reads = [
   'GET /auth/methods',
   'GET /me',
+  'GET /me/limits',
   'GET /me/passkeys',
   'GET /me/sessions',
   'GET /me/api-keys',
