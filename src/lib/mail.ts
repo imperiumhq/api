@@ -89,13 +89,40 @@ export async function rendered(mail: Mail, db: Sql = sql): Promise<Rendered> {
   return { to: m.to, subject: m.subject, text: m.text, html: m.html ?? '' }
 }
 
-export async function send(mail: Mail) {
-  if (process.env.NODE_ENV === 'test') {
-    outbox.push(await finish(mail))
-    return
+export type Sent = { sent: true } | { sent: false; code: string; reason: string }
+
+export async function trySend(mail: Mail, db: Sql = sql): Promise<Sent> {
+  if (!(await mailReady(db))) return { sent: false, code: 'mail_unconfigured', reason: 'Mail is not set up on this panel.' }
+  try {
+    await sendMail(await rendered(mail, db), db)
+    return { sent: true }
+  } catch (e) {
+    const reason = e instanceof ApiError ? e.message : 'The mail server did not take it.'
+    console.error(`mail to ${mail.to} failed: ${reason}`)
+    return { sent: false, code: e instanceof ApiError ? e.code : 'mail_failed', reason }
   }
-  await deliver(mail)
 }
+
+export async function send(mail: Mail): Promise<Sent> {
+  if (process.env.NODE_ENV === 'test' && !(await mailReady())) {
+    outbox.push(await finish(mail))
+    return { sent: true }
+  }
+  const how = await deliver(mail)
+  if (how === 'sent') return { sent: true }
+  return how === 'skipped' ? { sent: false, code: 'mail_unconfigured', reason: 'Mail is not set up on this panel.' } : { sent: false, code: 'mail_failed', reason: 'The mail server did not take it.' }
+}
+
+const background = new Set<Promise<unknown>>()
+
+export async function later(job: () => Promise<unknown>) {
+  const p = job().catch((e) => console.error(`mail job failed: ${e instanceof Error ? e.message : e}`))
+  background.add(p)
+  void p.finally(() => background.delete(p))
+  if (process.env.NODE_ENV === 'test') await p
+}
+
+export const mailSettled = () => Promise.allSettled([...background])
 
 export async function deliver(mail: Mail, db: Sql = sql): Promise<'sent' | 'skipped' | 'failed'> {
   if (!(await mailReady(db))) {
@@ -204,6 +231,27 @@ export const mails = {
       }),
       link,
     ),
+  haveAccount: (to: string, username: string, link: string) =>
+    compose(
+      to,
+      (b) => ({
+        subject: 'You already have an account',
+        preheader: 'Someone tried to sign up with this address.',
+        heading: 'You already have an account',
+        paragraphs: [`Someone tried to make a new ${b.name} account with this address. It already belongs to ${username}, so nothing was made.`],
+        button: { label: 'Sign in', url: link },
+        notice: 'If you forgot your password, you can reset it from the sign-in page. If it was not you, ignore this email.',
+      }),
+      link,
+    ),
+  emailMoved: (to: string, username: string) =>
+    compose(to, (b) => ({
+      subject: 'Your email address was changed',
+      preheader: `An admin changed the email address of your ${b.name} account.`,
+      heading: 'Your email address was changed',
+      paragraphs: [`An admin of ${b.name} changed the email address of the account ${username}. This address can not be used to sign in any more.`],
+      notice: 'If you did not expect this, contact the people who run the panel.',
+    })),
   test: (to: string) =>
     compose(to, (b) => ({
       subject: `${b.name} test mail`,

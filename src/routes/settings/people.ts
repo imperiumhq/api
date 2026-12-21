@@ -3,8 +3,9 @@ import { allPermissions, type Permission } from '../../../contract/permissions'
 import type { Invite, Member } from '../../../contract/types'
 import { hash, token } from '../../lib/crypto'
 import { sql } from '../../lib/db'
-import { bad, body, conflict, forbidden, notFound, str } from '../../lib/http'
+import { ApiError, bad, body, conflict, forbidden, notFound, str } from '../../lib/http'
 import { mails, pages, send, siteLink } from '../../lib/mail'
+import { limit } from '../../lib/ratelimit'
 import { access, log, type Access } from '../../lib/servers'
 import { ip, iso } from './common'
 
@@ -54,6 +55,7 @@ people.post('/servers/:id/people', async (c) => {
   const a = await access(c, 'people.invite')
   const b = await body(c)
   const mail = email(b.email)
+  limit(`people:invite:${a.user.id}`, 60, 3_600_000)
   const given = perms(b.permissions, a)
   const [u] = await sql`select id::text, username::text, email::text from users where email = ${mail}::citext`
   if (u) {
@@ -71,7 +73,11 @@ people.post('/servers/:id/people', async (c) => {
     await tx`delete from server_invites where server_id = ${a.server.id} and email = ${mail}::citext and accepted_at is null`
     return tx`insert into server_invites (token_hash, server_id, email, permissions, invited_by, expires_at) values (${hash(t)}, ${a.server.id}, ${mail}, ${given}, ${a.user.id}, now() + make_interval(days => ${INVITE_DAYS})) returning email::text, permissions, expires_at`
   })
-  await send(mails.serverInvite(mail, a.user.username, a.server.name, INVITE_DAYS, await siteLink(pages.signup(t, mail))))
+  const sent = await send(mails.serverInvite(mail, a.user.username, a.server.name, INVITE_DAYS, await siteLink(pages.signup(t, mail))))
+  if (!sent.sent) {
+    await sql`delete from server_invites where token_hash = ${hash(t)}`
+    throw new ApiError(502, sent.code, sent.code === 'mail_unconfigured' ? 'This panel can not send email yet, so the invite was not made. Ask an admin to set up mail.' : 'The invite email could not be sent, so the invite was not made. Ask an admin to check the mail settings.')
+  }
   await log(a, 'people.invite', mail, { permissions: given }, ip(c))
   return c.json({ invite: { email: inv.email, permissions: inv.permissions, expiresAt: iso(inv.expires_at)! } satisfies Invite }, 201)
 })
