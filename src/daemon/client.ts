@@ -9,7 +9,7 @@ export interface Daemon {
   raw(method: Method, path: string, body?: string | Uint8Array, query?: Record<string, string>): Promise<string>
 }
 
-type Node = { id: string; api_url: string | null; token_enc: Uint8Array | null; maintenance: boolean }
+type Node = { id: string; api_url: string | null; token_enc: Uint8Array | null }
 
 let override: ((nodeId: string) => Daemon) | undefined
 export function useDaemon(fn: typeof override) {
@@ -69,9 +69,8 @@ const safeJson = (t: string) => {
 
 export async function daemonFor(nodeId: string): Promise<Daemon> {
   if (override) return override(nodeId)
-  const [n] = (await sql`select id::text, api_url, token_enc, maintenance from nodes where id = ${nodeId}`) as Node[]
+  const [n] = (await sql`select id::text, api_url, token_enc from nodes where id = ${nodeId}`) as Node[]
   if (!n) throw new ApiError(404, 'not_found', 'Node was not found.')
-  if (n.maintenance) throw new ApiError(503, 'node_maintenance', 'This node is under maintenance.')
   if (!n.api_url || !n.token_enc) throw new ApiError(503, 'node_unlinked', 'This node has not finished connecting yet.')
   return new HttpDaemon(n.api_url, await open(n.token_enc))
 }

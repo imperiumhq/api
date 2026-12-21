@@ -68,9 +68,6 @@ export const openRelays = () => total
 
 export async function upstream(t: Ticket): Promise<URL> {
   if (t.link) return new URL(t.link.url)
-  const [n] = await sql`select maintenance from nodes where id = ${t.node}`
-  if (!n) throw new ApiError(404, 'not_found', 'Node was not found.')
-  if (n.maintenance) throw new ApiError(503, 'node_maintenance', 'This node is under maintenance.')
   const base = await nodeUrl(t.node)
   const path = { console: `/api/servers/${t.uuid}/ws`, download: '/download/file', backup: '/download/backup', upload: '/upload/file' }[t.kind]
   const u = new URL(`${base}${path}`)
