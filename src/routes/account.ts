@@ -1,6 +1,5 @@
 import { Hono, type Context } from 'hono'
 import { deleteCookie } from 'hono/cookie'
-import { allPermissions } from '../../contract/permissions'
 import type { AccountActivity, Me, Page } from '../../contract/types'
 import { COOKIE, me } from '../lib/auth'
 import { hash, open, seal, token } from '../lib/crypto'
@@ -11,10 +10,22 @@ import { mails, pages, send, siteLink } from '../lib/mail'
 import { registrationOptions, verifyRegistration } from '../lib/passkeys'
 import { clientIp, limit } from '../lib/ratelimit'
 import { myAdminRole } from '../lib/roles'
+import { keyInput, keysOf, makeKey } from '../lib/keys'
+import { accountReach } from '../lib/scopes'
 import { log } from '../lib/servers'
 import { otpauthUrl, newSecret, recoveryCodes, verifyTotp } from '../lib/totp'
 
 export const account = new Hono()
+
+const staffNo = () => forbidden('You are signed in as someone else. Go back to your own account for this.')
+
+account.use('/me/*', async (c, next) => {
+  const a = c.get('auth')
+  const reach = a ? accountReach(a, c.req.method, c.req.path.replace(/^\/api/, '').replace(/\/+$/, '')) : 'ok'
+  if (reach === 'staff') throw staffNo()
+  if (reach === 'key') throw forbidden('This API key cannot do that.')
+  await next()
+})
 
 export const iso = (t: Date | string | null | undefined) => (t ? new Date(t).toISOString() : null)
 
@@ -87,6 +98,7 @@ export function password(v: unknown, field = 'password') {
 export function browser(c: Context) {
   const user = me(c)
   const a = c.get('auth')
+  if (a?.staff) throw staffNo()
   if (a?.via !== 'session' || !a.sessionId) throw forbidden('Do this from the panel while signed in, not with an API key.')
   return { user, sessionId: a.sessionId }
 }
@@ -350,55 +362,24 @@ account.delete('/me/sessions/:session', async (c) => {
   return c.body(null, 204)
 })
 
-const keyView = (r: any) => ({ id: r.id, name: r.name, prefix: r.prefix, scopes: r.scopes, createdAt: iso(r.created_at), usedAt: iso(r.used_at), expiresAt: iso(r.expires_at) })
-
-account.get('/me/api-keys', async (c) => {
-  const u = me(c)
-  const rows = await sql`select id::text, name, prefix, scopes, created_at, used_at, expires_at from api_keys where user_id = ${u.id} and not application order by created_at desc`
-  return c.json(rows.map(keyView))
-})
-
-const prefixChars = 'abcdefghijklmnopqrstuvwxyz0123456789'
-const newPrefix = () => 'imp_' + Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => prefixChars[b % prefixChars.length]).join('')
+account.get('/me/api-keys', async (c) => c.json(await keysOf(me(c).id)))
 
 account.post('/me/api-keys', async (c) => {
   const { user } = browser(c)
   const b = await body(c)
-  const name = str(b.name, 'name', { max: 64 })
-  if (!Array.isArray(b.scopes) || !b.scopes.length) throw bad('Pick at least one scope, or * for everything.', 'scopes')
-  const valid = new Set<string>(['*', ...allPermissions])
-  const scopes = [...new Set(b.scopes as unknown[])].map((s) => {
-    if (typeof s !== 'string' || !valid.has(s)) throw bad(`${String(s)} is not a permission.`, 'scopes')
-    return s
-  })
-  let expires: Date | null = null
-  if (b.expiresAt !== undefined && b.expiresAt !== null && b.expiresAt !== '') {
-    expires = new Date(str(b.expiresAt, 'expiresAt'))
-    if (Number.isNaN(expires.getTime())) throw bad('expiresAt must be a date.', 'expiresAt')
-    if (expires.getTime() <= Date.now()) throw bad('Pick an expiry date in the future.', 'expiresAt')
-  }
-  const [{ n }] = await sql`select count(*)::int as n from api_keys where user_id = ${user.id}`
-  if (n >= 25) throw bad('You can have at most 25 API keys. Delete one first.')
-  const secret = token()
-  let row
-  for (let attempt = 0; !row; attempt++) {
-    try {
-      ;[row] = await sql`insert into api_keys (user_id, name, prefix, secret_hash, scopes, expires_at) values (${user.id}, ${name}, ${newPrefix()}, ${hash(secret)}, ${scopes}, ${expires}) returning id::text, name, prefix, scopes, created_at, used_at, expires_at`
-    } catch (err) {
-      if (attempt >= 4) throw err
-    }
-  }
-  await audit(c, user.id, 'account.api_key_created', name, { prefix: row.prefix, scopes })
-  return c.json({ key: keyView(row), token: `${row.prefix}.${secret}` }, 201)
+  const want = await keyInput(b, user)
+  const made = await makeKey(user.id, want, false)
+  await audit(c, user.id, 'account.api_key_created', want.name, { prefix: made.key.prefix, scopes: want.scopes })
+  return c.json(made, 201)
 })
 
 account.delete('/me/api-keys/:key', async (c) => {
-  const u = me(c)
+  const { user } = browser(c)
   const id = c.req.param('key')
-  if (!/^\d+$/.test(id)) throw notFound('API key')
-  const [row] = await sql`delete from api_keys where id = ${id} and user_id = ${u.id} returning name, prefix`
+  if (!/^\d{1,18}$/.test(id)) throw notFound('API key')
+  const [row] = await sql`delete from api_keys where id = ${id} and user_id = ${user.id} and not application returning name, prefix`
   if (!row) throw notFound('API key')
-  await audit(c, u.id, 'account.api_key_deleted', row.name, { prefix: row.prefix })
+  await audit(c, user.id, 'account.api_key_deleted', row.name, { prefix: row.prefix })
   return c.body(null, 204)
 })
 
@@ -648,7 +629,7 @@ account.put('/me/folders', async (c) => {
 })
 
 account.post('/invites/accept', async (c) => {
-  const u = me(c)
+  const u = browser(c).user
   limit(`invite:user:${u.id}`, 20, 60 * 60_000)
   const b = await body(c)
   const t = str(b.token, 'token', { max: 256 })

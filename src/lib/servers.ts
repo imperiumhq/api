@@ -53,6 +53,8 @@ export function can(a: Access, perm: Permission) {
 
 export async function log(a: Pick<Access, 'server' | 'user'> | { server: { id: string } | null; user: { id: string; plugin?: string } | null }, event: string, subject = '', properties: Record<string, unknown> = {}, ip?: string) {
   const plugin = a.user?.plugin
+  const by = (a.user as { by?: string } | null)?.by
+  if (by) properties = { ...properties, by }
   if (plugin) await sql`insert into activity (server_id, actor_id, actor_kind, event, subject, properties) values (${a.server?.id ?? null}, null, 'plugin', ${event}, ${subject}, ${{ ...properties, plugin }})`
   else await sql`insert into activity (server_id, actor_id, event, subject, properties, ip) values (${a.server?.id ?? null}, ${a.user?.id ?? null}, ${event}, ${subject}, ${properties}, ${ip ?? null})`
 }

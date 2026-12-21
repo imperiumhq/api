@@ -13,6 +13,20 @@ export function keyAllows(auth: Key, need: Scope) {
 
 export const actsAsAdmin = (auth: Key & { user: { admin: boolean } }) => auth.user.admin && keyAllows(auth, 'admin')
 
+export type Reach = 'ok' | 'key' | 'staff'
+
+const keyWrites = ['POST /me/notifications/read', 'DELETE /me/notifications/', 'PUT /me/folders', 'PUT /me/appearance']
+const staffReads = ['/me', '/me/limits', '/me/notifications', '/me/folders', '/me/activity']
+
+export function accountReach(auth: Key & { staff?: unknown }, method: string, path: string): Reach {
+  const read = method === 'GET' || method === 'HEAD'
+  if (auth.staff) return read && staffReads.includes(path) ? 'ok' : 'staff'
+  if (auth.via !== 'api') return 'ok'
+  if (read && (path === '/me' || path === '/me/limits')) return 'ok'
+  if (!auth.scopes?.includes('*')) return 'key'
+  return read || keyWrites.some((k) => (k.endsWith('/') ? `${method} ${path}`.startsWith(k) : `${method} ${path}` === k)) ? 'ok' : 'key'
+}
+
 const params = (path: string) => path.split('/').filter((p) => p.startsWith(':')).length
 
 const areas = routes
