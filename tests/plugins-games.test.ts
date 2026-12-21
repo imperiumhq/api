@@ -580,3 +580,17 @@ describe('plugin schedules', () => {
     expect((await make(w.cookie, { server: rust.short_id, key: 'k3', cron: '5 * * * *' })).value.cron).toBe('5 * * * *')
   })
 })
+
+describe('startup install script', () => {
+  test('servers.startup.get includes the template install script, read only', async () => {
+    const { a, rust } = await setup([...BASE, 'servers.startup'])
+    const r = (await call(a.cookie, 'servers.startup.get', { server: rust.short_id })).data
+    expect(r.value.install).toEqual({ image: 'ghcr.io/imperiumhq/installers:debian', entrypoint: 'bash', script: '#!/bin/bash\nsteamcmd +app_update 258550', readOnly: true })
+    expect(r.value.startup).toBe('./RustDedicated -batchmode')
+    const [bg] = await job([{ method: 'servers.startup.get', params: { server: rust.short_id } }])
+    expect(bg.value.install.script).toContain('steamcmd')
+    await sql`delete from plugins`
+    await install(a.cookie, BASE, { games: ['rust'] })
+    expect((await call(a.cookie, 'servers.startup.get', { server: rust.short_id })).data).toMatchObject({ ok: false, code: 'plugin_permission' })
+  })
+})
