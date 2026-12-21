@@ -66,7 +66,7 @@ The panel can reach the game API in one of two ways:
 5. **Jobs**: modpack install, remote import, git deploy. Each reports progress as a `JobUpdate`.
 6. **Split**: create the child and lower the parent's limits in one step.
 7. **Schedules**: take the `timezone` field the panel already sends (today they run in UTC, and the panel shifts whole-hour offsets, which drift by an hour when daylight saving changes), and add a `delete_files` task.
-8. **Long backups and restores**: answer at once, then report back through `/daemon/servers/:uuid/backups/:backup`. Today the panel waits on the 30 second timeout.
+8. ✅ **Long backups and restores**: `?background=true` answers at once with a job, and the panel polls `tasks/{id}`. Older nodes still answer when the work is done.
 9. **Game admin**: Rust WebRCON client. FiveM and Garry's Mod use console commands until the companion resources exist.
 
 ## Panel work, in order
