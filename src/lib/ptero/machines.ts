@@ -76,6 +76,11 @@ async function byNodeKey(given: string): Promise<Takeover | null> {
   return real && hash(real) === hash(m[2]!) ? (rest as Takeover) : null
 }
 
+export async function byNode(nodeId: string): Promise<Takeover | null> {
+  const [t] = await sql`select t.node_id::text, n.uuid::text, n.name, n.fqdn, t.state, t.servers, t.created_by::text from ptero_takeovers t join nodes n on n.id = t.node_id where t.node_id = ${nodeId}`
+  return (t as Takeover | undefined) ?? null
+}
+
 export async function byToken(header: string | undefined, opts: { late?: boolean } = {}): Promise<Takeover> {
   const denied = () => new ApiError(401, 'takeover_token', 'That token is wrong or too old. Open the import in the panel and copy the command again.')
   if (!header?.startsWith('Bearer ')) throw denied()

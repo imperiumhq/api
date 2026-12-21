@@ -320,6 +320,7 @@ export const daemonLink = [
   r('POST', '/daemon/sftp/auth', 'public', 'panel'),
   r('POST', '/daemon/sftp/check', 'public', 'panel'),
   r('POST', '/daemon/servers/:uuid/transfer', 'public', 'panel'),
+  r('POST', '/daemon/takeover', 'public', 'panel'),
 ]
 
 export const demo = [

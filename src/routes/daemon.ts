@@ -8,6 +8,7 @@ import { sql, type Sql } from '../lib/db'
 import { ApiError, bad, body, notFound, str } from '../lib/http'
 import { deliverSchedules, resendSchedules } from '../lib/schedules'
 import { onNode, toldBefore } from '../lib/moves'
+import { byNode, report } from '../lib/ptero/machines'
 import { unreserved } from '../lib/nodes'
 import { sendSpec, specs } from '../lib/spec'
 import { daemonFor } from '../daemon/client'
@@ -310,6 +311,13 @@ export async function finishTransfer(toNode: string, uuid: string, ok: boolean, 
   if (synced) await deliverSchedules(toNode).catch(() => {})
   return { ...done, synced }
 }
+
+link.post('/daemon/takeover', async (c) => {
+  const t = await byNode(c.get('node').id)
+  if (!t) throw notFound('Takeover')
+  await report(t, await body(c))
+  return c.json({ ok: true })
+})
 
 link.route('/', reports)
 link.route('/', sftp)
