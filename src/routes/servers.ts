@@ -32,6 +32,7 @@ import { relayUrl } from '../lib/relay'
 import { saveSubdomain, subdomainChoice } from './settings/network'
 import { audit } from './admin/common'
 import { adminGrant } from '../lib/roles'
+import { keyAllows } from '../lib/scopes'
 import { emit } from '../plugins/events'
 
 export const servers = new Hono()
@@ -41,7 +42,8 @@ type Signal = (typeof signals)[number]
 
 servers.get('/servers', async (c) => {
   const u = me(c)
-  const all = u.admin && c.req.query('all') === '1'
+  const auth = c.get('auth')!
+  const all = u.admin && c.req.query('all') === '1' && (keyAllows(auth, 'admin.servers') || keyAllows(auth, 'console.read'))
   const rows = await cardRows(u.id, { all })
   const isLive = c.req.query('live') === '1'
   const [live, usage] = isLive ? await Promise.all([livePower(rows), liveUsage(rows.map((r) => r.pk))]) : [new Map(), new Map()]
@@ -145,6 +147,7 @@ function allocationIds(v: unknown) {
 
 servers.post('/servers', async (c) => {
   const u = me(c)
+  if (!keyAllows(c.get('auth')!, 'admin.servers')) throw forbidden('This API key cannot create servers.')
   const staff = u.admin || (!!u.adminRoleId && (await adminGrant(u.adminRoleId, 'admin.servers')))
   const creation = await setting('creation')
   if (!staff && creation !== 'anyone') throw forbidden('Only admins can create servers on this panel.')
