@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import type { ContentKind, ContentSource } from '../../contract/types'
 import { daemonFor, type Daemon } from '../daemon/client'
-import { sql } from '../lib/db'
+import { sql, type Sql } from '../lib/db'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../lib/http'
 import { pushSpec } from '../lib/spec'
 import { STATE_VARS, syncStateVars } from '../lib/state-vars'
@@ -16,7 +16,9 @@ import * as steam from '../lib/sources/steam'
 import * as umod from '../lib/sources/umod'
 import { buildsFor, gameVersion, isSupported, versionsFor } from '../lib/sources/versions'
 import { runWork } from '../daemon/tasks'
-import { createBackup } from './backups'
+import { roomForBackup } from '../lib/backups'
+import { backupFor, mustBeOff, namesIn, putAway, startInstall, stillOff } from '../lib/swap'
+import { claim, ensureFree, type Work } from '../lib/work'
 import { imageList } from '../lib/eggs'
 
 export const content = new Hono()
@@ -368,6 +370,7 @@ content.get('/servers/:id/content', async (c) => {
 
 content.post('/servers/:id/content', async (c) => {
   const a = await access(c, 'content.install')
+  await ensureFree(a.server.id)
   const b = await body(c)
   const kind = str(b.kind, 'kind') as ContentKind
   if (!KINDS.includes(kind) || kind === 'modpack') throw bad(kind === 'modpack' ? 'Install modpacks with the modpack endpoint.' : `kind must be one of ${KINDS.join(', ')}.`, 'kind')
@@ -418,6 +421,7 @@ content.post('/servers/:id/content', async (c) => {
 
 content.patch('/servers/:id/content/:item', async (c) => {
   const a = await access(c, 'content.install')
+  await ensureFree(a.server.id)
   const r = await rowOf(a, c.req.param('item'))
   const b = await body(c)
   if (b.enabled === undefined && b.versionId === undefined) throw bad('Send enabled or versionId.', 'enabled')
@@ -465,6 +469,7 @@ content.patch('/servers/:id/content/:item', async (c) => {
 
 content.delete('/servers/:id/content/:item', async (c) => {
   const a = await access(c, 'content.remove')
+  await ensureFree(a.server.id)
   const r = await rowOf(a, c.req.param('item'))
   const b = await body(c)
   const force = b.force === undefined ? c.req.query('force') === '1' || c.req.query('force') === 'true' : bool(b.force, 'force')
@@ -493,15 +498,6 @@ content.post('/servers/:id/content/updates', async (c) => {
   })
   return c.json({ checked: rows.length, items })
 })
-
-async function backup(a: Access) {
-  try {
-    await createBackup(a, { name: 'Before modpack install', wait: true, anyLimit: true })
-  } catch (e) {
-    if (e instanceof ApiError && e.status === 409) throw e
-    throw new ApiError(502, 'backup_failed', 'The backup before the install failed, so nothing was changed.')
-  }
-}
 
 const packUrlOk = (u: string) => {
   try {
@@ -534,7 +530,7 @@ async function applyOverrides(a: Access, d: Daemon, url: string, names: string[]
         existing = Array.isArray(listed) ? listed : (listed?.data ?? [])
       } catch {}
       const clash = files.filter((f) => existing.some((e) => e.name === f))
-      if (clash.length) await d.call('POST', at(a, 'files/delete'), { root: dir || '/', files: clash })
+      await putAway(d, a, dir || '/', clash)
       if (dir) await ensureDir(d, a, dir, made)
     }
     await d.call('PUT', at(a, 'files/rename'), { root: '/', files: targets })
@@ -562,18 +558,44 @@ content.post('/servers/:id/content/modpack', async (c) => {
   if (v.project_id !== project.id) throw bad('That version belongs to a different project.', 'versionId')
   const f = v.files.find((x) => x.primary && x.filename.endsWith('.mrpack')) ?? v.files.find((x) => x.filename.endsWith('.mrpack'))
   if (!f || !packUrlOk(f.url)) throw new ApiError(422, 'no_file', `${project.title} ${v.version_number} has no modpack file.`)
-  const bytes = await getBytes('Modrinth', f.url, 200 * 1024 * 1024)
+  const w = await claim(a, { kind: 'modpack', subject: project.title, steps: ['pack', ...(backupFirst ? ['backup'] : []), ...(clean ? ['files'] : []), 'download', 'configs'] })
+  try {
+    await mustBeOff(a, 'Stop the server before installing a modpack.')
+  } catch (e) {
+    await w.drop()
+    throw e
+  }
+  w.run(() => installPack(a, w, { project, v, url: f.url, backupFirst, clean }))
+  return c.json(
+    {
+      task: w.id,
+      state: 'running',
+      item: null,
+      installed: 0,
+      skipped: 0,
+      skippedFiles: [],
+      failed: [],
+      overrides: 0,
+      warnings: ['The pack is still being installed. This can take a few minutes, so do not start the server yet.'],
+      software: null,
+      version: null,
+      loader: null,
+    },
+    202,
+  )
+})
+
+type PackJob = { project: { id: string; title: string }; v: { id: string; version_number: string }; url: string; backupFirst: boolean; clean: boolean }
+
+async function installPack(a: Access, w: Work, p: PackJob) {
+  const bytes = await getBytes('Modrinth', p.url, 200 * 1024 * 1024)
   const { index, overrides } = readPack(bytes)
   const { keep, skipped } = serverFiles(index)
   const d = await daemon(a)
-  if (backupFirst) await backup(a)
-  if (clean) {
-    const old = (await sql`select ${cols} from content_installs where server_id = ${a.server.id} and (kind = 'modpack' or kind = 'mod')`) as Row[]
-    for (const r of old) {
-      for (const p of r.kind === 'modpack' ? (r.files ?? []) : [r.path]) if (p) await removeFile(d, a, p)
-    }
-    await sql`delete from content_installs where server_id = ${a.server.id} and (kind = 'modpack' or kind = 'mod')`
-  }
+  const backup = p.backupFirst ? await backupFor(a, w, 'Before modpack install') : null
+  if (p.clean) await removeOldMods(a, d, w)
+  await w.step('download')
+  await stillOff(a)
   const made = new Set<string>()
   const installed: string[] = []
   const failed: { path: string; error: string }[] = []
@@ -589,35 +611,53 @@ content.post('/servers/:id/content/modpack', async (c) => {
       failed.push({ path: x.path, error: e instanceof Error ? e.message : 'failed' })
     }
   })
-  const o = await applyOverrides(a, d, f.url, overrides, made)
+  await w.step('configs')
+  await stillOff(a)
+  const o = await applyOverrides(a, d, p.url, overrides, made)
   const loader = loaderOf(index.dependencies ?? {})
-  const name = typeof index.name === 'string' && index.name ? index.name.slice(0, 128) : project.title
+  const name = typeof index.name === 'string' && index.name ? index.name.slice(0, 128) : p.project.title
+  await w.step('configs')
   const row = await sql.begin(async (tx) => {
     await tx`delete from content_installs where server_id = ${a.server.id} and kind = 'modpack'`
     const [r] = await tx`
       insert into content_installs (server_id, kind, source, project_id, version_id, version_name, name, path, files, installed_by)
-      values (${a.server.id}, 'modpack', 'modrinth', ${project.id}, ${v.id}, ${v.version_number}, ${name}, '', ${[...installed, ...o.moved]}::text[], ${a.user.id})
+      values (${a.server.id}, 'modpack', 'modrinth', ${p.project.id}, ${p.v.id}, ${p.v.version_number}, ${name}, '', ${[...installed, ...o.moved]}::text[], ${a.user.id})
       returning ${cols}`
     if (loader.software && loader.version) await tx`update servers set software = ${loader.software}, version = ${loader.version}, updated_at = now() where id = ${a.server.id}`
     return r
   })
-  await log(a, 'content.modpack', name, { version: v.version_number, installed: installed.length, skipped: skipped.length, failed: failed.length, software: loader.software, gameVersion: loader.version })
-  return c.json(
-    {
-      item: out(row as Row, { id: v.id, name: v.version_number }),
-      installed: installed.length,
-      skipped: skipped.length,
-      skippedFiles: skipped,
-      failed,
-      overrides: o.moved.length,
-      warnings: o.warning ? [o.warning] : [],
-      software: loader.software,
-      version: loader.version,
-      loader: loader.loader,
-    },
-    201,
-  )
-})
+  await w.done({
+    item: out(row as Row, { id: p.v.id, name: p.v.version_number }),
+    installed: installed.length,
+    skipped: skipped.length,
+    skippedFiles: skipped,
+    failed,
+    overrides: o.moved.length,
+    warnings: o.warning ? [o.warning] : [],
+    software: loader.software,
+    version: loader.version,
+    loader: loader.loader,
+    backup,
+  })
+  await log(a, 'content.modpack', name, { version: p.v.version_number, installed: installed.length, skipped: skipped.length, failed: failed.length, software: loader.software, gameVersion: loader.version })
+}
+
+async function removeOldMods(a: Access, d: Daemon, w: Work) {
+  await w.step('files')
+  await stillOff(a)
+  const old = (await sql`select ${cols} from content_installs where server_id = ${a.server.id} and (kind = 'modpack' or kind = 'mod')`) as Row[]
+  const byDir = new Map<string, Set<string>>()
+  for (const p of old.flatMap((r) => (r.kind === 'modpack' ? (r.files ?? []) : [r.path])).filter(Boolean)) byDir.set(dirOf(p), (byDir.get(dirOf(p)) ?? new Set()).add(baseOf(p)))
+  await w.step('files', byDir.size > 0)
+  for (const [dir, names] of byDir) {
+    const there = await namesIn(d, a, dir || '/').catch((e) => {
+      if (e instanceof ApiError && e.status !== 503) return []
+      throw e
+    })
+    await putAway(d, a, dir || '/', there.filter((n) => names.has(n)))
+  }
+  await sql`delete from content_installs where server_id = ${a.server.id} and (kind = 'modpack' or kind = 'mod')`
+}
 
 content.get('/servers/:id/content/search', async (c) => {
   await access(c, 'content.read')
@@ -676,6 +716,7 @@ content.put('/servers/:id/content/workshop/order', async (c) => {
 
 content.post('/servers/:id/content/workshop/apply', async (c) => {
   const a = await access(c, 'content.install')
+  await ensureFree(a.server.id)
   const rows = (await sql`select ${cols} from content_installs where server_id = ${a.server.id} and kind = 'workshop' and enabled order by sort, id`) as Row[]
   const ids = rows.map((r) => r.project_id).filter(steam.isWorkshopId)
   const text = ids.map((id) => `resource.AddWorkshop("${id}")`).join('\n') + (ids.length ? '\n' : '')
@@ -743,34 +784,39 @@ content.post('/servers/:id/versions', async (c) => {
   const bVar = BUILD_VARS.map((e) => vars.find((x) => x.env === e)).find(Boolean)
   const changed: Record<string, string> = { [vVar.env]: version }
   if (bVar) changed[bVar.env] = build ?? 'latest'
-  const d = await daemon(a)
-  let backup: string | null = null
-  if (backupFirst) {
-    try {
-      backup = (await createBackup(a, { name: `Before ${target ? `${target.name} ` : ''}${version}`, locked: true, wait: true })).id
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 409) throw e
-      throw new ApiError(e instanceof ApiError && e.status === 503 ? 503 : 502, 'backup_failed', `The backup before the change failed, so nothing was changed. ${e instanceof Error ? e.message : ''}`.trim())
-    }
+  const w = await claim(a, { kind: 'version', subject: `${target ? target.name : software} ${version}`, steps: [...(backupFirst ? ['backup'] : []), 'switch', 'install'] })
+  try {
+    await mustBeOff(a, 'Stop the server before changing its version.')
+    if (backupFirst) await roomForBackup(a)
+  } catch (e) {
+    await w.drop()
+    throw e
   }
-  await sql.begin(async (tx) => {
-    if (target) {
-      const old = await tx`select v.env, sv.value from server_variables sv join template_variables v on v.id = sv.variable_id where sv.server_id = ${a.server.id}`
-      await tx`delete from server_variables where server_id = ${a.server.id}`
-      for (const o of old as { env: string; value: string }[]) {
-        const nv = vars.find((x) => x.env === o.env)
-        if (nv && nv.id !== vVar.id && nv.id !== bVar?.id) await tx`insert into server_variables (server_id, variable_id, value) values (${a.server.id}, ${nv.id}, ${o.value})`
+  const plan = { software, version, build, variables: changed, template: templateId }
+  w.run(async () => {
+    const backup = backupFirst ? await backupFor(a, w, `Before ${target ? `${target.name} ` : ''}${version}`) : null
+    await w.step('switch')
+    await stillOff(a)
+    await sql.begin(async (tx) => {
+      if (target) {
+        const old = await tx`select v.env, sv.value from server_variables sv join template_variables v on v.id = sv.variable_id where sv.server_id = ${a.server.id}`
+        await tx`delete from server_variables where server_id = ${a.server.id}`
+        for (const o of old as { env: string; value: string }[]) {
+          const nv = vars.find((x) => x.env === o.env)
+          if (nv && nv.id !== vVar.id && nv.id !== bVar?.id) await tx`insert into server_variables (server_id, variable_id, value) values (${a.server.id}, ${nv.id}, ${o.value})`
+        }
+        const [cur] = await tx`select image from servers where id = ${a.server.id}`
+        const image = target.images.includes(cur.image) ? cur.image : target.images[0]!
+        await tx`update servers set template_id = ${target.id}, software = ${target.software}, startup = ${target.startup}, image = ${image}, updated_at = now() where id = ${a.server.id}`
       }
-      const [cur] = await tx`select image from servers where id = ${a.server.id}`
-      const image = target.images.includes(cur.image) ? cur.image : target.images[0]!
-      await tx`update servers set template_id = ${target.id}, software = ${target.software}, startup = ${target.startup}, image = ${image}, updated_at = now() where id = ${a.server.id}`
-    }
-    await tx`insert into server_variables (server_id, variable_id, value) values (${a.server.id}, ${vVar.id}, ${version}) on conflict (server_id, variable_id) do update set value = excluded.value`
-    if (bVar) await tx`insert into server_variables (server_id, variable_id, value) values (${a.server.id}, ${bVar.id}, ${build ?? 'latest'}) on conflict (server_id, variable_id) do update set value = excluded.value`
-    await tx`update servers set version = ${version}, updated_at = now() where id = ${a.server.id}`
+      await tx`insert into server_variables (server_id, variable_id, value) values (${a.server.id}, ${vVar.id}, ${version}) on conflict (server_id, variable_id) do update set value = excluded.value`
+      if (bVar) await tx`insert into server_variables (server_id, variable_id, value) values (${a.server.id}, ${bVar.id}, ${build ?? 'latest'}) on conflict (server_id, variable_id) do update set value = excluded.value`
+      await tx`update servers set version = ${version}, updated_at = now() where id = ${a.server.id}`
+      await w.hand('installing', 'install', { ...plan, backup }, tx as unknown as Sql)
+      await pushSpec(a.server.id, tx)
+    })
+    await startInstall(a)
+    await log(a, 'server.version', version, { from: s.version, to: version, build, software, ...(target ? { fromSoftware: s.software, template: target.id } : {}), ...(backup ? { backup } : {}) })
   })
-  await pushSpec(a.server.id)
-  await d.call('POST', at(a, 'reinstall'))
-  await log(a, 'server.version', version, { from: s.version, to: version, build, software, ...(target ? { fromSoftware: s.software, template: target.id } : {}), ...(backup ? { backup } : {}) })
-  return c.json({ software, version, build, variables: changed, template: templateId, backup }, 202)
+  return c.json({ task: w.id, state: 'running', ...plan, backup: null }, 202)
 })
