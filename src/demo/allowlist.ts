@@ -73,6 +73,7 @@ const reads = [
   'GET /admin/mounts',
   'GET /admin/audit',
   'GET /admin/license',
+  'GET /admin/updates',
   'GET /admin/roles',
   'GET /admin/branding',
   'GET /admin/customize',

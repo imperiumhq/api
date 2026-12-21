@@ -15,6 +15,7 @@ import { roles } from './admin/roles'
 import { servers } from './admin/servers'
 import { setup } from './admin/setup'
 import { templates } from './admin/templates'
+import { updates } from './admin/updates'
 import { users } from './admin/users'
 
 export const admin = new Hono()
@@ -38,4 +39,4 @@ admin.use('/admin/*', async (c, next) => {
   await next()
 })
 
-for (const r of [panel, setup, license, branding, customize, roles, users, servers, nodes, templates, resources, plugins]) admin.route('/', r)
+for (const r of [panel, setup, license, branding, customize, roles, users, servers, nodes, templates, resources, plugins, updates]) admin.route('/', r)

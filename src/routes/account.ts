@@ -100,7 +100,7 @@ export async function signInWays(userId: string) {
   return Number(r?.ways ?? 0)
 }
 
-async function checkPassword(userId: string, given: unknown, field = 'password') {
+export async function checkPassword(userId: string, given: unknown, field = 'password') {
   const [u] = await sql`select password_hash from users where id = ${userId}`
   if (!u?.password_hash) throw bad('Set a password for your account first.', field)
   if (typeof given !== 'string' || given === '') throw bad('Enter your current password.', field)
