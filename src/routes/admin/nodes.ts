@@ -11,8 +11,8 @@ import { actsAsAdmin } from '../../lib/scopes'
 import { provenAt } from '../../daemon/address'
 import { daemonFor } from '../../daemon/client'
 import { isDemo } from '../../demo/mode'
-import { connectionOf, fingerprintOf, onThisMachine } from '../../daemon/place'
-import { changeKey, forgetSecure, troubleOf } from '../../daemon/secure'
+import { connectionOf, fingerprintOf, openPanel } from '../../daemon/place'
+import { changeKey, forgetSecure, takeOffered, troubleOf } from '../../daemon/secure'
 import { LIVE_TIMEOUT_MS } from '../../lib/server-view'
 import { deliverSpecs, queueSpecs } from '../../lib/spec'
 import { audit, idParam, iso, isObj, list, optId } from './common'
@@ -58,12 +58,29 @@ const nodeRow = (n: any, u?: { memory: number; disk: number; servers: number }, 
 function connection(n: any) {
   const state = connectionOf(n.api_url, n.tls_cert)
   if (!state || !n.linked || isDemo()) return null
-  const trouble = troubleOf(n.id)
-  const why = state === 'encrypted' ? (trouble === 'certificate' ? trouble : null) : state === 'open' ? (trouble ?? (featuresOf(n.facts)?.includes('tls') ? 'soon' : 'old_daemon')) : null
-  return { state, why, fingerprint: n.tls_cert ? fingerprintOf(n.tls_cert) : null, since: iso(n.encrypted_at), keyChangedAt: iso(n.key_changed_at) }
+  const why = state === 'encrypted' ? pinnedWhy(n) : state === 'open' ? openWhy(n) : null
+  return {
+    state,
+    why,
+    offered: n.tls_offered ? { fingerprint: fingerprintOf(n.tls_offered), at: iso(n.tls_offered_at) } : null,
+    proven: state === 'open' && n.tls_seen_at !== null,
+    plainAllowed: n.plain_allowed === true,
+    keyFixed: n.key_fixed === true,
+    fingerprint: n.tls_cert ? fingerprintOf(n.tls_cert) : null,
+    since: iso(n.encrypted_at),
+    keyChangedAt: iso(n.key_changed_at),
+  }
 }
 
-const openPanel = (url: string) => /^http:/i.test(url) && !onThisMachine(url)
+const pinnedWhy = (n: any) => (n.tls_offered ? 'offered' : troubleOf(n.id) === 'certificate' ? 'certificate' : null)
+
+function openWhy(n: any) {
+  const trouble = troubleOf(n.id)
+  if (trouble === 'changed_answer') return trouble
+  if (n.tls_seen_at) return trouble === 'no_answer' ? trouble : 'blocked'
+  if (!featuresOf(n.facts)?.includes('tls')) return trouble ?? 'old_daemon'
+  return trouble === 'old_daemon' ? 'hidden' : (trouble ?? 'soon')
+}
 
 function plainHttp(url: string | null) {
   if (!url) return false
@@ -79,7 +96,7 @@ function plainHttp(url: string | null) {
 const select = (id: string | null) => sql`
   select n.id::text, n.uuid::text, n.name, n.fqdn, n.location_id::text, l.short as location_short, l.name as location_name, n.public, n.maintenance,
     n.token_enc is not null as linked, n.api_url, n.daemon_version, n.last_seen_at, n.last_seen_at > now() - ${ONLINE}::interval as online,
-    n.memory_mib, n.memory_over, n.disk_mib, n.disk_over, n.cpu_threads, n.facts, n.created_at, n.sftp_port, n.offline_since, n.tls_cert, n.encrypted_at, n.key_changed_at,
+    n.memory_mib, n.memory_over, n.disk_mib, n.disk_over, n.cpu_threads, n.facts, n.created_at, n.sftp_port, n.offline_since, n.tls_cert, n.encrypted_at, n.key_changed_at, n.tls_seen_at, n.plain_allowed, n.tls_offered, n.tls_offered_at, n.key_fixed,
     ((select count(*) from servers s where s.node_id = n.id and s.spec_dirty_at is not null) + (select count(*) from node_removals x where x.node_id = n.id))::int as waiting
   from nodes n left join locations l on l.id = n.location_id
   where (${id}::bigint is null or n.id = ${id}::bigint) order by n.name`
@@ -409,6 +426,31 @@ nodes.post('/admin/nodes/:node/key', async (c) => {
   if (!n.linked) throw conflict(`${n.name} has not finished connecting yet.`)
   await changeKey(id, true)
   await audit(c, 'nodes.key_changed', n.name, undefined, {})
+  return c.json(await one(id))
+})
+
+nodes.post('/admin/nodes/:node/certificate', async (c) => {
+  requireAdmin(c)
+  const id = idParam(c, 'node', 'Node')
+  const b = await body(c)
+  const fingerprint = str(b.fingerprint, 'fingerprint', { max: 64 })
+  const n = await one(id)
+  await confirmed(c, b, 'nodes')
+  const { was } = await takeOffered(id, fingerprint)
+  await audit(c, 'nodes.certificate_accepted', n.name, { fingerprint: was }, { fingerprint })
+  return c.json(await one(id))
+})
+
+nodes.put('/admin/nodes/:node/plain-http', async (c) => {
+  requireAdmin(c)
+  if (!actsAsAdmin(c.get('auth')!)) throw forbidden('Only full admins can do that.')
+  const id = idParam(c, 'node', 'Node')
+  const allowed = bool((await body(c)).allowed, 'allowed')
+  const n = await one(id)
+  if (n.connection?.state !== 'open') throw conflict('The panel does not use http for this node.')
+  await sql`update nodes set plain_allowed = ${allowed} where id = ${id} and tls_cert is null`
+  forgetSecure(id)
+  await audit(c, allowed ? 'nodes.plain_http_allowed' : 'nodes.plain_http_refused', n.name, undefined, { allowed })
   return c.json(await one(id))
 })
 

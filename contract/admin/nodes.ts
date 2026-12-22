@@ -16,6 +16,8 @@ export const nodes = [
   r('GET', '/admin/nodes/:node/history', 'admin.nodes.read'),
   r('GET', '/admin/nodes/:node/logs', 'admin.nodes.read', 'daemon', 'GET /api/system/logs'),
   r('POST', '/admin/nodes/:node/key', 'admin.nodes.edit', 'both', 'POST /api/system/secure'),
+  r('POST', '/admin/nodes/:node/certificate', 'admin'),
+  r('PUT', '/admin/nodes/:node/plain-http', 'admin'),
   r('PUT', '/admin/nodes/:node/sftp-passwords', 'admin', 'both', 'PUT /api/system/sftp-passwords'),
   r('POST', '/admin/nodes/:node/sync', 'admin.nodes.edit', 'both', 'PUT /api/servers/{uuid}'),
   r('GET', '/admin/locations', 'admin.nodes.read'),
