@@ -247,7 +247,8 @@ nodes.patch('/admin/nodes/:node', async (c) => {
       if (!now) throw notFound('Node')
       const same = moved ? now.api_url === moved.was && now.tls_cert === moved.wasCert && !!now.token_enc && Buffer.from(now.token_enc).equals(moved.key) : !now.token_enc || now.api_url === i.apiUrl
       if (!same) throw conflict('The connection to this node changed in the meantime. Look at it again.')
-      if (moved && moved.cert !== moved.wasCert) await tx`update nodes set tls_cert = ${moved.cert}, encrypted_at = now() where id = ${id}`
+      if (moved && moved.cert !== moved.wasCert) await tx`update nodes set tls_cert = ${moved.cert}, encrypted_at = now(), tls_seen_at = coalesce(tls_seen_at, now()) where id = ${id}`
+      if (moved) await tx`update nodes set tls_offered = null, tls_offered_at = null where id = ${id}`
     }
     await tx`update nodes set
       name = coalesce(${i.name ?? null}, name),

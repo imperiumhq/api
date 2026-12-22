@@ -114,8 +114,10 @@ test('an encrypted node only moves to where its certificate is', async () => {
   await away.swap(two)
   expect((await move(w, away.url)).data.error.code).toBe('node_unproven')
   expect(keysSeen(away)).toHaveLength(0)
+  await sql`update nodes set tls_offered = ${two.cert}, tls_offered_at = now() where id = ${w.node}`
   await away.swap(one)
   expect((await move(w, away.url)).status).toBe(200)
+  expect((await sql`select tls_offered from nodes where id = ${w.node}`)[0].tls_offered).toBeNull()
   expect(await saved(w.node)).toMatchObject({ api_url: `https://0.0.0.0:${away.port}`, tls_cert: one.cert })
   expect(keysSeen(away)).toHaveLength(0)
 })
