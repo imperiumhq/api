@@ -73,7 +73,7 @@ class Runner {
     await this.each('nodes', p.nodes, (x) => x.name, (x) => this.node(x))
     await this.each('templates', p.eggs, (x) => x.name, (x) => this.template(x))
     await this.each('users', p.users, (x) => x.username, (x) => this.user(x))
-    await this.sshKeys()
+    this.count('keys', 'same', p.keys.filter((k) => p.users.some((u) => u.id === k.user && u.match)).length)
     await this.each('hosts', p.hosts, (x) => x.name, (x) => this.host(x))
     await this.each('mounts', p.mounts, (x) => x.mount.name, (x) => this.mount(x))
     await this.each('servers', p.servers, (x) => x.row.name, (x) => this.server(x))
@@ -168,37 +168,27 @@ class Runner {
   }
 
   private async user(u: PlanUser) {
-    const mark = print([u.email, u.name, u.password, u.totp, u.admin, u.suspended])
-    const link = this.old('user', u.ref)
     if (u.match) {
       this.ids.users.set(u.id, u.match)
-      if (!link) await this.link(sql, 'user', u.ref, u.match, false, mark)
-      if (!link?.created || link.print === mark) return 'same' as const
+      if (this.old('user', u.ref)?.target !== u.match) await this.link(sql, 'user', u.ref, u.match, false)
+      return 'same' as const
     }
     const totp = u.totp ? await seal(u.totp) : null
     await sql.begin(async (tx) => {
       const db = tx as unknown as Sql
-      if (u.match) {
-        const [other] = await tx`select 1 from users where email = ${u.email}::citext and id <> ${u.match}`
-        await tx`update users set email = case when ${!!other} then email else ${u.email}::citext end, name = ${pgText(u.name)}, password_hash = coalesce(${u.password}, password_hash), totp_secret = ${totp}, totp_enabled_at = case when ${!!totp} then coalesce(totp_enabled_at, now()) end,
-          admin = ${u.admin}, suspended_at = ${u.suspended}, updated_at = now() where id = ${u.match}`
-        await this.link(db, 'user', u.ref, u.match, true, mark)
-        return
-      }
       const [r] = await tx`insert into users (uuid, username, email, email_verified_at, name, password_hash, admin, suspended_at, totp_secret, totp_enabled_at, locale, time_zone, created_at)
         values (${u.uuid}::uuid, ${u.username}, ${u.email}, now(), ${pgText(u.name)}, ${u.password}, ${u.admin}, ${u.suspended}, ${totp}, ${totp ? new Date() : null}, ${u.locale}, ${u.timeZone}, ${u.created ?? new Date()}) returning id::text`
-      await this.link(db, 'user', u.ref, r.id, true, mark)
+      await this.link(db, 'user', u.ref, r.id, true)
+      await this.sshKeys(db, u.id, r.id)
       this.ids.users.set(u.id, r.id)
     })
-    return u.match ? ('updated' as const) : ('created' as const)
+    return 'created' as const
   }
 
-  private async sshKeys() {
-    for (const k of this.plan.keys) {
-      const user = this.ids.users.get(k.user)
-      if (!user) continue
-      const [r] = await sql`insert into ssh_keys (user_id, name, fingerprint, public_key) values (${user}, ${pgText(k.name)}, ${k.fingerprint}, ${k.publicKey}) on conflict (user_id, fingerprint) do nothing returning id::text`
-      if (r) await this.link(sql, 'ssh_key', k.ref, r.id, true)
+  private async sshKeys(tx: Sql, from: string, user: string) {
+    for (const k of this.plan.keys.filter((x) => x.user === from)) {
+      const [r] = await tx`insert into ssh_keys (user_id, name, fingerprint, public_key) values (${user}, ${pgText(k.name)}, ${k.fingerprint}, ${k.publicKey}) on conflict (user_id, fingerprint) do nothing returning id::text`
+      if (r) await this.link(tx, 'ssh_key', k.ref, r.id, true)
       this.count('keys', r ? 'created' : 'same')
     }
   }

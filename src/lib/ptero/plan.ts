@@ -220,10 +220,12 @@ export function planImport(t: Tables, keys: OldKeys | null, choice: Choice, now:
       created: when(u.created_at),
       renamed: !match && name !== given,
     })
-    if (match && !link?.created) p.add('note', 'users', 'Some people already have an account here', 'Their servers are added to the account they have in Imperium. Its password, sign-in and rights stay as they are.', `${given} (${email})`)
+    if (match && !link?.created) p.add('note', 'users', 'Some people already have an account here', 'Their servers are added to the account they have in Imperium. Its password, sign-in, SSH keys and rights stay as they are.', `${given} (${email})`)
+    else if (match) p.add('note', 'users', 'People from an earlier sync keep their account', 'What changed in the old panel since then, like a password, two-step sign-in, a name or rights, does not come over any more.', given)
     else if (!match && name !== given) p.add('warn', 'users', 'Some people get another username', 'The name is taken or too long here. They sign in with the new name or their email address, and their SFTP name changes too.', `${given} becomes ${name}`)
     if (!match && lost) p.add('warn', 'users', 'Some people have to set a new password', `They use two-step sign-in, and its secret could not be read. So that nobody gets in with only a password, they set a new one with Forgot password.`, `${given} (${email})`)
     else if (!match && !hash) p.add('note', 'users', 'Some accounts come without a password', 'The source does not hold their password. They set one with Forgot password, so set up email first.', `${given} (${email})`)
+    if (!match) p.add('note', 'users', 'Email addresses count as confirmed', 'Pterodactyl never asks people to confirm theirs, so check the addresses of new accounts you do not know.', `${given} (${email})`)
     if (!match && totp) p.add('note', 'users', 'Two-step recovery codes stay behind', 'Their authenticator app keeps working. They can make new recovery codes in their account.', `${given}`)
   }
   found.users = (t.users ?? []).length

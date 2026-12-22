@@ -34,7 +34,7 @@ const SERVER = 'aaaaaaaa-0000-4000-8000-000000000001'
 const OTHER = 'bbbbbbbb-0000-4000-8000-000000000002'
 const NODE = U(500)
 
-type Changes = { name?: string; memory?: number; second?: boolean; memberRights?: string }
+type Changes = { person?: string; key?: string; name?: string; memory?: number; second?: boolean; memberRights?: string }
 
 async function dump(change: Changes = {}) {
   const php = (await Bun.password.hash('old-password', { algorithm: 'bcrypt', cost: 4 })).replace(/^\$2b\$/, '$2y$')
@@ -53,9 +53,9 @@ async function dump(change: Changes = {}) {
     table('egg_variables', ['id', 'egg_id', 'name', 'description', 'env_variable', 'default_value', 'user_viewable', 'user_editable', 'rules'], [[1, 1, 'Jar', '', 'SERVER_JARFILE', 'server.jar', 1, 1, 'required|string']]),
     table('users', ['id', 'external_id', 'uuid', 'username', 'email', 'name_first', 'name_last', 'password', 'language', 'root_admin', 'use_totp', 'totp_secret', 'created_at'], [
       [1, null, U(1), 'steve', 'steve@example.com', 'Steve', 'M', php, 'en', 1, 0, null, '2024-01-01 10:00:00'],
-      [2, null, U(2), 'alex', 'alex@example.com', 'Alex', '', php, 'de', 0, 1, sealed('JBSWY3DPEHPK3PXP'), '2024-01-01 10:00:00'],
+      [2, null, U(2), 'alex', 'alex@example.com', change.person ?? 'Alex', '', php, 'de', 0, 1, sealed('JBSWY3DPEHPK3PXP'), '2024-01-01 10:00:00'],
     ]),
-    table('user_ssh_keys', ['id', 'user_id', 'name', 'fingerprint', 'public_key', 'deleted_at'], []),
+    table('user_ssh_keys', ['id', 'user_id', 'name', 'fingerprint', 'public_key', 'deleted_at'], change.key ? [[1, 2, 'laptop', 'x', change.key, null]] : []),
     table('servers', ['id', 'uuid', 'uuidShort', 'node_id', 'name', 'description', 'status', 'memory', 'swap', 'disk', 'io', 'cpu', 'threads', 'oom_disabled', 'owner_id', 'allocation_id', 'nest_id', 'egg_id', 'startup', 'image', 'database_limit', 'allocation_limit', 'backup_limit', 'created_at'], servers),
     table('server_variables', ['id', 'server_id', 'variable_id', 'variable_value'], [[1, 1, 1, 'paper.jar']]),
     table('subusers', ['id', 'user_id', 'server_id', 'permissions'], [[1, 2, 1, change.memberRights ?? '["control.console","file.read","file.sftp"]']]),
@@ -229,6 +229,38 @@ describe('an import', () => {
     expect(u).toEqual({ username: 'mine', admin: false, servers: 1 })
     expect((await api('POST', '/auth/login', { body: { login: 'mine', password: 'my-password' } })).status).toBe(200)
     expect((await sql`select username::text from users where email = 'alex@example.com' and uuid = ${U(2)}::uuid`)[0].username).toBe('alex-2')
+  })
+
+  test('leaves people from an earlier sync as they are here', async () => {
+    const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE21jont6stL2KuNatVZ3cA47mdUK+nOto7Ke/azCqjb me@laptop'
+    const r = await ready({ key })
+    await run(r.cookie)
+    const [alex] = await sql`select id::text, password_hash, totp_secret from users where uuid = ${U(2)}::uuid`
+    expect(alex.totp_secret).not.toBeNull()
+    expect(await count('ssh_keys')).toBe(1)
+    await sql`update users set password_hash = 'changed here', admin = true, suspended_at = now(), email = 'moved@example.com' where id = ${alex.id}`
+    await sql`delete from ssh_keys`
+    const look = async () => (await sql`select password_hash, totp_secret, totp_enabled_at, admin, suspended_at, email::text, name from users where id = ${alex.id}`)[0]
+    const before = await look()
+
+    await upload(r.cookie, await dump({ person: 'Alexander', key }))
+    const next = await run(r.cookie)
+    expect(next.open.report.groups.users).toMatchObject({ created: 0, updated: 0, same: 2 })
+    expect(await look()).toEqual(before)
+    expect(await count('ssh_keys')).toBe(0)
+
+    await sql`update ptero_imports set key_enc = null`
+    await upload(r.cookie, await dump({ person: 'Someone', key }))
+    await run(r.cookie)
+    expect(await look()).toEqual(before)
+  })
+
+  test('never adds an SSH key to an account that was here', async () => {
+    const mine = await user({ username: 'mine', password: 'my-password' })
+    await sql`update users set email = 'alex@example.com' where id = ${mine.id}`
+    const r = await ready({ key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE21jont6stL2KuNatVZ3cA47mdUK+nOto7Ke/azCqjb me@laptop' })
+    await run(r.cookie)
+    expect(await count('ssh_keys')).toBe(0)
   })
 
   test('goes on after the panel restarted in the middle', async () => {
@@ -426,6 +458,42 @@ describe('moving a machine', () => {
     expect((await box(`${NODE}.${paired.data.token}`, 'report', { state: 'rolled_back' })).status).toBe(200)
     expect((await sql`select token_enc, api_url from nodes where id = ${m.node}`)[0]).toEqual({ token_enc: null, api_url: null })
     expect((await api('GET', '/admin/import', { cookie: m.cookie })).data.undoBlocked).toBeNull()
+  })
+})
+
+describe('the command of a machine', () => {
+  const box = (token: string, path: string, body: object = {}) => api('POST', `/import/takeover/${path}`, { headers: { authorization: `Bearer ${token}` }, body })
+
+  async function paired() {
+    const r = await ready()
+    await run(r.cookie)
+    const [n] = await sql`select id::text from nodes where uuid = ${NODE}::uuid`
+    const fresh = async () => /--token=(\S+)/.exec((await api('POST', `/admin/import/machines/${n.id}/takeover`, { cookie: r.cookie, body: {} })).data.takeover)![1]!
+    const token = await fresh()
+    const first = await pair(token)
+    expect(first.status).toBe(201)
+    return { ...r, node: n.id as string, token, fresh }
+  }
+  const pair = (token: string, host = 'node1.example.com') => box(token, 'pair', { wingsUuid: NODE, apiUrl: `http://${host}:8090`, version: '1.0.0' })
+  const address = async (id: string) => (await sql`select api_url from nodes where id = ${id}`)[0].api_url
+
+  test('connects it once, with a short time to try again', async () => {
+    const m = await paired()
+    expect((await pair(m.token)).status).toBe(201)
+    expect(await sql`select 1 from notifications where title like '%connected again'`).toHaveLength(1)
+    await sql`update nodes set paired_at = now() - interval '20 minutes' where id = ${m.node}`
+    expect((await pair(m.token, 'other.example.com')).status).toBe(409)
+    expect(await address(m.node)).toBe('http://node1.example.com:8090')
+    expect((await pair(await m.fresh())).status).toBe(201)
+  })
+
+  test('ends when the machine is done, and never disconnects it', async () => {
+    const m = await paired()
+    expect((await box(m.token, 'report', { state: 'rolled_back' })).status).toBe(401)
+    expect((await box(m.token, 'report', { state: 'rolling_back' })).status).toBe(401)
+    expect((await box(m.token, 'report', { state: 'done', servers: { [SERVER]: { state: 'imperium' } } })).status).toBe(200)
+    for (const path of ['plan', 'pair', 'reach', 'report']) expect((await box(m.token, path, { wingsUuid: NODE, apiUrl: 'http://x.example.com', state: 'rolled_back' })).status).toBe(401)
+    expect(await address(m.node)).toBe('http://node1.example.com:8090')
   })
 })
 
