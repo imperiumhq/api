@@ -271,6 +271,15 @@ nodes.patch('/admin/nodes/:node', async (c) => {
   return c.json(await one(id))
 })
 
+async function noHostsOnly(db: Sql, kind: 'node' | 'location', places: { id: string; name: string }[]) {
+  const ids = sql.array(places.map((p) => p.id), 'INT8')
+  const rows = (await db`select name, node_id::text, location_id::text from database_hosts where ${kind === 'node' ? sql`node_id = any(${ids})` : sql`location_id = any(${ids})`} order by name for update`) as { name: string; node_id: string | null; location_id: string | null }[]
+  if (!rows.length) return
+  const at = kind === 'node' ? rows[0]!.node_id : rows[0]!.location_id
+  const one = rows.length === 1
+  throw new ApiError(409, 'database_hosts', `${one ? 'The database host' : 'The database hosts'} ${rows.map((r) => r.name).join(', ')} only ${one ? 'serves' : 'serve'} ${places.find((p) => p.id === at)?.name ?? 'this place'}. Give ${one ? 'it' : 'them'} another place or remove ${one ? 'it' : 'them'} first, or every node could use ${one ? 'it' : 'them'}.`)
+}
+
 nodes.delete('/admin/nodes/:node', async (c) => {
   requireAdmin(c)
   const id = idParam(c, 'node', 'Node')
@@ -282,6 +291,7 @@ nodes.delete('/admin/nodes/:node', async (c) => {
   const [{ only }] = await sql`select count(*)::int as only from backups where node_id = ${id} and on_node and ok and upload_state is distinct from 'stored'`
   if (only > 0 && !force) throw new ApiError(409, 'only_backups', `${only} backup${only === 1 ? ' of a server that moved away is' : 's of servers that moved away are'} only on ${n.name}. Send ${only === 1 ? 'it' : 'them'} to backup storage first, or remove the node anyway and lose ${only === 1 ? 'it' : 'them'}.`)
   await sql.begin(async (tx) => {
+    await noHostsOnly(tx as unknown as Sql, 'node', [n])
     await tx`delete from nodes where id = ${id}`
     await audit(c, 'nodes.delete', n.name, plain(n), null, tx)
   })
@@ -509,6 +519,7 @@ nodes.put('/admin/locations', async (c) => {
   const busy = gone.find((l: { nodes: number }) => l.nodes > 0)
   if (busy) throw conflict(`${busy.name} still has ${busy.nodes} node${busy.nodes === 1 ? '' : 's'}. Move them first.`)
   await sql.begin(async (tx) => {
+    if (gone.length) await noHostsOnly(tx as unknown as Sql, 'location', gone)
     if (gone.length) await tx`delete from locations where id::text = any(${gone.map((l: { id: string }) => l.id)})`
     for (const l of input) if (l.id) await tx`update locations set short = ${'~' + l.id} where id = ${l.id}`
     for (const l of input) {
@@ -574,6 +585,7 @@ nodes.delete('/admin/locations/:location', async (c) => {
   const l = await location(id)
   if (l.nodes > 0) throw conflict(`${l.name} still has ${l.nodes} node${l.nodes === 1 ? '' : 's'}. Move them first.`)
   await sql.begin(async (tx) => {
+    await noHostsOnly(tx as unknown as Sql, 'location', [l])
     await tx`delete from locations where id = ${id}`
     await audit(c, 'locations.delete', l.name, l, null, tx as unknown as Sql)
   })

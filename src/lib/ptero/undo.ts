@@ -49,12 +49,14 @@ export async function undoImport(r: ImportRow): Promise<{ removed: number; kept:
         } else if (kind === 'ssh_key') gone = await tx`delete from ssh_keys where id = ${l.target} returning 1`
         else if (kind === 'allocation') gone = await tx`delete from allocations where id = ${l.target} and server_id is null returning 1`
         else if (kind === 'node') {
-          const [n] = await tx`select name, token_enc is not null as live, exists (select 1 from servers where node_id = n.id) as used from nodes n where id = ${l.target}`
+          const [n] = await tx`select name, token_enc is not null as live, exists (select 1 from servers where node_id = n.id) as used, exists (select 1 from database_hosts where node_id = n.id) as hosts from nodes n where id = ${l.target}`
           if (n?.used || n?.live) keep = `Node ${n.name}, ${n.live ? 'it is connected' : 'other servers are on it'}`
+          else if (n?.hosts) keep = `Node ${n.name}, a database host belongs to it`
           else gone = await tx`delete from nodes where id = ${l.target} returning 1`
         } else if (kind === 'location') {
-          const [x] = await tx`select name, exists (select 1 from nodes where location_id = l.id) as used from locations l where id = ${l.target}`
+          const [x] = await tx`select name, exists (select 1 from nodes where location_id = l.id) as used, exists (select 1 from database_hosts where location_id = l.id) as hosts from locations l where id = ${l.target}`
           if (x?.used) keep = `Location ${x.name}, a node uses it`
+          else if (x?.hosts) keep = `Location ${x.name}, a database host belongs to it`
           else gone = await tx`delete from locations where id = ${l.target} returning 1`
         } else {
           const [u] = await tx`select username::text, admin, exists (select 1 from servers where owner_id = u.id) as owns, exists (select 1 from server_members where user_id = u.id) as member from users u where id = ${l.target}`
