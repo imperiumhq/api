@@ -185,7 +185,7 @@ account.put('/me/password', async (c) => {
   await sql.begin(async (tx) => {
     await tx`update users set password_hash = ${await Bun.password.hash(next)}, updated_at = now() where id = ${user.id}`
     await tx`delete from sessions where user_id = ${user.id} and id <> ${sessionId}`
-    await tx`delete from email_tokens where user_id = ${user.id} and purpose = 'reset'`
+    await tx`delete from email_tokens where user_id = ${user.id}`
   })
   await audit(c, user.id, 'account.password')
   return c.body(null, 204)

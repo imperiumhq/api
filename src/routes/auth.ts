@@ -381,6 +381,7 @@ auth.post('/auth/reset', async (c) => {
     const [row] = await tx`delete from email_tokens where token_hash = ${hash(t)} and purpose = 'reset' returning user_id::text, expires_at > now() as fresh`
     if (!row?.fresh) return null
     await tx`update users set password_hash = ${pwHash}, email_verified_at = coalesce(email_verified_at, now()), updated_at = now() where id = ${row.user_id}`
+    await tx`delete from email_tokens where user_id = ${row.user_id}`
     if (signOutOthers) await tx`delete from sessions where user_id = ${row.user_id} and id is distinct from ${keep}`
     return row.user_id as string
   })

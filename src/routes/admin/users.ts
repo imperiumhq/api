@@ -124,7 +124,10 @@ users.patch('/admin/users/:user', async (c) => {
       where id = ${id}`
     if (verified) await tx`update users set email_verified_at = coalesce(email_verified_at, now()) where id = ${id}`
     if (email && email !== before.email.toLowerCase()) await tx`delete from email_tokens where user_id = ${id}`
-    if (suspend) await tx`delete from sessions where user_id = ${id}`
+    if (suspend) {
+      await tx`delete from sessions where user_id = ${id}`
+      await tx`delete from email_tokens where user_id = ${id} and purpose in ('change', 'reset')`
+    }
     const [a] = await tx`select username::text, email::text, name, admin, suspended_at is not null as suspended, suspended_reason, email_verified_at is not null as verified, external_id, note from users where id = ${id}`
     const action = suspend ? 'users.suspend' : suspend === false && before.status === 'suspended' ? 'users.unsuspend' : 'users.update'
     await audit(
@@ -201,6 +204,7 @@ users.delete('/admin/users/:user/sessions', async (c) => {
   const current = c.get('auth')?.sessionId ?? null
   const ended = await sql.begin(async (tx) => {
     const gone = await tx`delete from sessions where user_id = ${id} and (${id !== actor.id} or ${current}::text is null or id <> ${current}) returning id`
+    await tx`delete from email_tokens where user_id = ${id} and purpose in ('change', 'reset')`
     await audit(c, 'users.sessions_revoke', before.username, null, { ended: gone.length }, tx)
     return gone.length as number
   })
