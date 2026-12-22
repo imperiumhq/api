@@ -160,6 +160,7 @@ async function moveStage(m: Move): Promise<{ stage: string; error?: string } | n
 }
 
 const MOVE_MAX = 24 * 3600
+const MOVE_GIVE_UP = 7 * MOVE_MAX
 
 export async function followTransfers(db: Sql = sql) {
   const rows = (await db`
@@ -182,7 +183,11 @@ export async function followTransfers(db: Sql = sql) {
     if (at && !['done', 'failed', 'unknown'].includes(at.stage) && m.age < MOVE_MAX) continue
     if (!at && m.age < MOVE_MAX) continue
     const arrived = await onNode(m.to_node, m.uuid)
-    if (arrived === null && m.age < MOVE_MAX) continue
+    if (arrived === null) {
+      if (m.age < MOVE_MAX) continue
+      const still = await onNode(m.from_node, m.uuid)
+      if (!still && m.age < MOVE_GIVE_UP) continue
+    }
     if (arrived) await finishTransfer(m.to_node, m.uuid, true, null)
     else await finishTransfer(m.to_node, m.uuid, false, at?.error?.slice(0, 2000) ?? (at?.stage === 'unknown' ? 'The old node restarted before the move was finished.' : 'The nodes did not finish the move within a day.'))
     settled++

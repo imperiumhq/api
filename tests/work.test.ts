@@ -251,6 +251,25 @@ describe('the jobs', () => {
     expect(await work()).toMatchObject({ state: 'failed', error: 'disk full' })
   })
 
+  test('a move of a day is only called failed when the server is on the old node', async () => {
+    const w = await world()
+    const to = await moving(w)
+    await sql`update server_transfers set started_at = now() - interval '25 hours'`
+    const away = () => {
+      throw new ApiError(503, 'node_offline', 'The node is not answering right now.')
+    }
+    let old: () => unknown = () => []
+    reply('GET /api/servers/[^/]+/transfer', { stage: 'sending' })
+    reply('GET /api/servers', (c: { node: string }) => (c.node === to ? away() : old()))
+    expect(await followTransfers()).toBe(0)
+    old = away
+    expect(await followTransfers()).toBe(0)
+    expect(await status()).toBe('transferring')
+    old = () => [{ uuid: w.server.uuid }]
+    expect(await followTransfers()).toBe(1)
+    expect((await sql`select status, node_id::text from servers`)[0]).toEqual({ status: null, node_id: w.node })
+  })
+
   test('a node that is away does not end a move', async () => {
     const w = await world()
     await moving(w)
