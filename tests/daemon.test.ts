@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { allPermissions } from '../contract/permissions'
 import { hash, seal, token } from '../src/lib/crypto'
-import { resetLimits } from '../src/lib/ratelimit'
+import { resetLimits, strike } from '../src/lib/ratelimit'
 import { sql } from '../src/lib/db'
 import { api, calls, signIn, user, world } from './helpers'
 
@@ -285,6 +285,17 @@ test('sftp auth is rate limited per node and username', async () => {
   expect((await api('POST', '/daemon/sftp/auth', { headers: h, body: { username: 'someone.smp00001', password: 'x' } })).status).toBe(403)
   resetLimits()
   expect((await api('POST', '/daemon/sftp/auth', { headers: h, body: { username: 'owner.smp00001', password: 'owner-pass' } })).status).toBe(200)
+})
+
+test('guessing the password of one account ends whatever address it comes from', async () => {
+  const w = await world()
+  const h = await linked(w.node)
+  await sql`update users set password_hash = ${await Bun.password.hash('owner-pass', { algorithm: 'bcrypt', cost: 4 })} where id = ${w.owner.id}`
+  const ask = (ip: string, password: string) => api('POST', '/daemon/sftp/auth', { headers: h, body: { username: 'owner.smp00001', ip, password } })
+  for (let n = 0; n < 300; n++) strike(`sftp-account:${w.node}:owner`, 3_600_000)
+  expect((await ask('203.0.113.200', 'owner-pass')).status).toBe(429)
+  resetLimits()
+  expect((await ask('203.0.113.200', 'owner-pass')).status).toBe(200)
 })
 
 test('an install result that is sent twice tells the owner once', async () => {

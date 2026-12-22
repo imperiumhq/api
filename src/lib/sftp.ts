@@ -10,6 +10,8 @@ import { clientIp } from './settings'
 const WINDOW_MS = 5 * 60_000
 const PER_NAME = 20
 const PER_ADDRESS = 60
+const ACCOUNT_WINDOW_MS = 60 * 60_000
+const PER_ACCOUNT = 300
 const PER_ADDRESS_KEYS = 300
 const RECHECK_SECS = 60
 
@@ -48,14 +50,16 @@ export async function sftpLogin(nodeId: string, b: Record<string, unknown>) {
   const publicKey = typeof given === 'string' && given.length <= 16_384 ? given : null
   if (!password && !publicKey) throw denied()
   const byName = `sftp:${nodeId}:${`${who.name}.${who.short}`.toLowerCase()}:${ip ?? ''}`
+  const byAccount = `sftp-account:${nodeId}:${who.name.toLowerCase()}`
   const byAddress = `sftp-ip:${nodeId}:${ip ?? ''}`
   const byKeys = `sftp-key:${nodeId}:${ip ?? ''}`
-  if (strikes(byName, WINDOW_MS) >= PER_NAME || (ip && strikes(byAddress, WINDOW_MS) >= PER_ADDRESS) || (probe && ip && strikes(byKeys, WINDOW_MS) >= PER_ADDRESS_KEYS))
+  if (strikes(byName, WINDOW_MS) >= PER_NAME || (password && strikes(byAccount, ACCOUNT_WINDOW_MS) >= PER_ACCOUNT) || (ip && strikes(byAddress, WINDOW_MS) >= PER_ADDRESS) || (probe && ip && strikes(byKeys, WINDOW_MS) >= PER_ADDRESS_KEYS))
     throw new ApiError(429, 'rate_limited', 'Too many attempts. Wait a few minutes and try again.')
   const refuse = () => {
     if (probe) strike(byKeys, WINDOW_MS)
     else {
       strike(byName, WINDOW_MS)
+      if (password) strike(byAccount, ACCOUNT_WINDOW_MS)
       if (ip) strike(byAddress, WINDOW_MS)
     }
     return denied()
