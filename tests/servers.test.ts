@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { sql } from '../src/lib/db'
 import { forgetLive } from '../src/lib/live'
-import { diagnose, share } from '../src/lib/server-view'
+import { diagnose, share, wsPermissions } from '../src/lib/server-view'
 import { api, calls, reply, signIn, user, world } from './helpers'
 
 async function member(serverId: string, permissions: string[]) {
@@ -419,4 +419,9 @@ describe('prompts', () => {
     const m = await member(w.server.id, ['console.read'])
     expect((await api('GET', '/servers/smp00001/prompts', { cookie: m.cookie })).status).toBe(403)
   })
+})
+
+test('install output is only for people who may see the startup values', () => {
+  expect(wsPermissions(['console.read'])).toEqual(['websocket.connect'])
+  expect(wsPermissions(['console.read', 'startup.read'])).toContain('admin.websocket.install')
 })

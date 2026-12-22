@@ -35,7 +35,8 @@ export async function nodePlace(nodeId: string) {
 }
 
 export const wsPermissions = (perms: string[]) => {
-  const out = new Set<string>(['websocket.connect', 'admin.websocket.install'])
+  const out = new Set<string>(['websocket.connect'])
+  if (perms.includes('startup.read')) out.add('admin.websocket.install')
   if (perms.includes('console.send')) out.add('control.console')
   if (perms.includes('power.start')) out.add('control.start')
   if (perms.includes('power.restart')) out.add('control.restart')
