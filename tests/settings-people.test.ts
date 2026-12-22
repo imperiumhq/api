@@ -47,7 +47,7 @@ describe('people', () => {
     const mara = await user({ username: 'mara' })
     const cookie = await signIn(mara.id)
     for (let i = 0; i < 2; i++) await api('POST', '/servers/smp00001/people', { cookie: w.cookie, body: { email: 'mara@example.com', permissions: ['console.read'] } })
-    expect(await sql`select title from notifications where user_id = ${mara.id}`).toMatchObject([{ title: 'You are invited to Survival SMP' }])
+    expect([...(await sql`select title from notifications where user_id = ${mara.id}`)]).toMatchObject([{ title: 'You are invited to Survival SMP' }])
     const mine = await api('GET', '/me/invites', { cookie })
     expect(mine.data).toMatchObject([{ server: 'Survival SMP', by: 'owner', permissions: ['console.read'] }])
     const other = await signIn((await user({ username: 'other' })).id)

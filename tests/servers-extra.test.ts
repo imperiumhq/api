@@ -126,7 +126,7 @@ describe('settings', () => {
 
   test('sftp details use the node address and the sftp port fact', async () => {
     const w = await world()
-    expect((await api('GET', '/servers/smp00001/sftp', { cookie: w.cookie })).data).toEqual({ host: 'fsn1.example.com', port: 2022, username: 'owner.smp00001', fingerprint: null, ready: true, message: null })
+    expect((await api('GET', '/servers/smp00001/sftp', { cookie: w.cookie })).data).toEqual({ host: 'fsn1.example.com', port: 2022, username: 'owner.smp00001', fingerprint: null, ready: true, message: null, passwords: true })
     await sql`update nodes set facts = ${{ sftp_port: 2222 }} where id = ${w.node}`
     expect((await api('GET', '/servers/smp00001/sftp', { cookie: w.cookie })).data.port).toBe(2222)
     const m = await member(w.server.id, ['files.read'])
