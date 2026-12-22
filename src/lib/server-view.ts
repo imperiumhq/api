@@ -10,6 +10,8 @@ import { ApiError, bad, forbidden } from './http'
 import { liveOf, noteStates, powerOf, snapshots } from './live'
 import { keyAllows } from './scopes'
 import type { Access } from './servers'
+import { matches } from './pattern'
+import { parseRules, phpRegex, uncheckable } from './rules'
 
 export function allow(c: Context, a: Access, perm: Permission) {
   const auth = c.get('auth')
@@ -221,28 +223,7 @@ export const share = {
   fetch: (url: string, init: RequestInit): Promise<Response> => fetch(url, init),
 }
 
-function ruleList(rules: string) {
-  const out: string[] = []
-  const re = /regex:(\/.*\/[a-z]*)(?=\||$)/
-  let rest = rules
-  const m = re.exec(rest)
-  if (m) {
-    out.push(`regex:${m[1]}`)
-    rest = rest.slice(0, m.index) + rest.slice(m.index + m[0].length)
-  }
-  for (const r of rest.split('|')) if (r.trim()) out.push(r.trim())
-  return out
-}
-
-function toRegex(src: string) {
-  const m = /^\/(.*)\/([a-z]*)$/.exec(src)
-  if (!m) return null
-  try {
-    return new RegExp(m[1], m[2].replace(/[^imsu]/g, ''))
-  } catch {
-    return null
-  }
-}
+const ruleList = (rules: string) => parseRules(rules).map((r) => (r.args.length ? `${r.name}:${r.args.join(',')}` : r.name))
 
 export function checkRules(input: unknown, rules: string, label: string, field: string): string {
   const list = ruleList(rules)
@@ -269,8 +250,10 @@ export function checkRules(input: unknown, rules: string, label: string, field: 
       if (name === 'max' && size > n) throw bad(numeric ? `${label} must be at most ${n}.` : `${label} must be at most ${n} characters.`, field)
     }
     if (name === 'regex') {
-      const re = toRegex(arg)
-      if (re && !re.test(value)) throw bad(`${label} is not in the right format.`, field)
+      const re = phpRegex(arg)
+      const hit = re && matches(re, value)
+      if (re && hit === null) throw bad(uncheckable(label, value), field)
+      if (hit === false) throw bad(`${label} is not in the right format.`, field)
     }
   }
   return value

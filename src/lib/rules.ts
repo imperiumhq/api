@@ -1,3 +1,5 @@
+import { matches } from './pattern'
+
 export type Rule = { name: string; args: string[] }
 
 export function parseRules(text: string): Rule[] {
@@ -56,6 +58,10 @@ export function phpRegex(source: string): RegExp | null {
     return null
   }
 }
+
+export const VALUE_MAX = 4096
+
+export const uncheckable = (label: string, v: string) => (v.length > VALUE_MAX ? `${label} must be at most ${VALUE_MAX} characters.` : `${label} has a rule that can not be checked safely. An admin has to simplify it in the template.`)
 
 const isInt = (v: string) => /^[+-]?\d+$/.test(v)
 const isNum = (v: string) => /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(v)
@@ -138,7 +144,8 @@ export function check(value: string | null | undefined, rules: string, label: st
       case 'not_regex': {
         const re = phpRegex(a[0] ?? '')
         if (!re) break
-        const hit = re.test(v)
+        const hit = matches(re, v)
+        if (hit === null) return uncheckable(label, v)
         if (r.name === 'regex' && !hit) return `${label} isn't in the right format.`
         if (r.name === 'not_regex' && hit) return `${label} isn't in the right format.`
         break

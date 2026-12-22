@@ -44,6 +44,7 @@ import { saveSubdomain, subdomainChoice } from './settings/network'
 import { audit } from './admin/common'
 import { adminGrant } from '../lib/roles'
 import { keyAllows } from '../lib/scopes'
+import { VALUE_MAX } from '../lib/rules'
 import { emit } from '../plugins/events'
 
 export const servers = new Hono()
@@ -199,6 +200,7 @@ servers.post('/servers', async (c) => {
   for (const v of vars) {
     const editable = v.user_editable || staff
     const value = editable && v.env in input ? input[v.env] : v.default_value
+    if (editable && String(input[v.env] ?? '').length > VALUE_MAX) throw bad(`${v.name} is too long.`, `variables.${v.env}`)
     values.push({ id: v.id, env: v.env, value: checkRules(value, v.rules, v.name, `variables.${v.env}`) })
   }
 
