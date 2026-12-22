@@ -7,8 +7,4 @@ alter table nodes
 
 update nodes set tls_seen_at = encrypted_at where tls_cert is not null;
 
-alter table ptero_takeovers
-  add column token_enc bytea,
-  add column paired_at timestamptz;
-
-update ptero_takeovers t set paired_at = t.changed_at from nodes n where n.id = t.node_id and n.token_enc is not null;
+alter table ptero_takeovers add column token_enc bytea;
