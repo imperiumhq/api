@@ -54,7 +54,7 @@ Without mail set up, verify, reset and invite links are printed to the console s
 | `PANEL_NAME` | Name shown in passkey prompts. Defaults to Imperium. |
 | `NODE_ENV` | `production` stops mail links being logged. `test` keeps mail in memory. `scripts/dev.sh` uses `development`. |
 | `COOKIE_SECURE` | Set to `1` to always mark the session cookie Secure. Otherwise it is Secure when the request came over https, or over a trusted proxy (`TRUST_PROXY`) that says `X-Forwarded-Proto: https`, so LAN installs on plain http can still sign in. |
-| `TRUST_PROXY` | Set when behind a reverse proxy so `x-forwarded-for` is trusted for rate limits and logs. |
+| `TRUST_PROXY` | Set to `1` when a reverse proxy is in front, so the address of a visitor is read from `X-Forwarded-For` for rate limits, API keys and logs. The proxy has to replace that header or add the address it sees at the end. The last address that is not a private one counts. With another proxy before it, name that one: `cloudflare`, or addresses and ranges like `203.0.113.7,198.51.100.0/24`. Leave it out when nothing is in front, and never open the port of the API itself when it is set. |
 | `RESEND_API_KEY`, `MAIL_FROM` | Mail fallback when the admin mail settings are empty. The admin settings win. |
 | `DOMAIN_ZONE`, `DOMAIN_ZONES` | Zones offered for free subdomains when none are set in the admin settings. |
 | `JOB_INTERVAL_MS` | How often background jobs run. Defaults to one minute. |

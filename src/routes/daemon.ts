@@ -13,7 +13,8 @@ import { dropTokens, unreserved } from '../lib/nodes'
 import { sendSpec, specs } from '../lib/spec'
 import { tellAdmins } from '../lib/tell'
 import { daemonFor } from '../daemon/client'
-import { clientIp, httpUrl, panelUrl } from '../lib/settings'
+import { clientIp } from '../lib/ratelimit'
+import { httpUrl, panelUrl } from '../lib/settings'
 import { emit } from '../plugins/events'
 import { settleWork } from '../lib/work'
 import { UUID, bodyLimit, isObj, pick, readBody, readable, whole, type LinkContext, type LinkEnv } from './daemon-common'
@@ -136,7 +137,7 @@ link.post('/daemon/enrol', async (c) => {
   const apiUrl = str(b.apiUrl ?? b.api_url, 'apiUrl', { max: 255 }).replace(/\/+$/, '')
   if (!httpUrl(apiUrl)) throw bad('apiUrl must be a full http or https address.', 'apiUrl')
   const secret = token()
-  const node = await enrol(hash(given), b, apiUrl, secret, null, clientIp(c.req.header('x-forwarded-for')))
+  const node = await enrol(hash(given), b, apiUrl, secret, null, clientIp(c))
   forgetSecure(node.id)
   return c.json({ nodeUuid: node.uuid, token: secret, panelUrl: await panelUrl(new URL(c.req.url).origin) }, 201)
 })
@@ -156,7 +157,7 @@ link.post('/daemon/pair', async (c) => {
   const apiUrl = str(b.apiUrl, 'apiUrl', { max: 255 }).replace(/\/+$/, '')
   if (!httpUrl(apiUrl) || !apiUrl.startsWith('https://')) throw bad('apiUrl must be a full https address.', 'apiUrl')
   const nonce = newNonce()
-  const node = await enrol(asked.id, b, apiUrl, nodeKey(given, b.nonce, nonce), cert, clientIp(c.req.header('x-forwarded-for')))
+  const node = await enrol(asked.id, b, apiUrl, nodeKey(given, b.nonce, nonce), cert, clientIp(c))
   forgetSecure(node.id)
   const said = JSON.stringify({ nodeUuid: node.uuid, nonce, panelUrl: await panelUrl(new URL(c.req.url).origin) })
   return c.body(said, 201, { 'content-type': 'application/json', [MAC_HEADER]: pairedMac(given, b.nonce, said) })

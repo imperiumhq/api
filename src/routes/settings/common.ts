@@ -4,6 +4,7 @@ import type { Permission } from '../../../contract/permissions'
 import { daemonFor, type Daemon } from '../../daemon/client'
 import { sql } from '../../lib/db'
 import { ApiError, bad } from '../../lib/http'
+import { clientIp } from '../../lib/ratelimit'
 import { keyAllows } from '../../lib/scopes'
 import type { Access } from '../../lib/servers'
 
@@ -17,7 +18,7 @@ export function panelBase(c: Context) {
 
 export const daemon = (a: Access) => daemonFor(a.server.node_id)
 
-export const ip = (c: Context) => c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || c.req.header('x-real-ip') || undefined
+export const ip = (c: Context) => clientIp(c) ?? undefined
 
 export async function powerOf(a: Access): Promise<string> {
   const r = await (await daemon(a)).call<{ state?: string } | null>('GET', `/api/servers/${a.server.uuid}`)
