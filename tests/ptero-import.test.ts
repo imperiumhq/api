@@ -362,8 +362,11 @@ describe('servers that still run on Wings', () => {
 
   test('stay on Wings when their owner is deleted', async () => {
     const i = await imported()
+    const seen = await api('GET', `/admin/users/${i.server.owner_id}`, { cookie: i.cookie })
+    expect(seen.data.onWings.length).toBeGreaterThan(0)
     const gone = await api('DELETE', `/admin/users/${i.server.owner_id}`, { cookie: i.cookie, body: { deleteServers: true } })
-    expect(gone.status).toBe(204)
+    expect(gone.status).toBe(200)
+    expect(gone.data.onWings).toEqual(seen.data.onWings)
     await untouched()
   })
 

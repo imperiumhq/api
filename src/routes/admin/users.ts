@@ -5,6 +5,7 @@ import { ApiError, bad, body, bool, conflict, forbidden, str } from '../../lib/h
 import { issue, mailInvite } from '../../lib/account-mail'
 import { later, mails, send } from '../../lib/mail'
 import { people, peopleCounts, peopleFilter } from '../../lib/people-list'
+import { onWings } from '../../lib/on-wings'
 import { deleteServers } from '../../lib/removal'
 import { audit, idParam, needRight, optId, pageOf, paging } from './common'
 import { hook } from '../../lib/webhooks'
@@ -38,7 +39,18 @@ users.get('/admin/users', async (c) => {
   return c.json({ ...pageOf(rows.map(userRow), limit), ...(counts ? { counts } : {}) })
 })
 
-users.get('/admin/users/:user', async (c) => c.json(await one(idParam(c, 'user', 'User'))))
+const owned = async (id: string) => {
+  const rows = (await sql`
+    with recursive tree as (select id from servers where owner_id = ${id} union select s.id from servers s join tree t on s.parent_id = t.id)
+    select id::text from tree`) as { id: string }[]
+  return onWings(rows.map((r) => r.id))
+}
+
+users.get('/admin/users/:user', async (c) => {
+  const id = idParam(c, 'user', 'User')
+  const u = await one(id)
+  return c.json({ ...u, onWings: (await owned(id)).map((s) => s.name) })
+})
 
 users.post('/admin/users', async (c) => {
   const actor = requireAdmin(c)
@@ -161,11 +173,24 @@ users.delete('/admin/users/:user', async (c) => {
   if (before.servers > 0 && !transferTo && !wipe) throw conflict(`${before.username} owns ${before.servers} server${before.servers === 1 ? '' : 's'}. Pick someone to hand them to, or say that the servers go too.`)
   if (before.servers > 0 && !mayServers(c)) throw forbidden(`${before.username} owns servers, and your role can not hand them over or delete them. Ask someone who manages servers.`)
   const gone: string[] = []
+  const stayed: string[] = []
+  let waiting = 0
+  if (wipe) {
+    const going = (await owned(id)).find((s) => s.moving)
+    if (going) throw conflict(`${going.name} is on its way from Wings to Imperium, so nothing was deleted. Wait until that is done.`)
+  }
   if (wipe)
     for (;;) {
       const [s] = await sql`select s.id::text, s.short_id, s.name from servers s where s.owner_id = ${id} and (s.parent_id is null or not exists (select 1 from servers p where p.id = s.parent_id and p.owner_id = ${id})) order by s.id limit 1`
       if (!s) break
-      await deleteServers(s.id, { force: true, locked: true, write: (tx) => audit(c, 'servers.delete', s.short_id, { name: s.name, owner: before.username }, { withAccount: true }, tx) })
+      try {
+        const r = await deleteServers(s.id, { force: true, locked: true, write: (tx) => audit(c, 'servers.delete', s.short_id, { name: s.name, owner: before.username }, { withAccount: true }, tx) })
+        waiting += r.waiting
+        stayed.push(...r.onWings)
+      } catch (e) {
+        if (!gone.length || !(e instanceof ApiError)) throw e
+        throw conflict(`${gone.join(', ')} ${gone.length === 1 ? 'is' : 'are'} deleted. ${s.name} could not be deleted: ${e.message} The account and the rest are still there.`, 'partly_deleted')
+      }
       gone.push(s.name)
     }
   await sql.begin(async (tx) => {
@@ -179,7 +204,7 @@ users.delete('/admin/users/:user', async (c) => {
     await audit(c, 'users.delete', before.username, { username: before.username, email: before.email, admin: before.admin, servers: before.servers }, transferTo ? { transferTo, moved } : gone.length ? { deletedServers: gone } : null, tx)
   })
   hook('user.deleted', { user: id, username: before.username, at: new Date().toISOString() })
-  return c.body(null, 204)
+  return stayed.length || waiting ? c.json({ deleted: gone, onWings: stayed, waiting }) : c.body(null, 204)
 })
 
 users.post('/admin/users/:user/reset-2fa', async (c) => {
