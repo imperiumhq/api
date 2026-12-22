@@ -104,7 +104,7 @@ async function encrypt(n: Row, move: boolean): Promise<void> {
   }
   hidden.delete(n.id)
   if (!move) return void troubles.delete(n.id)
-  if (!(await works(n.api_url!, proof.cert, key)) && !(await works(n.api_url!, proof.cert, key))) {
+  if (!(await works(n.api_url!, proof.cert, key)) && (n.tls_seen_at || !(await works(n.api_url!, proof.cert, key)))) {
     troubles.set(n.id, 'blocked')
     const [first] = await sql`update nodes set tls_seen_at = now() where id = ${n.id} and tls_cert is null and tls_seen_at is null returning id`
     if (first) await tellAdmins(`${n.name} can not be reached encrypted`, 'It proved that it can encrypt, but something between the panel and the node blocks the encrypted connection. The panel sends it nothing until that is fixed. Its servers keep running. You can see it on the page of the node, under Configuration.')
@@ -191,7 +191,7 @@ export async function promote(id: string, sealed: Uint8Array) {
 export async function connect(id: string): Promise<HttpDaemon> {
   let n = await row(id)
   if (n.api_url && n.token_enc && connectionOf(n.api_url, n.tls_cert) === 'open') {
-    if (due(looked, id, n.tls_seen_at ? secureTiming.strangeMs : secureTiming.lookMs)) {
+    if (due(looked, id, withheld(n) ? secureTiming.strangeMs : secureTiming.lookMs)) {
       const old = n
       await once(`encrypt ${id}`, () => encrypt(old, old.tls_seen_at !== null || settled(old, Date.now())))
     } else await going.get(`encrypt ${id}`)
