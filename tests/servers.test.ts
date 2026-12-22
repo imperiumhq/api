@@ -323,7 +323,7 @@ describe('power and console', () => {
     expect(JSON.stringify(r.data)).not.toContain('fsn1')
     const body = calls.at(-1)!.body as any
     expect(body.kind).toBe('websocket')
-    expect(body.permissions).toEqual(['websocket.connect', 'admin.websocket.install', 'control.console'])
+    expect(body.permissions).toEqual(['websocket.connect', 'control.console'])
   })
 })
 
