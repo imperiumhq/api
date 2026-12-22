@@ -3,6 +3,8 @@ import { ApiError } from '../http'
 
 export type ZipEntry = { name: string; method: number; size: number; compressed: number; offset: number }
 
+const ENTRY_MAX = 16 * 1024 * 1024
+
 const broken = () => new ApiError(422, 'bad_modpack', 'That modpack file is damaged or is not a zip.')
 
 export function entries(buf: Uint8Array): ZipEntry[] {
@@ -40,10 +42,11 @@ export function read(buf: Uint8Array, e: ZipEntry): Uint8Array {
   if (e.offset + 30 > buf.length || v.getUint32(e.offset, true) !== 0x04034b50) throw broken()
   const start = e.offset + 30 + v.getUint16(e.offset + 26, true) + v.getUint16(e.offset + 28, true)
   const data = buf.subarray(start, start + e.compressed)
+  if (e.size > ENTRY_MAX || data.length > ENTRY_MAX) throw new ApiError(422, 'bad_modpack', 'The file list of that modpack is too large.')
   if (e.method === 0) return data
   if (e.method === 8) {
     try {
-      return new Uint8Array(inflateRawSync(data))
+      return new Uint8Array(inflateRawSync(data, { maxOutputLength: ENTRY_MAX }))
     } catch {
       throw broken()
     }
