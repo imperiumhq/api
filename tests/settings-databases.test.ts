@@ -211,8 +211,9 @@ describe('databases that were never made', () => {
     const id = await old(w.server.id, w.host, 's1_a')
     there.set('s1_a', { database: true, user: false })
     expect((await api('DELETE', `/servers/smp00001/databases/${id}`, { cookie: w.cookie })).status).toBe(204)
-    expect(await clearRemovals()).toBe(1)
+    expect(await clearRemovals()).toBe(0)
     expect(ran).toEqual([])
+    expect((await sql`select error from database_removals`)[0].error).toContain('its user is not')
   })
 })
 
