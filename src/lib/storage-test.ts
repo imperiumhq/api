@@ -51,7 +51,7 @@ export async function testStorage(d: Destination, wanted: string | null): Promis
   const name = node.name as string
   let probe: Probe
   try {
-    probe = await (await daemonFor(node.id)).call<Probe>('POST', '/api/backups/test', { put: presign(b, 'PUT', key), get: presign(b, 'GET', key), delete: presign(b, 'DELETE', key) }, undefined, 90_000)
+    probe = await (await daemonFor(node.id)).call<Probe>('POST', '/api/backups/test', { put: presign(b, 'PUT', key), get: presign(b, 'GET', key), delete: presign(b, 'DELETE', key), private: b.allowPrivate === true }, undefined, 90_000)
   } catch (e) {
     if (!(e instanceof ApiError)) throw e
     const message = e.status === 404 ? `The panel can use this storage, but ${name} runs an older Imperium that can't. Update the node.` : `The panel can use this storage, but ${name} could not be asked: ${e.message}`

@@ -55,7 +55,8 @@ function daemon(size = 100) {
     const id = idOf(c)
     const body = files.get(id)
     if (!body) throw new ApiError(502, 'daemon_error', `backup ${id} not found`)
-    const { part_size, parts } = c.body as { part_size: number; parts: { number: number; url: string }[] }
+    const { part_size, parts, private: near } = c.body as { part_size: number; parts: { number: number; url: string }[]; private: boolean }
+    if (near !== true) throw new ApiError(502, 'daemon_error', 'private')
     const pieces = Array.from({ length: Math.ceil(body.length / part_size) }, (_, i) => body.slice(i * part_size, (i + 1) * part_size))
     const sent: { number: number; etag: string }[] = []
     let fault = null
@@ -296,9 +297,9 @@ describe('after sending', () => {
     expect(r.data).toEqual({ ok: true })
     const call = calls.at(-1)!
     expect(call.node).toBe(other.id)
-    const { source, truncate_directory } = call.body as { source: { url: string; sha256: string; bytes: number }; truncate_directory: boolean }
+    const { source, truncate_directory } = call.body as { source: { url: string; sha256: string; bytes: number; private: boolean }; truncate_directory: boolean }
     expect(truncate_directory).toBe(true)
-    expect(source).toMatchObject({ bytes: 100, sha256: createHash('sha256').update(new Uint8Array(100).fill(7)).digest('hex') })
+    expect(source).toMatchObject({ private: true, bytes: 100, sha256: createHash('sha256').update(new Uint8Array(100).fill(7)).digest('hex') })
     expect((await (await fetch(source.url)).arrayBuffer()).byteLength).toBe(100)
     await settled()
     expect((await list(w.cookie))[0].restore).toEqual({ state: 'done', error: null })
@@ -475,6 +476,7 @@ describe('testing a storage', () => {
     const date = new Date().toUTCString()
     reply('POST /api/backups/test', { now: Math.floor(Date.now() / 1000), steps: ['write', 'read', 'delete'].map((step) => ({ step, ok: true, date })) })
     expect((await run(w.dest)).data).toMatchObject({ ok: true, node: 'Falkenstein 1' })
+    expect(calls.at(-1)).toMatchObject({ path: '/api/backups/test', body: { private: true } })
     reply('POST /api/backups/test', { now: 0, steps: [{ step: 'write', ok: false, fault: { kind: 'timeout' } }] })
     const r = await run(w.dest)
     expect(r.data.ok).toBe(false)

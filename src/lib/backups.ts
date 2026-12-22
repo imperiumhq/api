@@ -381,7 +381,7 @@ async function sendParts(d: Daemon, r: Row, b: Bucket) {
     if (md5 && !left.length) break
     if (round >= 4) throw new StorageError({ kind: 'network' })
     const parts = left.map((number) => ({ number, url: presign(b, 'PUT', key, { partNumber: String(number), uploadId: uploadId! }, LINK_SECONDS) }))
-    await patient(() => d.call('POST', at(r, `backups/${encodeURIComponent(r.daemon_id!)}/upload`), { part_size: size, parts }))
+    await patient(() => d.call('POST', at(r, `backups/${encodeURIComponent(r.daemon_id!)}/upload`), { part_size: size, parts, private: b.allowPrivate === true }))
     const u = await followUpload(d, r)
     if (u?.fault && !(u.parts?.length && outdated(u.fault))) throw new StorageError(u.fault, 'The node')
     if (u?.parts?.length) round = 0
@@ -557,10 +557,10 @@ export async function startRestore(a: Access, r: Row, truncate: boolean): Promis
   const work = async () => {
     try {
       const d = await daemonFor(r.server_node)
-      let source: { url: string; sha256: string; bytes: number } | undefined
+      let source: { url: string; sha256: string; bytes: number; private: boolean } | undefined
       if (inStorage(r)) {
         if (!(await features(d)).includes('backup-upload')) throw conflict("This node runs an older Imperium that can't restore from the panel's storage. Update the node, then try again.")
-        source = { url: await link(r, LINK_SECONDS), sha256: r.checksum ?? '', bytes: Number(r.bytes) }
+        source = { url: await link(r, LINK_SECONDS), sha256: r.checksum ?? '', bytes: Number(r.bytes), private: (await bucketFor(r)).allowPrivate === true }
       }
       const id = source ? r.uuid : r.daemon_id!
       const res = await d.call<{ task?: string }>('POST', at(r, `backups/${encodeURIComponent(id)}/restore`), { truncate_directory: truncate, ...(source ? { source } : {}) }, { background: 'true' }, HOUR)
