@@ -12,6 +12,7 @@ import { unreserved } from '../../lib/nodes'
 import { access, log } from '../../lib/servers'
 import { createOnDaemon, pushSpec, sendSpec } from '../../lib/spec'
 import { changedOnly, currentState, syncStateVars } from '../../lib/state-vars'
+import { queueDnsRemovals } from '../../lib/subdomains'
 import { backupFor, mustBeOff, namesIn, putAway, startInstall, stillOff } from '../../lib/swap'
 import { pickVersion } from '../../lib/template-version'
 import { claim } from '../../lib/work'
@@ -204,6 +205,7 @@ game.delete('/servers/:id/split/:child', async (c) => {
     if (!ch) throw notFound('Split server')
     await tx`update allocations set server_id = null, note = '' where server_id = ${k.id}`
     await queueServerDatabases(tx as unknown as Sql, [k.id])
+    await queueDnsRemovals(tx as unknown as Sql, [k.id])
     await tx`delete from servers where id = ${k.id}`
     const [p] = await tx`
       update servers set memory_mib = memory_mib + ${ch.memory_mib}, disk_mib = disk_mib + ${ch.disk_mib}, cpu_pct = case when cpu_pct > 0 then cpu_pct + ${ch.cpu_pct} else 0 end,

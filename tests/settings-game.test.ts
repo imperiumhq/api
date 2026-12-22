@@ -193,7 +193,9 @@ describe('split', () => {
     const child = r.data.child.id
     expect((await api('POST', `/servers/${child}/split`, { cookie: w.cookie, body: { name: 'Grandchild', memoryMiB: 512, diskMiB: 1024 } })).status).toBe(409)
     calls.length = 0
+    await sql`insert into subdomains (server_id, name, zone, state, cf_zone, record_ids) select id, 'lobby', 'example.org', 'live', 'z1', '{r1}' from servers where short_id = ${child}`
     const del = await api('DELETE', `/servers/smp00001/split/${child}`, { cookie: w.cookie })
+    expect(await sql`select record_id from dns_removals`).toEqual([{ record_id: 'r1' }])
     expect(del.status).toBe(200)
     expect(del.data.parent).toEqual({ memoryMiB: 8192, diskMiB: 51200, cpuPct: 400, databases: 4, backups: 10, ports: 3 })
     expect(paths()).toEqual([`DELETE /api/servers/${r.data.child.uuid}`, `PUT /api/servers/${w.server.uuid}`])

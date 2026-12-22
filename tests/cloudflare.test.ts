@@ -49,6 +49,8 @@ test("someone else's record is never touched", async () => {
   cf.records.set('t', { id: 't', type: 'TXT', name: 'smp.play.imperium.gg', content: 'hello' })
   await expect(writeRecords('t', 'z1', recordsFor(target), mine())).rejects.toMatchObject({ code: 'dns_taken' })
   expect(cf.records.size).toBe(2)
+  cf.records.set('x', { id: 'x', type: 'AAAA', name: 'smp.play.imperium.gg', content: '2a01:4f8::1', comment: 'website' })
+  await expect(writeRecords('t', 'z1', recordsFor(target), mine())).rejects.toMatchObject({ code: 'dns_taken' })
   cf.records.delete('x')
   await writeRecords('t', 'z1', recordsFor(target), mine())
   expect(cf.records.get('t')!.content).toBe('hello')

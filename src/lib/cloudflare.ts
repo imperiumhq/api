@@ -86,7 +86,9 @@ export function sameRecord(have: CfRecord, want: DnsRecord) {
   return !!d && `${d.priority} ${d.weight} ${d.port} ${String(d.target).replace(/\.$/, '')}`.toLowerCase() === want.value.toLowerCase()
 }
 
-const clash = (a: string, b: string) => a === b || a === 'CNAME' || b === 'CNAME'
+const ADDRESS = ['A', 'AAAA']
+
+const clash = (a: string, b: string) => a === b || a === 'CNAME' || b === 'CNAME' || (ADDRESS.includes(a) && ADDRESS.includes(b))
 
 export async function writeRecords(token: string, zone: string, want: DnsRecord[], ours: { ids: string[]; comment: string }): Promise<string[]> {
   const mine: CfRecord[] = []
