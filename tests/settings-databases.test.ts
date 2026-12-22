@@ -131,6 +131,26 @@ describe('databases', () => {
     })
     expect((await api('POST', '/servers/smp00001/databases', { cookie: w.cookie, body: { name: 'a' } })).status).toBe(503)
     expect((await sql`select 1 from server_databases`).length).toBe(0)
+    expect((await sql`select name from database_removals`).map((r: { name: string }) => r.name)).toEqual([`s${w.server.id}_a`])
+    fakeMysql()
+    expect(await clearRemovals()).toBe(1)
+    expect(ran).toEqual([])
+    useMysql({
+      async create() {
+        throw new ApiError(409, 'database_exists', 'A database with that name is already on the database server.')
+      },
+    })
+    expect((await api('POST', '/servers/smp00001/databases', { cookie: w.cookie, body: { name: 'b' } })).status).toBe(409)
+    expect((await sql`select 1 from database_removals`).length).toBe(0)
+  })
+
+  test('a database without its user is left alone and not forgotten', async () => {
+    const w = await setup()
+    await sql`insert into database_removals (host_id, name, username, remote) values (${w.host}, 's1_a', 'u1_a', '%')`
+    there.set('s1_a', { database: true, user: false })
+    expect(await clearRemovals()).toBe(0)
+    expect(ran).toEqual([])
+    expect((await sql`select tries, error from database_removals`)[0]).toMatchObject({ tries: 1, error: expect.stringContaining('its user is not') })
   })
 
   test('permissions', async () => {

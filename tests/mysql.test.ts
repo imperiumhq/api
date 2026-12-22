@@ -84,10 +84,10 @@ describe('provisioner', () => {
     expect(f.ran.at(-1)).toContain('`s1_shop`.*')
   })
 
-  test('changing the address renames the user first', async () => {
+  test('changing the address renames the user last', async () => {
     const f = fake()
     await f.p.change('1', 'u1_x', '%', '10.0.0.5', 2)
-    expect(f.ran).toEqual(["RENAME USER 'u1_x'@'%' TO 'u1_x'@'10.0.0.5'", "ALTER USER 'u1_x'@'10.0.0.5' WITH MAX_USER_CONNECTIONS 2"])
+    expect(f.ran).toEqual(["ALTER USER 'u1_x'@'%' WITH MAX_USER_CONNECTIONS 2", "RENAME USER 'u1_x'@'%' TO 'u1_x'@'10.0.0.5'"])
   })
 
   test('find tells the database and the user apart', async () => {

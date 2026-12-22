@@ -219,8 +219,8 @@ export function provisioner(dial: Dial = connect, loginOf: (hostId: string) => P
     password: (hostId, username, password, remote) => on(hostId, async (db) => void (await db.run(statements.password(username, remote, password)))),
     change: (hostId, username, from, to, max) =>
       on(hostId, async (db) => {
+        await db.run(statements.limit(username, from, max))
         if (from !== to) await db.run(statements.rename(username, from, to))
-        await db.run(statements.limit(username, to, max))
       }),
     drop: (hostId, name, username, remote = '%') =>
       on(hostId, async (db) => {
