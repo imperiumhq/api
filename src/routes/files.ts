@@ -7,6 +7,7 @@ import { relayUrl } from '../lib/relay'
 import { allow, camel, daemonOf, mint, raw } from '../lib/server-view'
 import { access, log, type Access } from '../lib/servers'
 import { ensureFree } from '../lib/work'
+import { clientIp } from '../lib/ratelimit'
 
 export const files = new Hono()
 
@@ -50,7 +51,7 @@ const plainName = (v: unknown, field: string) => {
 }
 
 const at = (a: Access, rest: string) => `/api/servers/${a.server.uuid}/files/${rest}`
-const ip = (c: Context) => c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || undefined
+const ip = (c: Context) => clientIp(c) ?? undefined
 
 files.get('/servers/:id/files', async (c) => {
   const a = await access(c, 'files.read')
@@ -367,13 +368,14 @@ files.get('/servers/:id/files/bytes', async (c) => {
 
 files.get('/servers/:id/files/search', async (c) => {
   const a = await access(c, 'files.read')
+  const inside = c.req.query('content') === '1' || c.req.query('content') === 'true'
+  if (inside) await access(c, 'files.read-content')
   const root = cleanPath(c.req.query('root'), 'root', '/')
   const query = str(c.req.query('query') ?? c.req.query('q'), 'query', { max: 200 })
-  const content = c.req.query('content') === '1' || c.req.query('content') === 'true'
   const limitQ = c.req.query('limit')
   const limit = limitQ === undefined ? 100 : int(limitQ, 'limit', { min: 1, max: 1000 })
   const d = await daemonOf(a)
-  const found = await d.call<unknown[]>('GET', at(a, 'search'), undefined, { root, query, include_content: String(content), limit: String(limit) })
+  const found = await d.call<unknown[]>('GET', at(a, 'search'), undefined, { root, query, include_content: String(inside), limit: String(limit) })
   return c.json(camel(Array.isArray(found) ? found : []))
 })
 
