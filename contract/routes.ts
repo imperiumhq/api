@@ -210,7 +210,7 @@ export const settings = [
   s('PUT', '/people/:member', 'people.edit'),
   s('DELETE', '/people/:member', 'people.remove'),
   s('GET', '/sftp', 'files.sftp'),
-  s('GET', '/losses', 'settings.rename'),
+  s('GET', '/losses', 'settings.delete'),
   s('GET', '/secrets', 'settings.secrets'),
   s('PUT', '/secrets/:key', 'settings.secrets', 'both', 'PUT /api/servers/{uuid}'),
   s('DELETE', '/secrets/:key', 'settings.secrets', 'both', 'PUT /api/servers/{uuid}'),
@@ -236,7 +236,7 @@ export const settings = [
   r('POST', '/hooks/github/:repo', 'public', 'both', 'job: git deploy'),
   s('GET', '/activity', 'activity.read', 'both', 'GET /api/servers/{uuid}/activity'),
   s('GET', '/usage', 'usage.read'),
-  s('DELETE', '', 'settings.rename', 'both', 'DELETE /api/servers/{uuid}'),
+  s('DELETE', '', 'settings.delete', 'both', 'DELETE /api/servers/{uuid}'),
 ]
 
 export const admin = [
@@ -338,6 +338,7 @@ export const bodyChecks: Record<string, (Permission | AdminPermission)[]> = {
   'PUT /admin/backup-destinations': ['admin.resources.delete'],
   'POST /servers/:id/power': ['power.start', 'power.stop', 'power.restart', 'power.kill'],
   'POST /servers/:id/players/:player/actions': ['players.message', 'players.kick', 'players.ban', 'players.in-game', 'map.teleport'],
+  'GET /servers/:id/files/search': ['files.read-content'],
   'GET /servers/:id/databases': ['databases.view-password'],
 }
 

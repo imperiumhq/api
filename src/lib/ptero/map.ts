@@ -1,5 +1,5 @@
 import type { Permission } from '../../../contract/permissions'
-import { allPermissions } from '../../../contract/permissions'
+import { memberPermissions } from '../../../contract/permissions'
 import { CronError, nextRun, normalise } from '../cron'
 import { fromEgg, type TemplateInput, type TemplateVariable } from '../eggs'
 import type { Row, Tables } from './dump'
@@ -58,7 +58,7 @@ const WHOLE: [Permission, string[]][] = [
 
 export function permissions(raw: unknown): { granted: Permission[]; dropped: string[] } {
   const given = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : []
-  if (given.includes('*')) return { granted: [...allPermissions], dropped: [] }
+  if (given.includes('*')) return { granted: [...memberPermissions], dropped: [] }
   const out = new Set<Permission>()
   const dropped = new Set<string>()
   for (const p of given) {
@@ -70,7 +70,7 @@ export function permissions(raw: unknown): { granted: Permission[]; dropped: str
     out.delete(ours)
     for (const p of all) if (given.includes(p)) dropped.add(p)
   }
-  return { granted: allPermissions.filter((p) => out.has(p)), dropped: [...dropped] }
+  return { granted: memberPermissions.filter((p) => out.has(p)), dropped: [...dropped] }
 }
 
 export function username(raw: string, taken: (name: string) => boolean): string {

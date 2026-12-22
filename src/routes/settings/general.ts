@@ -98,13 +98,13 @@ general.get('/servers/:id/sftp', async (c) => {
 })
 
 general.get('/servers/:id/losses', async (c) => {
-  const a = await access(c, 'settings.rename')
+  const a = await access(c, 'settings.delete')
   if (!a.owner && !a.user.admin) throw forbidden('Only the owner can delete this server.')
   return c.json(await lossesOf(a.server.id))
 })
 
 general.delete('/servers/:id', async (c) => {
-  const a = await access(c, 'settings.rename')
+  const a = await access(c, 'settings.delete')
   if (!a.owner && !a.user.admin) throw forbidden('Only the owner can delete this server.')
   const force = c.req.query('force') === '1'
   if (force && !a.user.admin) throw forbidden('Only an admin can delete a server while its node is away.')

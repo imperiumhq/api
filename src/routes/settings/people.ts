@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { allPermissions, type Permission } from '../../../contract/permissions'
+import { allPermissions, ownerPermissions, type Permission } from '../../../contract/permissions'
 import type { Invite, Member } from '../../../contract/types'
 import { hash, token } from '../../lib/crypto'
 import { sql } from '../../lib/db'
@@ -20,7 +20,7 @@ function perms(v: unknown, a: Access): Permission[] {
   const out = new Set<Permission>()
   for (const p of v) {
     if (typeof p !== 'string' || !allPermissions.includes(p as Permission)) throw bad(`${typeof p === 'string' ? p : 'That'} isn't a permission.`, 'permissions')
-    out.add(p as Permission)
+    if (!ownerPermissions.includes(p as Permission)) out.add(p as Permission)
   }
   if (!out.size) throw bad('Pick at least one permission.', 'permissions')
   const extra = [...out].filter((p) => !a.permissions.includes(p))
@@ -116,7 +116,10 @@ people.delete('/servers/:id/people/:member', async (c) => {
   }
   const m = await target(a, ref)
   if (m.user_id !== a.user.id && outranks(a, m.permissions)) throw forbidden(`${m.username} has access you don't, so only the owner can remove them.`)
-  await sql`delete from server_members where id = ${m.id}`
+  await sql.begin(async (tx) => {
+    await tx`delete from server_members where id = ${m.id}`
+    await tx`delete from server_invites where server_id = ${a.server.id} and invited_by = ${m.user_id} and accepted_at is null`
+  })
   await log(a, m.user_id === a.user.id ? 'people.leave' : 'people.remove', m.username, {}, ip(c))
   return c.body(null, 204)
 })

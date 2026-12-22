@@ -10,7 +10,7 @@ export const permissions = {
   databases: ['databases.read', 'databases.write', 'databases.view-password'],
   network: ['network.read', 'network.ports', 'network.domains'],
   startup: ['startup.read', 'startup.write', 'startup.image'],
-  settings: ['settings.rename', 'settings.reinstall', 'settings.game', 'settings.split', 'settings.import', 'settings.github', 'settings.secrets'],
+  settings: ['settings.rename', 'settings.reinstall', 'settings.game', 'settings.split', 'settings.import', 'settings.github', 'settings.secrets', 'settings.delete'],
   people: ['people.read', 'people.invite', 'people.edit', 'people.remove'],
   activity: ['activity.read'],
   usage: ['usage.read'],
@@ -19,6 +19,10 @@ export const permissions = {
 export type Permission = (typeof permissions)[keyof typeof permissions][number]
 
 export const allPermissions = Object.values(permissions).flat() as Permission[]
+
+export const ownerPermissions: readonly Permission[] = ['settings.delete']
+
+export const memberPermissions = allPermissions.filter((p) => !ownerPermissions.includes(p))
 
 export const adminAreas = ['admin.overview', 'admin.users', 'admin.servers', 'admin.nodes', 'admin.templates', 'admin.resources', 'admin.settings', 'admin.audit'] as const
 
