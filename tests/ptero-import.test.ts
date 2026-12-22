@@ -555,8 +555,13 @@ describe('the command of a machine', () => {
 
   test('connects it once, with a short time to try again', async () => {
     const m = await paired()
+    const told = () => sql`select user_id::text as id, count(*)::int as n from notifications where title like '%connected again' group by user_id order by user_id`
+    expect(await told()).toHaveLength(0)
     expect((await pair(m.token)).status).toBe(201)
-    expect(await sql`select 1 from notifications where title like '%connected again'`).toHaveLength(1)
+    const admins = await sql`select id::text, 1 as n from users where admin and suspended_at is null order by users.id`
+    expect(admins).toHaveLength(2)
+    expect(admins.map((a: { id: string }) => a.id)).toContain(m.id)
+    expect([...(await told())]).toEqual([...admins])
     await sql`update nodes set paired_at = now() - interval '20 minutes' where id = ${m.node}`
     expect((await pair(m.token, 'other.example.com')).status).toBe(409)
     expect(await address(m.node)).toBe('http://node1.example.com:8090')

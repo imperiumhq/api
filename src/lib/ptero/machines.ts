@@ -10,6 +10,7 @@ import { fits, ONLINE } from '../nodes'
 import { resendSchedules } from '../schedules'
 import { httpUrl } from '../settings'
 import { specs } from '../spec'
+import { tellAdmins } from '../tell'
 import { reveal } from './crypt'
 import { reach } from './flow'
 import { j, keysOf, loadTables, needOpen, type ImportRow } from './store'
@@ -166,7 +167,7 @@ export async function pair(t: Takeover, b: Record<string, unknown>, command: str
   await sql.begin(async (tx) => {
     const [now] = await tx`select t.state, t.servers, n.token_enc is not null as linked, coalesce(n.paired_at > now() - make_interval(mins => ${PAIR_AGAIN}), false) as "justPaired" from ptero_takeovers t join nodes n on n.id = t.node_id where t.node_id = ${t.node_id} for update`
     if (!now || !mayPair(now as Parameters<typeof mayPair>[0])) throw conflict(now && busyHere(now.servers) ? `${t.name} runs servers on Imperium already. Use the connect command on its node page to connect it again.` : `${t.name} is connected already. Copy a new command in the panel to connect it again.`)
-    if (now.linked) await tx`insert into notifications (user_id, kind, title, body) select id, 'node', ${`${t.name} was connected again`}, ${`It was connected to this panel before, and its takeover command has now connected it again at ${url}. If nobody ran that command, look at the machine.`} from users where admin and suspended_at is null`
+    if (now.linked) await tellAdmins(`${t.name} was connected again`, `It was connected to this panel before, and its takeover command has now connected it again at ${url}. If nobody ran that command, look at the machine.`, tx as unknown as Sql)
     await tx`update nodes set api_url = ${url}, token_enc = ${sealed}, tls_cert = ${cert}, encrypted_at = case when ${cert !== null} then now() end, tls_seen_at = case when ${cert !== null} then now() end, tls_offered = null, tls_offered_at = null, plain_allowed = false, key_fixed = false, paired_at = now(), token_next_enc = null, key_changed_at = null, daemon_version = ${version}, cpu_threads = coalesce(${threads}::int, cpu_threads), last_seen_at = null where id = ${t.node_id}`
     await tx`update ptero_takeovers set state = 'paired', message = null, changed_at = now() where node_id = ${t.node_id}`
     await tx`insert into audit_log (actor_id, action, target, before, after) values (${t.created_by}, 'import.node_paired', ${t.name}, null, ${j({ apiUrl: url, version, ...(cert ? { fingerprint: fingerprintOf(cert) } : {}) })}::text::jsonb)`
