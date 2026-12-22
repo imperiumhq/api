@@ -31,7 +31,7 @@ export async function deleteServers(serverId: string, opts: { force?: boolean; l
   const wings = await onWings(ids)
   const going = wings.find((s) => s.moving)
   if (going) throw conflict(`${going.name} is on its way from Wings to Imperium. Wait until that is done.`)
-  if (wings.length && !opts.force) throw conflict(`${wings[0]!.name} still runs on Wings. Deleting it here with force only removes it from this panel. The server, its databases and its backups stay as they are.`)
+  if (wings.length && !opts.force) throw conflict(`${wings[0]!.name} still runs on Wings. Deleting it here with force only removes it from this panel. The server, its databases and its backups stay as they are.`, 'still_on_wings')
   const stays = new Set(wings.map((s) => s.id))
   await lockedCheck(ids.filter((id) => !stays.has(id)), !!opts.locked)
   const left: (Gone & { error: string })[] = []

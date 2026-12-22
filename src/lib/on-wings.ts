@@ -24,5 +24,5 @@ export async function onWings(serverIds: string[], db: Sql = sql, opts: { lock?:
 
 export async function offWings(serverId: string, what: string, db: Sql = sql) {
   const [s] = await onWings([serverId], db)
-  if (s) throw conflict(`${s.name} still runs on Wings, with the old panel. ${what} would change it there too. Do it in the old panel, or move the server to Imperium first.`)
+  if (s) throw conflict(`${s.name} still runs on Wings, with the old panel. ${what} would change it there too. Do it in the old panel, or move the server to Imperium first.`, 'still_on_wings')
 }

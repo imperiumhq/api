@@ -319,7 +319,7 @@ describe('servers that still run on Wings', () => {
     const i = await imported()
     const plain = await api('DELETE', `/admin/servers/${i.server.short_id}`, { cookie: i.cookie })
     expect(plain.status).toBe(409)
-    expect(plain.data.error.message).toContain('Wings')
+    expect(plain.data.error.code).toBe('still_on_wings')
     expect((await api('DELETE', `/admin/servers/${i.server.short_id}?force=1`, { cookie: i.cookie })).data).toEqual({ deleted: 1, waiting: 0 })
     expect(await count('servers')).toBe(1)
     await untouched()
