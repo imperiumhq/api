@@ -78,7 +78,7 @@ panel.get('/admin/overview', async (c) => {
         }
       }),
     },
-    audit: recent.map(auditRow),
+    audit: may('admin.audit') ? recent.map(auditRow) : [],
   })
 })
 

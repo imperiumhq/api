@@ -10,7 +10,7 @@ import { mails, pages, send, siteLink } from '../lib/mail'
 import { noticeKinds, staffKinds } from '../lib/notice-rules'
 import { DISCORD_HOOK, hookOf, noticeSettings, saveHook, toDiscord, toEmail } from '../lib/notices'
 import { registrationOptions, verifyRegistration } from '../lib/passkeys'
-import { clientIp, limit } from '../lib/ratelimit'
+import { clientIp, limit, strike, strikes } from '../lib/ratelimit'
 import { myAdminRole } from '../lib/roles'
 import { keyInput, keysOf, makeKey } from '../lib/keys'
 import { isStaff, limitsFor, mayCreate, usedBy } from '../lib/limits'
@@ -117,11 +117,18 @@ export async function signInWays(userId: string) {
   return Number(r?.ways ?? 0)
 }
 
+const GUESSES = 10
+const GUESS_MS = 15 * 60_000
+
 export async function checkPassword(userId: string, given: unknown, field = 'password') {
   const [u] = await sql`select password_hash from users where id = ${userId}`
   if (!u?.password_hash) throw bad('Set a password for your account first.', field)
   if (typeof given !== 'string' || given === '') throw bad('Enter your current password.', field)
-  if (!(await Bun.password.verify(given, u.password_hash))) throw new ApiError(422, 'wrong_password', 'That password is not right.', field)
+  const guess = `password:user:${userId}`
+  if (strikes(guess, GUESS_MS) >= GUESSES) throw new ApiError(429, 'rate_limited', 'Too many wrong passwords. Wait a few minutes and try again.')
+  if (await Bun.password.verify(given, u.password_hash)) return
+  strike(guess, GUESS_MS)
+  throw new ApiError(422, 'wrong_password', 'That password is not right.', field)
 }
 
 function paging(c: Context) {

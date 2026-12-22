@@ -152,6 +152,7 @@ async function clientRpc(c: Context, row: PluginRow, method: unknown, params: Re
   if (method === 'server.settings.get' || method === 'server.settings.set') {
     const s = await serverAccess(u.id, full, await scopedServer(row.manifest, params.server))
     if (method === 'server.settings.get') return serverSettings(row, s.facts.pk, 'client')
+    if (!full && auth.via === 'api' && !auth.scopes?.includes('*')) throw forbidden('This API key cannot do that.')
     if (!s.manage) throw forbidden('Only the server owner or an admin can change plugin settings for this server.')
     if (isDemo()) throw readOnly()
     await applyServerSettings(row, s.facts.pk, params.values, u.id)

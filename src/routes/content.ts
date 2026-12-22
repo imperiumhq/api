@@ -118,6 +118,8 @@ function dirFor(kind: ContentKind, world: string | null) {
   throw new ApiError(422, 'unsupported', `The panel can't place ${kind} files yet.`)
 }
 
+const CONTENT_PLACES = /^(plugins|mods|resources|oxide\/plugins|carbon\/plugins|garrysmod\/addons|[^/]+\/(disabled-)?datapacks)\/./
+
 const gv = (s: Srv) => gameVersion(s.version, s.software)
 
 async function resolve(source: ContentSource, kind: ContentKind, s: Srv, projectId: string, versionId?: string | null): Promise<Resolved> {
@@ -396,6 +398,7 @@ content.post('/servers/:id/content', async (c) => {
   if (source === 'upload') {
     const path = str(b.path, 'path', { max: 400 }).replace(/^\/+/, '')
     if (!safePath(path)) throw bad('path is not a valid file path.', 'path')
+    if (!CONTENT_PLACES.test(path)) throw bad('path must be in a folder for plugins, mods, datapacks or resources.', 'path')
     const world = kind === 'datapack' ? worldName(b.world) : null
     const [dupe] = await sql`select 1 from content_installs where server_id = ${a.server.id} and path = ${path}`
     if (dupe) throw conflict('That file is already tracked.')

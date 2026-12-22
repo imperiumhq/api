@@ -110,6 +110,7 @@ users.patch('/admin/users/:user', async (c) => {
   const note = b.note === undefined ? undefined : str(b.note, 'note', { max: 2000, optional: true })
   if ((email !== undefined && email !== before.email.toLowerCase()) || b.emailVerified !== undefined) needRight(c, 'admin.users.access')
   const verified = b.emailVerified === undefined ? undefined : bool(b.emailVerified, 'emailVerified')
+  if (verified && !actor.admin) throw forbidden('Only full admins can mark an address as confirmed.')
   if (verified && before.status === 'invited') throw conflict(`${before.username} has not accepted the invite yet. Accepting it confirms the address.`)
   if (verified === false) throw bad('An address can only be marked as confirmed.', 'emailVerified')
   const isAdmin = b.admin === undefined ? undefined : bool(b.admin, 'admin')

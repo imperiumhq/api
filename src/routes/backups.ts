@@ -1,10 +1,10 @@
 import { Hono, type Context } from 'hono'
-import { backupHold, bucketFor, createBackup, howFar, inStorage, inTime, link, load, loadAll, onItsNode, removeBackup, retryUpload, startRestore, view, type DaemonBackup } from '../lib/backups'
+import { backupHold, bucketFor, createBackup, howFar, inStorage, inTime, link, load, loadAll, onItsNode, removeBackup, retryUpload, roomForBackup, startRestore, view, type DaemonBackup } from '../lib/backups'
 import { sql } from '../lib/db'
 import { bad, body, bool, conflict, forbidden, notFound, str } from '../lib/http'
 import { relayLink, relayUrl } from '../lib/relay'
 import { daemonOf, mint } from '../lib/server-view'
-import { access, log, type Access } from '../lib/servers'
+import { access, can, log, type Access } from '../lib/servers'
 import { ensureFree } from '../lib/work'
 import { HOLD } from './files'
 
@@ -68,6 +68,8 @@ backups.patch('/servers/:id/backups/:backup', async (c) => {
   const b = await body<Record<string, unknown>>(c)
   const name = b.name === undefined ? r.name : str(b.name, 'name', { max: 100 })
   const locked = b.locked === undefined ? r.locked : bool(b.locked, 'locked')
+  if (r.locked && !locked) can(a, 'backups.delete')
+  if (locked && !r.locked && r.source !== 'manual' && !a.user.admin) await roomForBackup(a)
   await sql`update backups set name = ${name}, locked = ${locked} where id = ${r.id}`
   if (locked !== r.locked) await log(a, locked ? 'backup.lock' : 'backup.unlock', name, { backup: r.id })
   if (name !== r.name) await log(a, 'backup.rename', name, { backup: r.id, from: r.name })

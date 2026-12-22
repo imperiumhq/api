@@ -38,7 +38,7 @@ admin.use('/admin/*', async (c, next) => {
   const role = u.admin || !u.adminRoleId ? [] : await rolePerms(u.adminRoleId)
   if (!u.admin && !(perm && holdsAdmin(role, perm))) throw forbidden('Only admins can do that.')
   if (!keyAllows(auth, perm ?? 'admin')) throw forbidden('This API key cannot do that.')
-  if (auth.sessionId && (await needsTwoFactor(u.id))) throw twoFactorFirst()
+  if (!u.plugin && (await needsTwoFactor(u.id))) throw twoFactorFirst()
   c.set('adminGrant', perm ?? 'admin')
   c.set('adminMay', (p) => keyAllows(auth, p) && (u.admin || holdsAdmin(role, p)))
   if (!keyAllows(auth, 'admin')) c.set('auth', { ...auth, user: { ...u, admin: false } })
