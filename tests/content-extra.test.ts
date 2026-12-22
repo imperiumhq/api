@@ -172,9 +172,10 @@ describe('umod updates', () => {
     const w = await world()
     await sql`update servers set game = 'rust', software = 'oxide' where id = ${w.server.id}`
     const [r] = await sql`insert into content_installs (server_id, kind, source, project_id, version_id, version_name, name, path) values (${w.server.id}, 'plugin', 'umod', 'kits', '4.4.0', '4.4.0', 'Kits', 'oxide/plugins/Kits.cs') returning id::text`
-    on(UMOD, { name: 'Kits', title: 'Kits', slug: 'kits', latest_release_version: '4.4.1', download_url: 'https://umod.org/plugins/Kits.cs' })
+    on(`${UMOD}/plugins/kits\\.json`, { name: 'Kits', title: 'Kits', slug: 'kits', latest_release_version: '4.4.1', download_url: 'https://umod.org/plugins/Kits.cs' })
     const done = await api('PATCH', `/servers/${w.server.short_id}/content/${r.id}`, { cookie: w.cookie, body: { versionId: '4.4.1' } })
     expect(done.status).toBe(200)
+    expect(done.data).toMatchObject({ versionId: '4.4.1', path: 'oxide/plugins/Kits.cs' })
     expect(daemon('/files/pull')).toHaveLength(1)
     expect(daemon('/files/delete')).toHaveLength(0)
   })
