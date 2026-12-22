@@ -1,0 +1,35 @@
+{
+  "files": [
+    {
+      "path": "contract/routes.ts",
+      "description": "Every route with the permission it needs",
+      "scope": [
+        "src/routes/**",
+        "contract/**"
+      ]
+    },
+    {
+      "path": "contract/permissions.ts",
+      "description": "Which right includes which",
+      "scope": [
+        "src/**",
+        "contract/**"
+      ]
+    },
+    {
+      "path": "src/lib/net.ts",
+      "description": "The only way to reach an address that came from outside",
+      "scope": [
+        "src/**"
+      ]
+    },
+    {
+      "path": "src/demo/allowlist.ts",
+      "description": "What demo mode may do",
+      "scope": [
+        "src/routes/**",
+        "src/demo/**"
+      ]
+    }
+  ]
+}

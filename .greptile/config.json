@@ -1,0 +1,139 @@
+{
+  "strictness": 2,
+  "commentTypes": [
+    "logic",
+    "syntax"
+  ],
+  "autoReview": [
+    "open",
+    "push"
+  ],
+  "excludeAuthors": [
+    "dependabot[bot]"
+  ],
+  "ignorePatterns": "node_modules/**\nbun.lock\ntests/fixtures/**",
+  "fixWithAI": false,
+  "instructions": "The API of Imperium, an open-source game server panel, on Bun, Hono and Postgres. It faces the internet and controls daemons that run as root, so a missing check here can cost someone their machines. Users, staff with limited roles, API keys, plugins and nodes are all different callers with different rights. Put security, lost data and wrong rights before everything else. Read the whole path a change belongs to, including other callers. Say so when you are not sure.",
+  "context": {
+    "repos": [
+      "imperiumhq/daemon",
+      "imperiumhq/panel"
+    ]
+  },
+  "rules": [
+    {
+      "id": "rights",
+      "rule": "Every route checks who is calling and whether they may do this to this exact server, person or node. That includes staff roles, API key scopes, plugins and the demo. Nobody can give a right, limit or key they do not have themselves. New routes are listed in the contract with the right permission.",
+      "severity": "high",
+      "scope": [
+        "src/routes/**",
+        "src/plugins/**",
+        "contract/**"
+      ]
+    },
+    {
+      "id": "sql",
+      "rule": "Values reach SQL only as parameters. JSON columns get objects, never a string of JSON. Checks and the change they protect happen in one transaction with the right lock, so two requests at once can not both pass.",
+      "severity": "high",
+      "scope": [
+        "src/**",
+        "db/**"
+      ]
+    },
+    {
+      "id": "migrations",
+      "rule": "Migrations work on an empty database and on one full of data, do not lock large tables for long, never change a migration that was released, and never lose data without saying so.",
+      "severity": "high",
+      "scope": [
+        "db/migrations/**"
+      ]
+    },
+    {
+      "id": "outside-requests",
+      "rule": "Requests to an address that came from a person, plugin, template or import go through src/lib/net.ts, which resolves once, refuses private addresses, follows redirects by the same rules and connects to the checked address. Flag a direct fetch.",
+      "severity": "high",
+      "scope": [
+        "src/**"
+      ]
+    },
+    {
+      "id": "delete-last",
+      "rule": "Nothing is deleted on a node, database host or storage before it is certain that it is the right one and is no longer needed. Work that takes long holds the claim for its server and survives a restart of the API.",
+      "severity": "high",
+      "scope": [
+        "src/**"
+      ]
+    },
+    {
+      "id": "tokens",
+      "rule": "Tokens and links work once, expire, are stored hashed, are compared in constant time and are rate limited. Answers do not tell whether an account exists.",
+      "severity": "high",
+      "scope": [
+        "src/routes/{auth,account,daemon}.ts",
+        "src/lib/**"
+      ]
+    },
+    {
+      "id": "demo",
+      "rule": "Demo mode gets no new way to change anything. A new write route must be refused there.",
+      "severity": "high",
+      "scope": [
+        "src/demo/**",
+        "src/routes/**"
+      ]
+    },
+    {
+      "id": "node-calls",
+      "rule": "Calls to nodes have a timeout, one dead node never holds up the others, and saved settings that a node has not taken yet are shown as waiting.",
+      "severity": "medium",
+      "scope": [
+        "src/daemon/**",
+        "src/lib/**",
+        "src/routes/**"
+      ]
+    },
+    {
+      "id": "old-versions",
+      "rule": "Older daemons and older panels must keep working. Check what the node supports before relying on it.",
+      "severity": "medium"
+    },
+    {
+      "id": "scale",
+      "rule": "Lists are paged and queries have an index. Flag one query per row, and anything that loads every server or person.",
+      "severity": "medium",
+      "scope": [
+        "src/**"
+      ]
+    },
+    {
+      "id": "no-secrets",
+      "rule": "Keys, tokens, passwords, one-time links and full request bodies never reach logs, error messages, audit entries, process arguments, API answers or tests. Secrets are sealed at rest and are never sent back once saved.",
+      "severity": "high"
+    },
+    {
+      "id": "honest-results",
+      "rule": "Never report success before the thing is confirmed. A failure is shown with its real reason, unknown is shown as unknown and never as 0, and nothing is skipped silently.",
+      "severity": "high"
+    },
+    {
+      "id": "real-tests",
+      "rule": "A fix comes with a test that fails without it. Flag tests that were loosened to pass, or that depend on timing, order, the time of day or luck.",
+      "severity": "medium"
+    },
+    {
+      "id": "no-comments",
+      "rule": "Code has no comments. Names and small functions explain it. The only exceptions are existing header comments, workflow files and generated config files that customers edit.",
+      "severity": "low",
+      "scope": [
+        "**/*.rs",
+        "**/*.ts",
+        "**/*.vue"
+      ]
+    },
+    {
+      "id": "plain-copy",
+      "rule": "Text that people read is short, plain and calm, uses plain hyphens and never an em dash, and never calls Imperium a Minecraft panel, because it is for every game.",
+      "severity": "low"
+    }
+  ]
+}
