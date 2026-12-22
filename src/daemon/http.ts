@@ -1,6 +1,6 @@
 import { ApiError } from '../lib/http'
 import type { Daemon, Method } from './client'
-import { certificateTrouble, nodeFetch, type Place } from './place'
+import { certificateTrouble, nodeFetch, readUpTo, type Place } from './place'
 
 export type Target = { id: string; place: Place; key: string; next: { key: string; sealed: Uint8Array } | null }
 
@@ -14,7 +14,17 @@ const FRESH_MS = 20_000
 
 export const strange = () => new ApiError(503, 'node_certificate', 'Something else answered at the address of this node, or the node was installed again. Nothing was sent to it.')
 
-const offline = () => new ApiError(503, 'node_offline', 'The node is not answering right now.')
+export const held = () => new ApiError(503, 'node_blocked', 'Something between the panel and this node blocks the encrypted connection, so nothing was sent to it.')
+
+export const offline = () => new ApiError(503, 'node_offline', 'The node is not answering right now.')
+
+export const ANSWER_MAX = 64 * 1024 * 1024
+
+async function answer(res: Response) {
+  const text = await readUpTo(res, ANSWER_MAX)
+  if (text === null) throw new ApiError(502, 'daemon_error', 'The node sent more than the panel reads at once.')
+  return text
+}
 
 type Ask = { method: Method; path: string; body: string | Uint8Array | undefined; query: Record<string, string> | undefined; type: string; timeoutMs: number }
 
@@ -29,14 +39,14 @@ export class HttpDaemon implements Daemon {
   async raw(method: Method, path: string, body?: string | Uint8Array, query?: Record<string, string>): Promise<string> {
     const type = typeof body === 'string' || body === undefined ? 'text/plain' : 'application/octet-stream'
     const res = await this.send({ method, path, body, query, type, timeoutMs: 30_000 })
-    const text = await res.text()
+    const text = await answer(res)
     if (!res.ok) throw failure(res.status, text ? safeJson(text) : null)
     return text
   }
 
   async call<T>(method: Method, path: string, body?: unknown, query?: Record<string, string>, timeoutMs = 30_000): Promise<T> {
     const res = await this.send({ method, path, body: body === undefined ? undefined : JSON.stringify(body), query, type: 'application/json', timeoutMs })
-    const text = await res.text()
+    const text = await answer(res)
     const data = text ? safeJson(text) : null
     if (!res.ok) throw failure(res.status, data)
     return data as T

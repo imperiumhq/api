@@ -38,6 +38,28 @@ export function nodeFetch(place: Place, url: string | URL, init: RequestInit): P
   return fetch(url, { ...init, redirect: 'error', tls: pinned(place.cert) } as RequestInit)
 }
 
+export async function readUpTo(res: Response, max: number): Promise<string | null> {
+  if (Number(res.headers.get('content-length') ?? 0) > max) {
+    await res.body?.cancel()
+    return null
+  }
+  if (!res.body) return ''
+  const reader = res.body.getReader()
+  const read = new TextDecoder()
+  let size = 0
+  let text = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) return text + read.decode()
+    size += value.length
+    if (size > max) {
+      await reader.cancel()
+      return null
+    }
+    text += read.decode(value, { stream: true })
+  }
+}
+
 export function certificateTrouble(e: unknown) {
   const { code, message } = (e ?? {}) as { code?: unknown; message?: unknown }
   return message === NOT_PINNED || (typeof code === 'string' && /CERT|ISSUER|SELF_SIGNED/.test(code))
@@ -52,6 +74,8 @@ export function onThisMachine(url: string) {
   }
 }
 
+export const openPanel = (url: string) => /^http:/i.test(url) && !onThisMachine(url)
+
 export type Connection = 'encrypted' | 'certificate' | 'local' | 'open'
 
 export function connectionOf(url: string | null, cert: string | null): Connection | null {
@@ -60,3 +84,5 @@ export function connectionOf(url: string | null, cert: string | null): Connectio
   if (/^https:/i.test(url)) return 'certificate'
   return onThisMachine(url) ? 'local' : 'open'
 }
+
+export const withheld = (n: { api_url: string | null; tls_cert: string | null; tls_seen_at: Date | null; plain_allowed: boolean }) => connectionOf(n.api_url, n.tls_cert) === 'open' && n.tls_seen_at !== null && !n.plain_allowed
