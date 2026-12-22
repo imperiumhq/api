@@ -130,7 +130,10 @@ export async function specFor(serverId: string, db: Sql = sql) {
 
 const markSent = (serverId: string, db: Sql) => db`update servers set spec_dirty_at = null, spec_next_at = null, spec_tries = 0, spec_error = null where id = ${serverId} and spec_dirty_at is not null`
 
-export async function pushSpec(serverId: string, db: Sql = sql) {
+export async function pushSpec(serverId: string, db: Sql = sql): Promise<ServerSpec | undefined> {
+  if (db === sql) return sql.begin((tx) => pushSpec(serverId, tx as unknown as Sql))
+  const [mine] = await db`select 1 from servers where id = ${serverId} for no key update`
+  if (!mine) return undefined
   const found = await located(serverId, db)
   if (!found) return undefined
   await (await daemonFor(found.node)).call('PUT', `/api/servers/${found.spec.uuid}`, found.spec)
@@ -183,7 +186,7 @@ export async function deliverSpecs(nodeId: string, db: Sql = sql): Promise<{ sen
   let sent = 0
   for (const w of waiting) {
     const go = await db.begin(async (tx) => {
-      const [s] = await tx`select spec_tries from servers where id = ${w.id} and node_id = ${nodeId} and spec_dirty_at is not null and status is distinct from 'transferring' for update skip locked`
+      const [s] = await tx`select spec_tries from servers where id = ${w.id} and node_id = ${nodeId} and spec_dirty_at is not null and status is distinct from 'transferring' for no key update skip locked`
       if (!s) return true
       try {
         await pushSpec(w.id, tx as unknown as Sql)

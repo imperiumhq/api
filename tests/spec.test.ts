@@ -114,6 +114,65 @@ describe('server spec', () => {
     })
   })
 
+  function heldPut() {
+    const asked = Promise.withResolvers<void>()
+    const answer = Promise.withResolvers<object>()
+    let n = 0
+    reply('PUT /api/servers/.*', () => {
+      if (n++) return {}
+      asked.resolve()
+      return answer.promise
+    })
+    return { asked: asked.promise, let: () => answer.resolve({}) }
+  }
+  const last = () => calls.at(-1)!.body as any
+
+  test('two changes at once leave the node with both', async () => {
+    const w = await world()
+    const put = heldPut()
+    const first = sql.begin(async (tx) => {
+      await tx`insert into allocations (node_id, ip, port, server_id) values (${w.node}, '10.0.0.1', 20000, ${w.server.id})`
+      return sendSpec(w.server.id, tx)
+    })
+    await put.asked
+    const second = (async () => {
+      await sql`update servers set memory_mib = 4096 where id = ${w.server.id}`
+      return sendSpec(w.server.id)
+    })()
+    put.let()
+    expect(await first).toEqual({ synced: true, error: null })
+    expect(await second).toEqual({ synced: true, error: null })
+    expect(calls).toHaveLength(2)
+    expect(last().limits.memory_mb).toBe(4096)
+    expect(last().ports.map((p: { port: number }) => p.port)).toEqual([25565, 20000])
+  })
+
+  test('a suspension is the last thing the node hears', async () => {
+    const w = await world()
+    const put = heldPut()
+    const first = sendSpec(w.server.id)
+    await put.asked
+    const second = (async () => {
+      await sql`update servers set status = 'suspended', suspended_at = now() where id = ${w.server.id}`
+      return sendSpec(w.server.id)
+    })()
+    put.let()
+    await Promise.all([first, second])
+    expect(calls.map((c) => (c.body as any).suspended)).toEqual([false, true])
+  })
+
+  test('a change that is marked while another is on its way still waits to be sent', async () => {
+    const w = await world()
+    const put = heldPut()
+    const first = sendSpec(w.server.id)
+    await put.asked
+    const marked = (async () => queueSpecs({ node: w.node }))()
+    put.let()
+    await Promise.all([first, marked])
+    expect((await sql`select spec_dirty_at is not null as waiting from servers`)[0].waiting).toBe(true)
+    expect(await deliverSpecs(w.node)).toEqual({ sent: 1, left: 0 })
+  })
+
   test('stop commands map to what the daemon understands', () => {
     expect(stopMethod('^C')).toEqual({ type: 'signal', value: 'SIGINT' })
     expect(stopMethod('^^C')).toEqual({ type: 'signal', value: 'SIGKILL' })
