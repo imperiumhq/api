@@ -3,7 +3,8 @@ import type { Permission } from '../../contract/permissions'
 import { nodeSays } from './node-says'
 import type { LivePower, NodeSays, Power, ServerCard, ServerStatus, Stats } from '../../contract/types'
 import { daemonFor, type Method } from '../daemon/client'
-import { placeOf } from '../daemon/place'
+import { held } from '../daemon/http'
+import { placeOf, withheld } from '../daemon/place'
 import { sql } from './db'
 import { ApiError, bad, forbidden } from './http'
 import { liveOf, noteStates, powerOf, snapshots } from './live'
@@ -29,8 +30,9 @@ export function camel(v: unknown): unknown {
 }
 
 export async function nodePlace(nodeId: string) {
-  const [n] = await sql`select api_url, tls_cert from nodes where id = ${nodeId}`
+  const [n] = await sql`select api_url, tls_cert, tls_seen_at, plain_allowed from nodes where id = ${nodeId}`
   if (!n?.api_url) throw new ApiError(503, 'node_unlinked', 'This node has not finished connecting yet.')
+  if (withheld(n as Parameters<typeof withheld>[0])) throw held()
   return placeOf(String(n.api_url), n.tls_cert)
 }
 

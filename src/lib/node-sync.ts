@@ -9,12 +9,13 @@ import { askGame, nothing, plansFor } from './players-query'
 import { clearNodeRemovals } from './removal'
 import { deliverSchedules, readRuns } from './schedules'
 import { deliverSpecs, queueSpecs } from './spec'
+import { tellAdmins } from './tell'
 import { saveSamples, traffic, type Sample } from './usage'
 import { hook } from './webhooks'
 
 type Stats = { cpu_absolute?: unknown; memory_bytes?: unknown; disk_bytes?: unknown; uptime_ms?: unknown; network?: { rx_bytes?: unknown; tx_bytes?: unknown } }
 export type NodeServer = { uuid?: string; state?: string; install_error?: string | null; stats?: Stats; install?: string | null }
-type System = { version?: unknown; features?: unknown; container_runtime?: unknown; allowed_mounts?: unknown; host?: unknown; sftp?: unknown }
+type System = { version?: unknown; features?: unknown; container_runtime?: unknown; allowed_mounts?: unknown; host?: unknown; sftp?: unknown; key_from?: unknown }
 
 const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v)
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null)
@@ -116,15 +117,13 @@ async function stopSuspended(db: Sql, d: Daemon, nodeId: string, states: Map<str
 
 export const OFFLINE_ALERT_MINS = 5
 
-const tellAdmins = (db: Sql, title: string, body: string) => db`insert into notifications (user_id, kind, title, body) select id, 'node', ${title}, ${body} from users where admin and suspended_at is null`
-
 async function wentAway(db: Sql, id: string) {
   await db.begin(async (tx) => {
     const [n] = await tx`update nodes set offline_since = coalesce(offline_since, now()) where id = ${id} returning name, maintenance, last_seen_at is not null as seen, offline_told_at, offline_since < now() - make_interval(mins => ${OFFLINE_ALERT_MINS}) as due, (select count(*)::int from servers where node_id = nodes.id) as servers`
     if (!n || !n.due || n.offline_told_at || n.maintenance || !n.seen) return
     await tx`update nodes set offline_told_at = now() where id = ${id}`
     hook('node.offline', { node: id, name: n.name, servers: n.servers, at: new Date().toISOString() })
-    await tellAdmins(tx as unknown as Sql, `${n.name} is offline`, `The panel has not reached it for ${OFFLINE_ALERT_MINS} minutes.${n.servers ? ` ${n.servers} server${n.servers === 1 ? ' is' : 's are'} on it.` : ''}`)
+    await tellAdmins(`${n.name} is offline`, `The panel has not reached it for ${OFFLINE_ALERT_MINS} minutes.${n.servers ? ` ${n.servers} server${n.servers === 1 ? ' is' : 's are'} on it.` : ''}`, tx as unknown as Sql)
   })
 }
 
@@ -134,7 +133,7 @@ async function cameBack(db: Sql, id: string) {
     if (!n) return
     await tx`update nodes set offline_since = null, offline_told_at = null where id = ${id}`
     if (n.offline_told_at) hook('node.online', { node: id, name: n.name, at: new Date().toISOString() })
-    if (n.offline_told_at) await tellAdmins(tx as unknown as Sql, `${n.name} is back`, 'The panel reaches it again. Changes that were waiting are being sent now.')
+    if (n.offline_told_at) await tellAdmins(`${n.name} is back`, 'The panel reaches it again. Changes that were waiting are being sent now.', tx as unknown as Sql)
   })
 }
 
@@ -160,7 +159,8 @@ export async function syncNode(db: Sql, id: string, now = new Date()): Promise<n
   const facts = { selfUpdate: features.includes('self-update'), features, ...(typeof sys.container_runtime === 'boolean' ? { containerRuntime: sys.container_runtime } : {}), ...(host ? { host } : {}), ...(sftp ? { sftp } : {}), ...(allowedMounts ? { allowedMounts } : {}) }
   const [was] = await db`select facts from nodes where id = ${id}`
   await db`update nodes set last_seen_at = now(), daemon_version = coalesce(${version}, daemon_version), facts = facts || ${facts} where id = ${id}`
-  calm(id)
+  await calm(id)
+  await db`update nodes set key_fixed = ${sys.key_from === 'environment'}, key_changed_at = case when ${sys.key_from === 'environment'} then null else key_changed_at end where id = ${id} and ${sys.key_from !== undefined} and tls_cert is not null and key_fixed is distinct from ${sys.key_from === 'environment'}`
   await cameBack(db, id)
   const learned = features.filter((f) => ['limits', 'mounts', 'suspend'].includes(f) && !(featuresOf(was?.facts) ?? []).includes(f))
   if (learned.length) await queueSpecs({ node: id }, db)

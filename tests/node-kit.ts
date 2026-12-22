@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { connect as dial, createServer, type AddressInfo, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createHmac } from 'node:crypto'
+import { createHmac, sign } from 'node:crypto'
 import { fingerprintOf } from '../src/daemon/place'
 
 export type Pair = { key: string; cert: string }
@@ -18,6 +18,12 @@ export function certificate(): Pair {
   }
 }
 
+export function vouchFor(old: Pair, next: Pair, signer = old) {
+  const was = fingerprintOf(old.cert)
+  const text = ['imperium certificate v1', was, fingerprintOf(next.cert)].join('\n')
+  return { was, signature: sign('sha256', Buffer.from(text), signer.key).toString('hex') }
+}
+
 export type Heard = { tls: boolean; path: string; key: string | null; body: string }
 
 export class FakeNode {
@@ -26,6 +32,8 @@ export class FakeNode {
   only = false
   rotates = true
   loseAnswer = false
+  keyFrom: 'file' | 'environment' | undefined
+  vouch: { was: string; signature: string } | undefined
   private own: Pair
   private servers: Bun.Server<undefined>[] = []
   private door!: Server
@@ -46,7 +54,7 @@ export class FakeNode {
       if (this.mode === 'old') return Response.json({ error: 'no' }, { status: 404 })
       const signer = this.mode === 'forged' ? 'someone else' : this.key
       const proof = createHmac('sha256', signer).update(['imperium identity v1', u.searchParams.get('nonce'), fingerprintOf(this.own.cert)].join('\n')).digest('hex')
-      return Response.json({ certificate: this.own.cert, proof })
+      return Response.json({ certificate: this.own.cert, proof, vouch: this.vouch })
     }
     if (this.only && !tls) return Response.json({ error: 'encrypted only' }, { status: 403 })
     if (key !== this.key && !u.searchParams.has('token')) return Response.json({ error: 'unauthorised' }, { status: 401 })
@@ -58,7 +66,7 @@ export class FakeNode {
     }
     if (u.pathname === '/api/servers') return Response.json([])
     if (u.pathname.startsWith('/download/')) return new Response('level data')
-    return Response.json({ version: '1.0.0', features: ['tls'] })
+    return Response.json({ version: '1.0.0', features: ['tls'], key_from: this.keyFrom })
   }
 
   private serve(tls: boolean) {
