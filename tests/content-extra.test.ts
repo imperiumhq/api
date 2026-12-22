@@ -167,6 +167,19 @@ describe('workshop', () => {
   })
 })
 
+describe('umod updates', () => {
+  test('the old file stays until the new one is there', async () => {
+    const w = await world()
+    await sql`update servers set game = 'rust', software = 'oxide' where id = ${w.server.id}`
+    const [r] = await sql`insert into content_installs (server_id, kind, source, project_id, version_id, version_name, name, path) values (${w.server.id}, 'plugin', 'umod', 'kits', '4.4.0', '4.4.0', 'Kits', 'oxide/plugins/Kits.cs') returning id::text`
+    on(UMOD, { name: 'Kits', title: 'Kits', slug: 'kits', latest_release_version: '4.4.1', download_url: 'https://umod.org/plugins/Kits.cs' })
+    const done = await api('PATCH', `/servers/${w.server.short_id}/content/${r.id}`, { cookie: w.cookie, body: { versionId: '4.4.1' } })
+    expect(done.status).toBe(200)
+    expect(daemon('/files/pull')).toHaveLength(1)
+    expect(daemon('/files/delete')).toHaveLength(0)
+  })
+})
+
 describe('umod', () => {
   const kits = { name: 'Kits', title: 'Kits', slug: 'kits', description: 'Kits', author: 'k1lly0u', latest_release_version: '4.4.1', download_url: 'https://umod.org/plugins/Kits.cs', downloads: 10, icon_url: '', url: 'https://umod.org/plugins/kits' }
 
@@ -287,6 +300,23 @@ describe('version changes', () => {
 })
 
 describe('game-state sync', () => {
+  test('only what changed is written, and the values of Startup are shown', async () => {
+    const w = await world()
+    await sql`insert into template_variables (template_id, env, name, default_value, rules) values (${w.template}, 'STEAM_BRANCH', 'Branch', 'public', 'nullable|string'), (${w.template}, 'AUTO_UPDATE', 'Update', '0', 'required|in:0,1')`
+    const [branch] = await sql`select id from template_variables where env = 'STEAM_BRANCH'`
+    await sql`insert into server_variables (server_id, variable_id, value) values (${w.server.id}, ${branch.id}, 'staging')`
+    const path = `/servers/${w.server.short_id}/game-state/steam`
+    const now = async () => (await api('GET', path, { cookie: w.cookie })).data.current
+    expect(await now()).toEqual({ branch: 'staging', autoUpdate: '0' })
+    const r = await api('PUT', path, { cookie: w.cookie, body: { value: { branch: 'public', autoUpdate: true }, fields: ['autoUpdate'] } })
+    expect(r.data.variables).toEqual(['AUTO_UPDATE'])
+    expect(await now()).toEqual({ branch: 'staging', autoUpdate: '1' })
+    await api('PUT', path, { cookie: w.cookie, body: { value: { branch: 'public', autoUpdate: false } } })
+    expect(await now()).toEqual({ branch: 'staging', autoUpdate: '0' })
+    await api('PUT', path, { cookie: w.cookie, body: { value: { branch: 'beta', autoUpdate: false } } })
+    expect(await now()).toEqual({ branch: 'beta', autoUpdate: '0' })
+  })
+
   test('steam settings land in matching template variables', async () => {
     const w = await world()
     await sql`insert into template_variables (template_id, env, name, default_value, rules) values (${w.template}, 'STEAM_BRANCH', 'Branch', 'public', 'nullable|string'), (${w.template}, 'AUTO_UPDATE', 'Update', '0', 'required|in:0,1')`

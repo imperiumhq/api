@@ -353,6 +353,24 @@ describe('modpacks', () => {
     expect(b).toEqual({ name: 'Before modpack install', ok: true })
   })
 
+  test('leaves a played world alone and says when old files are gone for good', async () => {
+    const w = await world()
+    const pack = zip({ 'modrinth.index.json': JSON.stringify(packIndex), 'overrides/config/a.txt': 'one', 'overrides/world/level.dat': 'new', 'overrides/world/region/r.0.0.mca': 'new', 'overrides/lobby/level.dat': 'new' })
+    on(`${MR}/project/tiny`, { id: 'tinyid', slug: 'tiny', title: 'Tiny', project_type: 'modpack' })
+    on(`${MR}/version/pv1`, { ...mrVersion('pv1', 'tinyid', 'Tiny-2.0.mrpack', [], '2.0'), files: [{ url: 'https://cdn.modrinth.com/data/tinyid/versions/pv1/Tiny-2.0.mrpack', filename: 'Tiny-2.0.mrpack', primary: true, size: pack.length, hashes: {} }] })
+    on(esc('https://cdn.modrinth.com/data/tinyid/versions/pv1/Tiny-2.0.mrpack'), pack)
+    const there: Record<string, string[]> = { '/': ['world', 'config'], '/world': ['level.dat', 'region'], '/config': ['a.txt'], config: ['a.txt'] }
+    reply('GET /api/servers/.*/files/list-directory', (c: { query?: Record<string, string> }) => (there[c.query?.directory ?? ''] ?? []).map((name) => ({ name })))
+    reply('POST /api/servers/.*/files/delete', { trashed: false })
+    const r = await api('POST', `/servers/${w.server.short_id}/content/modpack`, { cookie: w.cookie, body: { source: 'modrinth', projectId: 'tiny', versionId: 'pv1' } })
+    await settledWork()
+    const { data: task } = await api('GET', `/servers/${w.server.short_id}/tasks/${r.data.task}`, { cookie: w.cookie })
+    expect(task.result).toMatchObject({ keptWorlds: ['world'], goneForGood: true })
+    expect(task.result.warnings).toHaveLength(2)
+    const moved = (daemon('/files/rename')[0]!.body as { files: { to: string }[] }).files.map((f) => f.to).sort()
+    expect(moved).toEqual(['config/a.txt', 'lobby/level.dat'])
+  })
+
   test('refuses a version from another project', async () => {
     const w = await world()
     on(`${MR}/project/tiny`, { id: 'tinyid', slug: 'tiny', title: 'Tiny', project_type: 'modpack' })

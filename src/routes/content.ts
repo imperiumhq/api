@@ -444,7 +444,6 @@ content.patch('/servers/:id/content/:item', async (c) => {
     if (x.versionId === r.version_id) return c.json(out(r, { id: x.versionId, name: x.versionName }))
     const d = await daemon(a)
     const path = r.source === 'umod' ? `${dirOf(r.path.replace(/\.disabled$/, ''))}/${x.filename}${r.enabled ? '' : '.disabled'}` : r.enabled ? enabledPath(r, x.filename) : disabledPath(r, x.filename)
-    if (path === r.path) await removeFile(d, a, r.path)
     await pull(d, a, dirOf(path), x.url, baseOf(path), x.sha512)
     if (path !== r.path) await removeFile(d, a, r.path)
     const [u] = await sql`update content_installs set version_id = ${x.versionId}, version_name = ${x.versionName}, path = ${path}, sha512 = ${x.sha512}, updated_at = now() where id = ${r.id} returning ${cols}`
@@ -517,12 +516,25 @@ async function pool<T>(items: T[], n: number, fn: (t: T) => Promise<void>) {
   }))
 }
 
-async function applyOverrides(a: Access, d: Daemon, url: string, names: string[], made: Set<string>): Promise<{ moved: string[]; warning: string | null }> {
-  if (!names.length) return { moved: [], warning: null }
+const inPack = (n: string) => n.slice(n.indexOf('/') + 1)
+const topOf = (path: string) => (path.includes('/') ? path.slice(0, path.indexOf('/')) : '')
+
+export async function worldsAmong(d: Daemon, a: Access, paths: string[]) {
+  const tops = new Set(paths.map(topOf).filter(Boolean))
+  if (!tops.size) return []
+  const there = await namesIn(d, a, '/')
+  const worlds: string[] = []
+  for (const dir of there.filter((n) => tops.has(n))) if ((await namesIn(d, a, `/${dir}`)).includes('level.dat')) worlds.push(dir)
+  return worlds.sort()
+}
+
+async function applyOverrides(a: Access, d: Daemon, url: string, names: string[], made: Set<string>): Promise<{ moved: string[]; warning: string | null; trashed: boolean }> {
+  let trashed = true
+  if (!names.length) return { moved: [], warning: null, trashed }
   try {
     await pull(d, a, SCRATCH, url, 'pack.zip', null, made)
     await runWork(d, a.server.uuid, 'files/decompress', { root: SCRATCH, file: 'pack.zip' })
-    const targets = names.map((n) => ({ from: `${SCRATCH}/${n}`, to: n.slice(n.indexOf('/') + 1) }))
+    const targets = names.map((n) => ({ from: `${SCRATCH}/${n}`, to: inPack(n) }))
     const byDir = new Map<string, string[]>()
     for (const t of targets) byDir.set(dirOf(t.to), [...(byDir.get(dirOf(t.to)) ?? []), baseOf(t.to)])
     for (const [dir, files] of byDir) {
@@ -532,13 +544,13 @@ async function applyOverrides(a: Access, d: Daemon, url: string, names: string[]
         existing = Array.isArray(listed) ? listed : (listed?.data ?? [])
       } catch {}
       const clash = files.filter((f) => existing.some((e) => e.name === f))
-      await putAway(d, a, dir || '/', clash)
+      if (!(await putAway(d, a, dir || '/', clash))) trashed = false
       if (dir) await ensureDir(d, a, dir, made)
     }
     await d.call('PUT', at(a, 'files/rename'), { root: '/', files: targets })
-    return { moved: targets.map((t) => t.to), warning: null }
+    return { moved: targets.map((t) => t.to), warning: null, trashed }
   } catch (e) {
-    return { moved: [], warning: `Some config files from the pack could not be copied: ${e instanceof Error ? e.message : 'unknown error'}` }
+    return { moved: [], warning: `Some config files from the pack could not be copied: ${e instanceof Error ? e.message : 'unknown error'}`, trashed }
   } finally {
     await d.call('POST', at(a, 'files/delete'), { root: '/', files: [SCRATCH] }).catch(() => {})
   }
@@ -595,14 +607,18 @@ async function installPack(a: Access, w: Work, p: PackJob) {
   const { keep, skipped } = serverFiles(index)
   const d = await daemon(a)
   const backup = p.backupFirst ? await backupFor(a, w, 'Before modpack install') : null
-  if (p.clean) await removeOldMods(a, d, w)
+  let trashed = p.clean ? await removeOldMods(a, d, w) : true
   await w.step('download')
   await stillOff(a)
   const made = new Set<string>()
   const installed: string[] = []
   const failed: { path: string; error: string }[] = []
   const outside = keep.filter((x) => !packUrlOk(x.downloads[0]!))
-  const good = keep.filter((x) => packUrlOk(x.downloads[0]!))
+  const allowed = keep.filter((x) => packUrlOk(x.downloads[0]!))
+  const keptWorlds = await worldsAmong(d, a, [...allowed.map((x) => x.path), ...overrides.map(inPack)])
+  const mine = (path: string) => keptWorlds.includes(topOf(path))
+  const good = allowed.filter((x) => !mine(x.path))
+  for (const x of allowed) if (mine(x.path)) skipped.push(x.path)
   for (const x of outside) skipped.push(x.path)
   for (const dir of [...new Set(good.map((x) => dirOf(x.path)).filter(Boolean))]) await ensureDir(d, a, dir, made)
   await pool(good, 4, async (x) => {
@@ -615,7 +631,8 @@ async function installPack(a: Access, w: Work, p: PackJob) {
   })
   await w.step('configs')
   await stillOff(a)
-  const o = await applyOverrides(a, d, p.url, overrides, made)
+  const o = await applyOverrides(a, d, p.url, overrides.filter((n) => !mine(inPack(n))), made)
+  trashed = o.trashed && trashed
   const loader = loaderOf(index.dependencies ?? {})
   const name = typeof index.name === 'string' && index.name ? index.name.slice(0, 128) : p.project.title
   await w.step('configs')
@@ -635,7 +652,13 @@ async function installPack(a: Access, w: Work, p: PackJob) {
     skippedFiles: skipped,
     failed,
     overrides: o.moved.length,
-    warnings: o.warning ? [o.warning] : [],
+    warnings: [
+      ...(o.warning ? [o.warning] : []),
+      ...(keptWorlds.length ? [`The pack brings files for ${keptWorlds.join(', ')}. You have a world there, so it was left as it is.`] : []),
+      ...(trashed ? [] : ['The node was short on space, so replaced files were deleted for good and are not in the trash.']),
+    ],
+    goneForGood: !trashed,
+    keptWorlds,
     software: loader.software,
     version: loader.version,
     loader: loader.loader,
@@ -644,7 +667,8 @@ async function installPack(a: Access, w: Work, p: PackJob) {
   await log(a, 'content.modpack', name, { version: p.v.version_number, installed: installed.length, skipped: skipped.length, failed: failed.length, software: loader.software, gameVersion: loader.version })
 }
 
-async function removeOldMods(a: Access, d: Daemon, w: Work) {
+async function removeOldMods(a: Access, d: Daemon, w: Work): Promise<boolean> {
+  let trashed = true
   await w.step('files')
   await stillOff(a)
   const old = (await sql`select ${cols} from content_installs where server_id = ${a.server.id} and (kind = 'modpack' or kind = 'mod')`) as Row[]
@@ -656,9 +680,10 @@ async function removeOldMods(a: Access, d: Daemon, w: Work) {
       if (e instanceof ApiError && e.status !== 503) return []
       throw e
     })
-    await putAway(d, a, dir || '/', there.filter((n) => names.has(n)))
+    if (!(await putAway(d, a, dir || '/', there.filter((n) => names.has(n))))) trashed = false
   }
   await sql`delete from content_installs where server_id = ${a.server.id} and (kind = 'modpack' or kind = 'mod')`
+  return trashed
 }
 
 content.get('/servers/:id/content/search', async (c) => {
