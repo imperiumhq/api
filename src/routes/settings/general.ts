@@ -8,7 +8,7 @@ import { deleteServers } from '../../lib/removal'
 import { sendSpec } from '../../lib/spec'
 import { syncStateVars } from '../../lib/state-vars'
 import { access, can, log, type Access } from '../../lib/servers'
-import { isUp, startInstall, stopAndInstall } from '../../lib/swap'
+import { startInstall, stopAndInstall } from '../../lib/swap'
 import { claim } from '../../lib/work'
 import { daemon, ip, iso } from './common'
 
@@ -180,7 +180,6 @@ general.post('/servers/:id/reinstall', async (c) => {
     })
     return c.json({ task: w.id, state: 'running', status: null }, 202)
   }
-  if (await isUp(a).catch(() => false)) throw conflict('Stop the server before you reinstall it.', 'server_running')
   const w = await claim(a, { kind: 'reinstall', subject: a.server.name, steps: ['install'], status: 'installing' })
   try {
     await startInstall(a)

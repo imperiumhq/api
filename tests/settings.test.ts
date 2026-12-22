@@ -80,13 +80,17 @@ describe('POST /reinstall', () => {
     const w = await world()
     let state = 'running'
     reply('GET /api/servers/[0-9a-f-]+', () => ({ state }))
+    reply('POST /api/servers/.*/reinstall', () => {
+      if (state === 'running') throw new ApiError(409, 'daemon_error', 'stop the server before reinstalling it')
+    })
     reply('POST /api/servers/.*/power', () => {
       state = 'offline'
       return { state }
     })
     const no = await api('POST', '/servers/smp00001/reinstall', { cookie: w.cookie })
     expect([no.status, no.data.error.code]).toEqual([409, 'server_running'])
-    expect(calls.some((c) => c.path.endsWith('/reinstall'))).toBe(false)
+    expect((await sql`select status from servers`)[0].status).toBeNull()
+    calls.length = 0
     const m = await member(w.server.id, ['settings.reinstall'])
     expect((await api('POST', '/servers/smp00001/reinstall', { cookie: m.cookie, body: { stop: true } })).status).toBe(403)
     expect((await api('POST', '/servers/smp00001/reinstall', { cookie: w.cookie, body: { stop: true } })).status).toBe(202)

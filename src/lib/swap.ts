@@ -76,5 +76,10 @@ export async function stopAndInstall(a: OnNode, w: Work) {
 }
 
 export async function startInstall(a: OnNode) {
-  await (await daemonFor(a.server.node_id)).call('POST', at(a, 'reinstall'))
+  try {
+    await (await daemonFor(a.server.node_id)).call('POST', at(a, 'reinstall'))
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 409 && (await isUp(a).catch(() => false))) throw conflict('Stop the server before you reinstall it.', 'server_running')
+    throw e
+  }
 }

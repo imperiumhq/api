@@ -10,7 +10,7 @@ import { lossesOf } from '../../lib/losses'
 import { ONLINE, unreserved } from '../../lib/nodes'
 import { deleteServers } from '../../lib/removal'
 import { sendSpec } from '../../lib/spec'
-import { isUp, stopAndInstall } from '../../lib/swap'
+import { startInstall, stopAndInstall } from '../../lib/swap'
 import { mayStart } from '../../lib/start'
 import { refreshSubdomains } from '../../lib/subdomains'
 import { claim, ensureFree, settleWork } from '../../lib/work'
@@ -126,10 +126,9 @@ serverTools.post('/admin/servers/:id/reinstall', async (c) => {
     w.run(() => stopAndInstall({ server: s }, w))
     return c.json({ task: w.id, state: 'running', status: s.status }, 202)
   }
-  if (await isUp({ server: s }).catch(() => false)) throw conflict('Stop the server before you reinstall it.', 'server_running')
   const w = await claim(who, { kind: 'reinstall', subject: s.name, steps: ['install'], status: 'installing' })
   try {
-    await (await daemonFor(s.node_id)).call('POST', `/api/servers/${s.uuid}/reinstall`)
+    await startInstall({ server: s })
   } catch (e) {
     await w.drop()
     throw e

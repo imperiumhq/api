@@ -102,6 +102,9 @@ describe('one server', () => {
     const cookie = await boss()
     let state = 'running'
     reply('GET /api/servers/[0-9a-f-]+', () => ({ state }))
+    reply('POST /api/servers/.*/reinstall', () => {
+      if (state === 'running') throw new ApiError(409, 'daemon_error', 'stop the server before reinstalling it')
+    })
     reply('POST /api/servers/.*/power', () => {
       state = 'offline'
       return { state }
