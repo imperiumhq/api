@@ -4,6 +4,7 @@ export const nodes = [
   r('GET', '/admin/nodes', 'admin.nodes.read'),
   r('POST', '/admin/nodes', 'admin.nodes.edit'),
   r('POST', '/admin/nodes/enrol-token', 'admin.nodes.edit'),
+  r('POST', '/admin/nodes/confirm', 'admin'),
   r('GET', '/admin/nodes/:node', 'admin.nodes.read', 'both', 'GET /api/system'),
   r('PATCH', '/admin/nodes/:node', 'admin.nodes.edit'),
   r('DELETE', '/admin/nodes/:node', 'admin.nodes.delete'),

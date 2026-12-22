@@ -1,19 +1,22 @@
 import { isIP } from 'node:net'
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { admin as requireAdmin } from '../../lib/auth'
 import { sql, type Sql } from '../../lib/db'
-import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
+import { ApiError, bad, body, bool, conflict, forbidden, int, notFound, str } from '../../lib/http'
 import { ONLINE, ip, newEnrolToken, parsePorts, unreserved, usage } from '../../lib/nodes'
 import { featuresOf, nodeCan } from '../../lib/node-features'
 import { privateIp } from '../../lib/remote'
 import { httpUrl, panelUrl } from '../../lib/settings'
+import { actsAsAdmin } from '../../lib/scopes'
+import { provenAt } from '../../daemon/address'
 import { daemonFor } from '../../daemon/client'
 import { isDemo } from '../../demo/mode'
 import { connectionOf, fingerprintOf, onThisMachine } from '../../daemon/place'
-import { changeKey, troubleOf } from '../../daemon/secure'
+import { changeKey, forgetSecure, troubleOf } from '../../daemon/secure'
 import { LIVE_TIMEOUT_MS } from '../../lib/server-view'
 import { deliverSpecs, queueSpecs } from '../../lib/spec'
 import { audit, idParam, iso, isObj, list, optId } from './common'
+import { confirmOptions, confirmed } from './confirm'
 
 export const nodes = new Hono()
 
@@ -155,8 +158,9 @@ nodes.post('/admin/nodes/enrol-token', async (c) => {
   const nodeId = optId(b.node ?? b.nodeId, 'node')
   let name = ''
   if (nodeId) {
-    const [n] = await sql`select name from nodes where id = ${nodeId}`
+    const [n] = await sql`select name, token_enc is not null or exists (select 1 from servers where node_id = nodes.id) as used from nodes where id = ${nodeId}`
     if (!n) throw bad('That node was not found.', 'node')
+    if (n.used && !actsAsAdmin(c.get('auth')!)) throw forbidden('Only full admins can connect another machine as this node.')
     name = n.name
   }
   const { token: t, expiresAt } = await newEnrolToken(nodeId, actor.id)
@@ -164,6 +168,8 @@ nodes.post('/admin/nodes/enrol-token', async (c) => {
   const panel = await panelUrl(new URL(c.req.url).origin)
   return c.json({ token: t, expiresAt: iso(expiresAt), node: nodeId, panelOpen: openPanel(panel), command: `curl -fsSL https://rcon.sh | sudo sh -s -- --token=${t} --panel=${panel}` }, 201)
 })
+
+nodes.post('/admin/nodes/confirm', async (c) => c.json(await confirmOptions(c, 'nodes')))
 
 nodes.get('/admin/nodes/:node', async (c) => {
   const id = idParam(c, 'node', 'Node')
@@ -194,17 +200,38 @@ nodes.get('/admin/nodes/:node', async (c) => {
   })
 })
 
+async function newAddress(c: Context, id: string, b: Record<string, unknown>, i: NodeInput) {
+  if (i.apiUrl === undefined) return null
+  const [n] = await sql`select api_url, tls_cert, token_enc, token_next_enc from nodes where id = ${id}`
+  if (!n) throw notFound('Node')
+  if (!n.token_enc || n.api_url === i.apiUrl) return null
+  if (!actsAsAdmin(c.get('auth')!)) throw forbidden('Only full admins can change the address of a connected node.')
+  await confirmed(c, b, 'nodes')
+  const at = i.apiUrl === null ? { url: null, cert: n.tls_cert as string | null } : await provenAt(n, i.apiUrl)
+  i.apiUrl = at.url
+  return { cert: at.cert, was: n.api_url as string | null, wasCert: n.tls_cert as string | null, key: new Uint8Array(n.token_enc) }
+}
+
 nodes.patch('/admin/nodes/:node', async (c) => {
   requireAdmin(c)
   const id = idParam(c, 'node', 'Node')
   const before = await one(id)
-  const i = await nodeInput(await body(c), false)
+  const b = await body(c)
+  const i = await nodeInput(b, false)
   if (i.apiUrl && before.connection?.state === 'encrypted') i.apiUrl = i.apiUrl.replace(/^http:/i, 'https:')
   if (i.name && i.name !== before.name) {
     const [dupe] = await sql`select 1 from nodes where name = ${i.name} and id <> ${id}`
     if (dupe) throw conflict('A node with that name already exists.')
   }
+  const moved = await newAddress(c, id, b, i)
   await sql.begin(async (tx) => {
+    if (i.apiUrl !== undefined) {
+      const [now] = await tx`select api_url, tls_cert, token_enc from nodes where id = ${id} for update`
+      if (!now) throw notFound('Node')
+      const same = moved ? now.api_url === moved.was && now.tls_cert === moved.wasCert && !!now.token_enc && Buffer.from(now.token_enc).equals(moved.key) : !now.token_enc || now.api_url === i.apiUrl
+      if (!same) throw conflict('The connection to this node changed in the meantime. Look at it again.')
+      if (moved && moved.cert !== moved.wasCert) await tx`update nodes set tls_cert = ${moved.cert}, encrypted_at = now() where id = ${id}`
+    }
     await tx`update nodes set
       name = coalesce(${i.name ?? null}, name),
       fqdn = coalesce(${i.fqdn ?? null}, fqdn),
@@ -223,6 +250,7 @@ nodes.patch('/admin/nodes/:node', async (c) => {
     const { locationId, ...rest } = i
     await audit(c, action, before.name, plain(before), { ...plain(before), ...rest, ...(locationId !== undefined ? { location: locationId } : {}) }, tx)
   })
+  if (moved) forgetSecure(id)
   return c.json(await one(id))
 })
 
