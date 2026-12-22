@@ -462,7 +462,7 @@ players.get('/servers/:id/map', async (c) => {
 })
 
 players.put('/servers/:id/map/places', async (c) => {
-  const a = await access(c, 'map.read')
+  const a = await access(c, 'map.edit')
   const b = await body(c)
   const world = b.world === undefined ? 'overworld' : str(b.world, 'world', { max: 64 })
   if (!/^[A-Za-z0-9_\-:. ]+$/.test(world)) throw bad('world has characters we do not allow.', 'world')

@@ -253,6 +253,17 @@ describe('players', () => {
     expect((await api('GET', `/servers/${w.server.short_id}/map`, { cookie: w.cookie })).data.places).toHaveLength(0)
   })
 
+  test('saving places needs the right to change them', async () => {
+    const w = await world()
+    const u = await user()
+    await sql`insert into server_members (server_id, user_id, permissions) values (${w.server.id}, ${u.id}, '{map.read}')`
+    const cookie = await signIn(u.id)
+    const put = () => api('PUT', `/servers/${w.server.short_id}/map/places`, { cookie, body: { places: [] } })
+    expect((await put()).status).toBe(403)
+    await sql`update server_members set permissions = '{map.read,map.edit}'`
+    expect((await put()).status).toBe(200)
+  })
+
   test('map shows positions when the query has them', async () => {
     const w = await world()
     reply('POST /api/servers/.*/query', { online: true, list: [{ name: 'Steve', id: steve.gameId, x: 10, z: 20 }, { name: 'Alex' }] })

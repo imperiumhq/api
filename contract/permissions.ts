@@ -4,7 +4,7 @@ export const permissions = {
   files: ['files.read', 'files.read-content', 'files.write', 'files.delete', 'files.archive', 'files.sftp'],
   content: ['content.read', 'content.install', 'content.remove', 'content.modpack'],
   players: ['players.read', 'players.message', 'players.kick', 'players.ban', 'players.in-game', 'players.notes'],
-  map: ['map.read', 'map.teleport'],
+  map: ['map.read', 'map.edit', 'map.teleport'],
   backups: ['backups.read', 'backups.create', 'backups.restore', 'backups.delete', 'backups.download'],
   schedules: ['schedules.read', 'schedules.write', 'schedules.run'],
   databases: ['databases.read', 'databases.write', 'databases.view-password'],

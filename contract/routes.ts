@@ -160,7 +160,7 @@ export const players = [
   s('PUT', '/broadcasts', 'players.message'),
   s('POST', '/say', 'players.message', 'both', 'POST /api/servers/{uuid}/commands'),
   s('GET', '/map', 'map.read', 'both', 'companion resource'),
-  s('PUT', '/map/places', 'map.read'),
+  s('PUT', '/map/places', 'map.edit'),
 ]
 
 export const backups = [
@@ -338,6 +338,7 @@ export const bodyChecks: Record<string, (Permission | AdminPermission)[]> = {
   'PUT /admin/backup-destinations': ['admin.resources.delete'],
   'POST /servers/:id/power': ['power.start', 'power.stop', 'power.restart', 'power.kill'],
   'POST /servers/:id/players/:player/actions': ['players.message', 'players.kick', 'players.ban', 'players.in-game', 'map.teleport'],
+  'POST /servers/:id/reinstall': ['power.stop'],
   'GET /servers/:id/files/search': ['files.read-content'],
   'GET /servers/:id/databases': ['databases.view-password'],
 }
