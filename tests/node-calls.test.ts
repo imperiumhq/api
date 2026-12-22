@@ -4,7 +4,7 @@ import { fingerprintOf } from '../src/daemon/place'
 import { hash, open, seal, token } from '../src/lib/crypto'
 import { sql } from '../src/lib/db'
 import { newNonce, nodeKey, pairedMac } from '../src/lib/node-sign'
-import { app, signIn, user, world } from './helpers'
+import { api, app, signIn, user, world } from './helpers'
 import { certificate, type Pair } from './node-kit'
 
 let pair: Pair
@@ -172,4 +172,77 @@ test('installing a node again replaces its certificate, and an older installer s
   expect(old.status).toBe(201)
   ;[n] = await sql`select tls_cert, api_url from nodes where id = ${w.node}`
   expect(n).toEqual({ tls_cert: null, api_url: 'http://198.51.100.7:8080' })
+})
+
+const enrolling = (given: string, base = '') => app.request(`${base}/api/daemon/enrol`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: given, apiUrl: 'http://198.51.100.7:8080' }) })
+
+test('admins hear of it when a connected node is connected again, and only then', async () => {
+  const w = await world()
+  const cookie = await signIn((await user({ admin: true })).id)
+  const told = () => sql`select body from notifications where title like '%was connected again'`
+  const pairOnce = async () => {
+    const given = await made(cookie, w.node)
+    const body = wish(newNonce())
+    expect((await send(PAIR, body, pairing(given, body))).status).toBe(201)
+  }
+  await pairOnce()
+  expect(await told()).toHaveLength(0)
+  await pairOnce()
+  const rows = await told()
+  expect(rows).toHaveLength(1)
+  expect(rows[0].body).toContain('198.51.100.7')
+  expect((await enrolling(await made(cookie, w.node))).status).toBe(201)
+  expect(await told()).toHaveLength(2)
+})
+
+test('a command for the encrypted way is not used readable over http', async () => {
+  const cookie = await signIn((await user({ admin: true })).id)
+  const given = await made(cookie)
+  const r = await enrolling(given, 'http://203.0.113.9')
+  expect(r.status).toBe(422)
+  expect(await r.text()).toContain('only has http')
+  expect(await sql`select 1 from nodes`).toHaveLength(0)
+  const body = wish(newNonce())
+  expect((await send(PAIR, body, pairing(given, body))).status).toBe(401)
+  expect((await enrolling(await made(cookie), 'https://panel.example.com')).status).toBe(201)
+  expect((await enrolling(await made(cookie), 'http://127.0.0.1:3080')).status).toBe(201)
+  const old = token()
+  await sql`insert into node_enrol_tokens (token_hash, expires_at) values (${hash(old)}, now() + interval '1 hour')`
+  expect((await enrolling(old, 'http://203.0.113.9')).status).toBe(201)
+})
+
+test('an encrypted node does not send its key readable once the key is new', async () => {
+  const id = (await world()).node
+  const w = await keyed(id)
+  const bearer = async (base: string) => (await app.request(`${base}${STATE}`, { method: 'POST', body: EMPTY, headers: { authorization: `Bearer ${w.node}.${w.key}` } })).status
+  expect(await bearer('http://203.0.113.9')).toBe(200)
+  await sql`update nodes set tls_cert = ${pair.cert} where id = ${id}`
+  expect(await bearer('http://203.0.113.9')).toBe(200)
+  await sql`update nodes set key_changed_at = now() where id = ${id}`
+  expect(await bearer('http://203.0.113.9')).toBe(401)
+  expect(await bearer('https://panel.example.com')).toBe(200)
+  expect(await bearer('http://127.0.0.1:3080')).toBe(200)
+})
+
+test('a caller nobody knows is turned away before the body is read', async () => {
+  const w = await keyed((await world()).node)
+  let read = 0
+  const flood = () =>
+    new ReadableStream<Uint8Array>(
+      {
+        pull(ctl) {
+          read++
+          ctl.enqueue(new Uint8Array(65_536))
+        },
+      },
+      { highWaterMark: 0 },
+    )
+  const post = async (path: string, authorization: string) => (await app.request(path, { method: 'POST', body: flood(), headers: { authorization } })).status
+  const unknown = signature({ ...w, node: crypto.randomUUID() }, STATE, '')
+  for (const header of ['', 'Bearer x', `Bearer ${w.node}.wrong`, unknown.header]) expect(await post(STATE, header)).toBe(401)
+  for (const header of ['', 'Bearer x', pairing('imp2_guessed', '')]) expect(await post(PAIR, header)).toBe(401)
+  expect(read).toBe(0)
+  expect(await post(STATE, signature({ ...w, key: 'guessed' }, STATE, '').header)).toBe(413)
+  expect(read).toBeLessThan(40)
+  expect((await api('POST', '/daemon/enrol', { body: { token: 'x'.repeat(70_000) } })).status).toBe(413)
 })

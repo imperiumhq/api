@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto'
 import { Hono, type MiddlewareHandler, type Next } from 'hono'
 import { hash, open, seal, token } from '../lib/crypto'
-import { Calls, MAC_HEADER, answerMac, callFits, goodNonce, newNonce, nodeKey, pairedMac, pairingFits, readCall, readPairing, type Call } from '../lib/node-sign'
+import { Calls, MAC_HEADER, TOKEN_PREFIX, answerMac, callFits, goodNonce, newNonce, nodeKey, pairedMac, pairingFits, readCall, readPairing, type Call } from '../lib/node-sign'
 import { fingerprintOf, readCertificate } from '../daemon/place'
 import { forgetSecure, promote } from '../daemon/secure'
 import { sql, type Sql } from '../lib/db'
@@ -11,11 +11,12 @@ import { onNode, toldBefore } from '../lib/moves'
 import { byNode, report } from '../lib/ptero/machines'
 import { dropTokens, unreserved } from '../lib/nodes'
 import { sendSpec, specs } from '../lib/spec'
+import { tellAdmins } from '../lib/tell'
 import { daemonFor } from '../daemon/client'
 import { clientIp, httpUrl, panelUrl } from '../lib/settings'
 import { emit } from '../plugins/events'
 import { settleWork } from '../lib/work'
-import { UUID, isObj, pick, whole, type LinkContext, type LinkEnv } from './daemon-common'
+import { UUID, bodyLimit, isObj, pick, readBody, readable, whole, type LinkContext, type LinkEnv } from './daemon-common'
 import { reports } from './daemon-reports'
 import { sftp } from './daemon-sftp'
 
@@ -47,7 +48,7 @@ const calls = new Calls(Date.now())
 async function signed(c: LinkContext, next: Next, call: Call) {
   const [n] = await sql`select id::text, uuid::text, name, token_enc, token_next_enc from nodes where uuid = ${call.node}::uuid`
   if (!n?.token_enc) throw unauthorised()
-  const sent = new Uint8Array(await c.req.arrayBuffer())
+  const sent = await readBody(c, bodyLimit(c.req.path))
   const path = c.req.path.slice(c.req.path.indexOf('/daemon/'))
   const [now, later] = [await opened(n.token_enc), await opened(n.token_next_enc)]
   const key = [now, later].find((k) => k && callFits(k, call, c.req.method, path, sent))
@@ -75,10 +76,12 @@ const linked: MiddlewareHandler<LinkEnv> = async (c, next) => {
   const uuid = given.slice(0, dot)
   const secret = given.slice(dot + 1)
   if (dot < 1 || !UUID.test(uuid) || !secret) throw unauthorised()
-  const [n] = await sql`select id::text, uuid::text, name, token_enc from nodes where uuid = ${uuid}::uuid`
+  const [n] = await sql`select id::text, uuid::text, name, token_enc, tls_cert is not null and (key_changed_at is not null or key_fixed) as closed from nodes where uuid = ${uuid}::uuid`
   if (!n?.token_enc) throw unauthorised()
   const real = await opened(n.token_enc)
   if (!real || !same(secret, real)) throw unauthorised()
+  if (n.closed && (await readable(c))) throw new ApiError(401, 'unauthenticated', 'This node signs its calls. An older daemon has to be updated or connected again.')
+  await readBody(c, bodyLimit(c.req.path))
   await sql`update nodes set last_seen_at = now() where id = ${n.id}`
   c.set('node', { id: n.id, uuid: n.uuid, name: n.name })
   await next()
@@ -101,10 +104,12 @@ async function enrol(tokenHash: string, b: Record<string, any>, apiUrl: string, 
     if (!t) throw spent()
     let node: { id: string; uuid: string; name: string }
     if (t.node_id) {
+      const [before] = await tx`select token_enc is not null as linked from nodes where id = ${t.node_id} for update`
       const [n] = await tx`update nodes set api_url = ${apiUrl}, token_enc = ${sealed}, daemon_version = coalesce(${version}, daemon_version), cpu_threads = coalesce(${threads}::int, cpu_threads), facts = facts || ${facts}, last_seen_at = now() where id = ${t.node_id} returning id::text, uuid::text, name`
       if (!n) throw new ApiError(401, 'enrol_token_invalid', 'The node this token was made for is gone. Make a new token.')
       node = n
       await dropTokens(n.id, tx)
+      if (before?.linked) await tellAdmins(`${n.name} was connected again`, `A machine at ${host} used a new add-node command, and the panel only talks to that machine now. If no admin did that, remove the node and look at the audit log.`, tx as unknown as Sql)
     } else {
       const base = (typeof b.name === 'string' && b.name.trim() ? b.name.trim() : host).slice(0, 56)
       const taken = await tx`select name from nodes where name = ${base} or name like ${base.replace(/[\\%_]/g, (m) => `\\${m}`) + ' (%)'}`
@@ -114,15 +119,20 @@ async function enrol(tokenHash: string, b: Record<string, any>, apiUrl: string, 
         values (${name}, ${host}, ${memory ?? 0}, ${disk ?? 0}, ${threads}, ${version}, ${apiUrl}, ${sealed}, ${facts}, now()) returning id::text, uuid::text, name`
       node = n
     }
-    await tx`update nodes set tls_cert = ${cert}, encrypted_at = case when ${cert !== null} then now() end, paired_at = now(), token_next_enc = null, key_changed_at = null where id = ${node.id}`
+    await tx`update nodes set tls_cert = ${cert}, encrypted_at = case when ${cert !== null} then now() end, paired_at = now(), token_next_enc = null, key_changed_at = null, key_fixed = false, plain_allowed = false, tls_offered = null, tls_offered_at = null, tls_seen_at = case when ${cert !== null} then now() end where id = ${node.id}`
     await tx`insert into audit_log (actor_id, action, target, before, after, ip) values (${t.created_by}, 'nodes.enrol', ${node.name}, null, ${{ apiUrl, version, node: node.id, ...(cert ? { fingerprint: fingerprintOf(cert) } : {}) }}, ${ip})`
     return node
   })
 }
 
 link.post('/daemon/enrol', async (c) => {
+  await readBody(c, bodyLimit(c.req.path))
   const b = await body(c)
   const given = str(b.token, 'token', { max: 512 })
+  if (given.startsWith(TOKEN_PREFIX) && (await readable(c))) {
+    await sql`update node_enrol_tokens set used_at = now(), token_enc = null where token_hash = ${hash(given)} and used_at is null`
+    throw new ApiError(422, 'update_daemon', 'This version of the daemon would get its key readable, because the panel only has http. That command no longer works. Make a new one and install the current version, or give the panel https.')
+  }
   const apiUrl = str(b.apiUrl ?? b.api_url, 'apiUrl', { max: 255 }).replace(/\/+$/, '')
   if (!httpUrl(apiUrl)) throw bad('apiUrl must be a full http or https address.', 'apiUrl')
   const secret = token()
@@ -132,12 +142,13 @@ link.post('/daemon/enrol', async (c) => {
 })
 
 link.post('/daemon/pair', async (c) => {
-  const sent = new Uint8Array(await c.req.arrayBuffer())
   const asked = readPairing(c.req.header('authorization') ?? '')
   if (!asked) throw spent()
   const [t] = await sql`select token_enc from node_enrol_tokens where token_hash = ${asked.id} and used_at is null and expires_at > now()`
   const given = await opened(t?.token_enc ?? null)
-  if (!given || !pairingFits(given, sent, asked.mac)) throw spent()
+  if (!given) throw spent()
+  const sent = await readBody(c, bodyLimit(c.req.path))
+  if (!pairingFits(given, sent, asked.mac)) throw spent()
   const b = await body(c)
   if (!goodNonce(b.nonce)) throw bad('nonce must be 64 hexadecimal characters.', 'nonce')
   const cert = readCertificate(b.certificate)
