@@ -1,16 +1,16 @@
 import { Hono } from 'hono'
 import type { Activity, UsagePoint } from '../../../contract/types'
-import { sql } from '../../lib/db'
+import { sql, type Sql } from '../../lib/db'
 import { ApiError, bad, body, bool, conflict, forbidden, str } from '../../lib/http'
 import { featuresOf } from '../../lib/node-features'
 import { lossesOf } from '../../lib/losses'
 import { deleteServers } from '../../lib/removal'
 import { sendSpec } from '../../lib/spec'
 import { syncStateVars } from '../../lib/state-vars'
-import { access, log, type Access } from '../../lib/servers'
-import { startInstall } from '../../lib/swap'
+import { access, can, log, type Access } from '../../lib/servers'
+import { startInstall, stopFirst } from '../../lib/swap'
 import { claim } from '../../lib/work'
-import { daemon, ip, iso } from './common'
+import { daemon, ip, iso, powerOf, up } from './common'
 
 export const general = new Hono()
 
@@ -169,6 +169,20 @@ general.get('/servers/:id/usage', async (c) => {
 
 general.post('/servers/:id/reinstall', async (c) => {
   const a = await access(c, 'settings.reinstall')
+  const b = await body(c)
+  if (b.stop !== undefined && bool(b.stop, 'stop')) {
+    can(a, 'power.stop')
+    const w = await claim(a, { kind: 'reinstall', subject: a.server.name, steps: ['stop', 'install'] })
+    const from = ip(c)
+    w.run(async () => {
+      await stopFirst(a)
+      await sql.begin((tx) => w.hand('installing', 'install', null, tx as unknown as Sql))
+      await startInstall(a)
+      await log(a, 'server.reinstall', a.server.name, { stopped: true }, from)
+    })
+    return c.json({ task: w.id, state: 'running', status: null }, 202)
+  }
+  if (up(await powerOf(a).catch(() => 'offline'))) throw conflict('Stop the server before you reinstall it.', 'server_running')
   const w = await claim(a, { kind: 'reinstall', subject: a.server.name, steps: ['install'], status: 'installing' })
   try {
     await startInstall(a)

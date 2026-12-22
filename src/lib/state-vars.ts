@@ -81,6 +81,29 @@ export async function syncStateVars(db: Sql, serverId: string, key: string, valu
   return out
 }
 
+export async function currentState(db: Sql, serverId: string, key: string): Promise<Record<string, string> | null> {
+  const map = STATE_VARS[key]
+  if (!map) return null
+  const rows = (await db`
+    select v.env, coalesce(sv.value, v.default_value) as value from servers s join template_variables v on v.template_id = s.template_id left join server_variables sv on sv.variable_id = v.id and sv.server_id = s.id
+    where s.id = ${serverId}`) as { env: string; value: string }[]
+  const out: Record<string, string> = {}
+  for (const [field, envs] of Object.entries(map)) {
+    if (key === 'cfx' && field === 'database') continue
+    const hit = envs.map((e) => rows.find((r) => r.env === e)).find(Boolean)
+    if (hit) out[field] = hit.value
+  }
+  return Object.keys(out).length ? out : null
+}
+
+export function changedOnly(key: string, value: unknown, was: unknown, fields: string[] | null): Record<string, unknown> {
+  const now = fieldsOf(value)
+  if (fields) return Object.fromEntries(Object.entries(now).filter(([k]) => fields.includes(k)))
+  const before = fieldsOf(was)
+  if (key === 'steam' && Object.hasOwn(before, 'branch') && before.branch === now.branch) delete now.branch
+  return now
+}
+
 export async function relinkDatabase(serverId: string, name: string, db: Sql) {
   const [r] = await db`select value from server_game_state where server_id = ${serverId} and key = 'cfx'`
   if (fieldsOf(r?.value).database === name) await syncStateVars(db, serverId, 'cfx', { database: name }, { passwords: true })

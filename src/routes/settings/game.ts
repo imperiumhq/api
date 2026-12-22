@@ -11,11 +11,11 @@ import { lockedCheck } from '../../lib/losses'
 import { unreserved } from '../../lib/nodes'
 import { access, log } from '../../lib/servers'
 import { createOnDaemon, pushSpec, sendSpec } from '../../lib/spec'
-import { syncStateVars } from '../../lib/state-vars'
+import { changedOnly, currentState, syncStateVars } from '../../lib/state-vars'
 import { backupFor, mustBeOff, namesIn, putAway, startInstall, stillOff } from '../../lib/swap'
 import { pickVersion } from '../../lib/template-version'
 import { claim } from '../../lib/work'
-import { daemon, has, ip, iso } from './common'
+import { daemon, has, ip, iso, list } from './common'
 
 export const game = new Hono()
 
@@ -31,7 +31,8 @@ game.get('/servers/:id/game-state/:key', async (c) => {
   const a = await access(c, 'settings.game')
   const key = stateKey(c.req.param('key'))
   const [r] = await sql`select value, updated_at from server_game_state where server_id = ${a.server.id} and key = ${key}`
-  return c.json({ key, value: r?.value ?? null, updatedAt: r ? iso(r.updated_at) : null })
+  const current = await currentState(sql, a.server.id, key)
+  return c.json({ key, value: r?.value ?? null, updatedAt: r ? iso(r.updated_at) : null, ...(current ? { current } : {}) })
 })
 
 game.put('/servers/:id/game-state/:key', async (c) => {
@@ -42,12 +43,14 @@ game.put('/servers/:id/game-state/:key', async (c) => {
   const value = b.value
   if (value === null || typeof value !== 'object') throw bad('The value must be an object or a list.', 'value')
   if (new TextEncoder().encode(JSON.stringify(value)).length > STATE_MAX) throw bad('That is too much to save. Keep it under 32 KiB.', 'value')
+  const fields = b.fields === undefined || b.fields === null ? null : list(b.fields, 'fields', { max: 50, item: 64 })
   const passwords = has(c, a, 'databases.view-password')
   const { r, set } = await sql.begin(async (tx) => {
+    const [was] = await tx`select value from server_game_state where server_id = ${a.server.id} and key = ${key} for update`
     const [r] = await tx`
       insert into server_game_state (server_id, key, value) values (${a.server.id}, ${key}, ${value as Record<string, unknown>})
       on conflict (server_id, key) do update set value = excluded.value, updated_at = now() returning value, updated_at`
-    return { r, set: await syncStateVars(tx as unknown as Sql, a.server.id, key, value, { passwords }) }
+    return { r, set: await syncStateVars(tx as unknown as Sql, a.server.id, key, changedOnly(key, value, was?.value, fields), { passwords }) }
   })
   await log(a, 'game.state', key, set.variables.length ? { variables: set.variables } : {}, ip(c))
   return c.json({ key, value: r.value, updatedAt: iso(r.updated_at), ...set })
@@ -91,12 +94,13 @@ game.post('/servers/:id/game', async (c) => {
   w.run(async () => {
     const d = await daemon(a)
     const backup = backupFirst ? await backupFor(a, w, `Before switching to ${t.name}`) : null
+    let trashed = true
     if (!keepFiles) {
       await w.step('files')
       const names = await namesIn(d, a, '/')
       await stillOff(a)
       await w.step('files', names.length > 0)
-      await putAway(d, a, '/', names)
+      trashed = await putAway(d, a, '/', names)
     }
     await w.step('switch')
     await stillOff(a)
@@ -104,7 +108,7 @@ game.post('/servers/:id/game', async (c) => {
       await tx`delete from server_variables where server_id = ${a.server.id}`
       await tx`update servers set template_id = ${t.id}, game = ${t.game}, software = ${t.software}, startup = ${t.startup}, image = ${t.image}, version = ${picked.label}, updated_at = now() where id = ${a.server.id}`
       for (const v of picked.values) await tx`insert into server_variables (server_id, variable_id, value) values (${a.server.id}, ${v.id}, ${v.value})`
-      await w.hand('installing', 'install', { game: t.game, software: t.software, template: t.id, version, keepFiles, backup }, tx as unknown as Sql)
+      await w.hand('installing', 'install', { game: t.game, software: t.software, template: t.id, version, keepFiles, backup, goneForGood: !trashed }, tx as unknown as Sql)
       await pushSpec(a.server.id, tx)
     })
     await startInstall(a)

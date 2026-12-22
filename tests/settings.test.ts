@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { sql } from '../src/lib/db'
 import { ApiError } from '../src/lib/http'
+import { stopping } from '../src/lib/swap'
+import { settledWork } from '../src/lib/work'
 import { api, calls, reply, signIn, user, world } from './helpers'
 
 async function member(serverId: string, permissions: string[]) {
@@ -72,6 +74,39 @@ describe('POST /reinstall', () => {
     expect((await api('POST', '/servers/smp00001/reinstall', { cookie: w.cookie })).status).toBe(409)
     expect((await sql`select status from servers`)[0].status).toBeNull()
     expect(await sql`select 1 from server_work`).toHaveLength(0)
+  })
+
+  test('says so when the server runs, and stops it first when asked', async () => {
+    const w = await world()
+    let state = 'running'
+    reply('GET /api/servers/[0-9a-f-]+', () => ({ state }))
+    reply('POST /api/servers/.*/power', () => {
+      state = 'offline'
+      return { state }
+    })
+    const no = await api('POST', '/servers/smp00001/reinstall', { cookie: w.cookie })
+    expect([no.status, no.data.error.code]).toEqual([409, 'server_running'])
+    expect(calls.some((c) => c.path.endsWith('/reinstall'))).toBe(false)
+    const m = await member(w.server.id, ['settings.reinstall'])
+    expect((await api('POST', '/servers/smp00001/reinstall', { cookie: m.cookie, body: { stop: true } })).status).toBe(403)
+    expect((await api('POST', '/servers/smp00001/reinstall', { cookie: w.cookie, body: { stop: true } })).status).toBe(202)
+    await settledWork()
+    const paths = calls.filter((c) => c.method === 'POST').map((c) => c.path.split('/').pop())
+    expect(paths).toEqual(['power', 'reinstall'])
+    expect((await sql`select status from servers`)[0].status).toBe('installing')
+  })
+
+  test('a server that does not stop is not reinstalled', async () => {
+    const w = await world()
+    const usual = { ...stopping }
+    Object.assign(stopping, { every: 5, most: 30 })
+    reply('GET /api/servers/[0-9a-f-]+', { state: 'stopping' })
+    await api('POST', '/servers/smp00001/reinstall', { cookie: w.cookie, body: { stop: true } })
+    await settledWork()
+    Object.assign(stopping, usual)
+    expect(calls.some((c) => c.path.endsWith('/reinstall'))).toBe(false)
+    expect((await sql`select status from servers`)[0].status).toBeNull()
+    expect((await sql`select state from server_work`)[0].state).toBe('failed')
   })
 
   test('needs settings.reinstall', async () => {

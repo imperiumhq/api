@@ -46,9 +46,27 @@ export async function namesIn(d: Daemon, a: Access, directory: string): Promise<
 }
 
 export async function putAway(d: Daemon, a: Access, root: string, files: string[]) {
-  if (!files.length) return
+  if (!files.length) return true
   await stillOff(a)
-  await d.call('POST', at(a, 'files/delete'), { root, files, trash: true, offline: true, spare: await spare(a) }, undefined, HOUR)
+  const r = await d.call<{ trashed?: unknown } | null>('POST', at(a, 'files/delete'), { root, files, trash: true, offline: true, spare: await spare(a) }, undefined, HOUR)
+  return r?.trashed !== false
+}
+
+export const stopping = { every: 2000, most: 180_000 }
+
+export async function stopFirst(a: Access) {
+  const d = await daemonFor(a.server.node_id)
+  const up = async () => {
+    const r = await d.call<{ state?: string } | null>('GET', `/api/servers/${a.server.uuid}`)
+    return UP.includes(typeof r?.state === 'string' ? r.state : 'offline')
+  }
+  if (!(await up())) return
+  await d.call('POST', at(a, 'power'), { action: 'stop' })
+  const until = Date.now() + stopping.most
+  while (await up()) {
+    if (Date.now() > until) throw conflict('The server did not stop in time, so nothing else was done. Stop it and try again.')
+    await Bun.sleep(stopping.every)
+  }
 }
 
 export async function startInstall(a: Access) {
