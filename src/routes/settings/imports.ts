@@ -40,6 +40,8 @@ imports.get('/servers/:id/imports/profiles', async (c) => {
   return c.json({ items: (await profileRows(a.server.id)).map(profileView) })
 })
 
+const movedAway = (was: Record<string, unknown>, now: { protocol: string; host: string; port: number; username: string; keyAuth: boolean }) => was.protocol !== now.protocol || was.host !== now.host || Number(was.port) !== now.port || was.username !== now.username || was.key_auth !== now.keyAuth
+
 imports.put('/servers/:id/imports/profiles', async (c) => {
   const a = await access(c, 'settings.import')
   const b = await body(c)
@@ -54,7 +56,7 @@ imports.put('/servers/:id/imports/profiles', async (c) => {
     if (id && !existing.some((e) => e.id === id)) throw bad('One of those connections no longer exists. Reload and try again.', f('id'))
     const protocol = oneOf(p.protocol, f('protocol'), protocols, 'sftp')
     const secret = p.secret === undefined ? undefined : p.secret === null || p.secret === '' ? null : str(p.secret, f('secret'), { max: 16384 })
-    parsed.push({
+    const next = {
       id,
       name: str(p.name, f('name'), { max: 64 }),
       protocol,
@@ -64,7 +66,10 @@ imports.put('/servers/:id/imports/profiles', async (c) => {
       path: folder(p.path, f('path')),
       keyAuth: p.keyAuth === undefined ? false : bool(p.keyAuth, f('keyAuth')),
       secret,
-    })
+    }
+    const was = existing.find((e) => e.id === id)
+    if (was?.has_secret && secret === undefined && movedAway(was, next)) throw bad('Type the password or key again when the host, port, user or protocol changes, so it is not sent to the wrong place.', f('secret'))
+    parsed.push(next)
   }
   await sql.begin(async (tx) => {
     const keep = parsed.map((p) => p.id).filter((x): x is string => !!x)

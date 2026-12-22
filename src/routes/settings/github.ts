@@ -116,6 +116,7 @@ github.put('/servers/:id/github/:repo', async (c) => {
   const a = await access(c, 'settings.github')
   const prev = await own(a, c.req.param('repo'))
   const d = draft(await body(c), prev)
+  if (prev.token_enc && d.token === undefined && d.repository.toLowerCase() !== prev.repository.toLowerCase()) throw bad('Enter the GitHub token again when the repository changes.', 'token')
   const enc = d.token === undefined ? prev.token_enc : d.token === null ? null : await seal(d.token)
   await sql`
     update git_repos set name = ${d.name}, repository = ${d.repository}, branch = ${d.branch}, source_dir = ${d.source_dir}, target_dir = ${d.target_dir}, mode = ${d.mode}, keep = ${d.keep},
