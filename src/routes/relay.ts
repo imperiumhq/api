@@ -5,7 +5,9 @@ import { nodeFetch, pinned } from '../daemon/place'
 import { sql } from '../lib/db'
 import { ApiError } from '../lib/http'
 import { addressesOf, fetchAt } from '../lib/net'
-import { hold, redeem, stillAllowed, upstream } from '../lib/relay'
+import { clientIp } from '../lib/ratelimit'
+import { hold, redeem, stillAllowed, upstream, type Ticket } from '../lib/relay'
+import { log } from '../lib/servers'
 import { wsPermissions } from '../lib/server-view'
 import { mayStart } from '../lib/start'
 import { ensureFree } from '../lib/work'
@@ -32,14 +34,30 @@ async function maySay(ref: string, admin: boolean) {
   if (s) await mayStart(s.id, admin)
 }
 
-function starts(text: string) {
-  if (!text.includes('set state')) return false
+const SIGNALS = ['start', 'stop', 'restart', 'kill']
+
+export function saidOf(text: string): { command: string } | { power: string } | null {
+  let m: { event?: unknown; args?: unknown } | null
   try {
-    const m = JSON.parse(text) as { event?: unknown; args?: unknown }
-    return m.event === 'set state' && Array.isArray(m.args) && (m.args[0] === 'start' || m.args[0] === 'restart')
+    m = JSON.parse(text)
   } catch {
-    return false
+    return null
   }
+  const first = m && typeof m === 'object' && Array.isArray(m.args) ? m.args[0] : undefined
+  if (typeof first !== 'string') return null
+  if (m!.event === 'send command') return { command: first.replaceAll('\0', '').trim().slice(0, 2000) }
+  return m!.event === 'set state' && SIGNALS.includes(first) ? { power: first } : null
+}
+
+const needs: Record<string, string> = { start: 'control.start', restart: 'control.restart', stop: 'control.stop', kill: 'control.stop' }
+
+async function note(t: Ticket, what: NonNullable<ReturnType<typeof saidOf>>, from?: string) {
+  if ('command' in what ? !what.command || !t.permissions.includes('control.console') : !t.permissions.includes(needs[what.power]!)) return
+  const [server] = await sql`select id::text from servers where uuid = ${t.uuid}::uuid`
+  if (!server) return
+  const a = { server: server as { id: string }, user: t.auth.user }
+  if ('command' in what) await log(a, 'server.console.command', what.command, {}, from)
+  else await log(a, `server.power.${what.power}`, '', {}, from)
 }
 
 const offline = () => new ApiError(503, 'node_offline', 'The node is not answering right now.')
@@ -78,6 +96,7 @@ relay.get(
   upgradeWebSocket(async (c) => {
     if (c.req.header('upgrade')?.toLowerCase() !== 'websocket') throw new ApiError(400, 'websocket', 'This address only opens a console socket.')
     const t = redeem(c.req.query('token'), ['console'])
+    const from = clientIp(c) ?? undefined
     const release = hold(t.auth.user.id)
     const link = await upstream(t)
       .then(dial)
@@ -145,9 +164,15 @@ relay.get(
         if (node.readyState !== WebSocket.OPEN) return
         if (node.bufferedAmount > SLOW_NODE) return ws.close(1013, 'node too slow')
         const said = e.data
-        if (!starts(said)) return node.send(said)
+        const what = saidOf(said)
+        const pass = () => {
+          if (node.readyState !== WebSocket.OPEN) return
+          node.send(said)
+          if (what) void note(t, what, from).catch((e) => console.error(`a console entry was not saved: ${e instanceof Error ? e.message : e}`))
+        }
+        if (!what || !('power' in what) || (what.power !== 'start' && what.power !== 'restart')) return pass()
         maySay(t.server, t.auth.user.admin).then(
-          () => node.readyState === WebSocket.OPEN && node.send(said),
+          pass,
           (why) => ws.send(JSON.stringify({ event: 'daemon error', args: [why instanceof ApiError ? why.message : 'The server could not be started.'] })),
         )
       },

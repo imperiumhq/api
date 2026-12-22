@@ -111,6 +111,35 @@ describe('console relay', () => {
     expect(await until(() => sockets.length === 0 && openRelays() === 0)).toBe(true)
   })
 
+  test('commands and power go into the activity with the name behind them', async () => {
+    const w = await ready()
+    const boss = await user({ username: 'boss', admin: true })
+    const as = await api('POST', `/admin/users/${w.owner.id}/sign-in-as`, { cookie: await signIn(boss.id) })
+    const cookie = as.headers.getSetCookie().map((l) => l.split(';')[0]!).filter((l) => !l.endsWith('=')).join('; ')
+    const s = await open(cookie)
+    expect(await until(() => s.lines.length === 1)).toBe(true)
+    s.ws.send(JSON.stringify({ event: 'send command', args: ['op steve'] }))
+    s.ws.send('{"event":"set\\u0020state","args":["stop"]}')
+    const rows = () => sql`select event, subject, properties from activity where event like 'server.%' order by id`
+    for (let i = 0; i < 100 && (await rows()).length < 2; i++) await Bun.sleep(20)
+    const found = (await rows()).map((r: { event: string; subject: string; properties: { by?: string } }) => [r.event, r.subject, r.properties.by]).sort()
+    expect(found).toEqual([['server.console.command', 'op steve', 'boss'], ['server.power.stop', '', 'boss']])
+    s.ws.close()
+  })
+
+  test('what the node will refuse is not written down', async () => {
+    const w = await ready()
+    const m = await user()
+    await sql`insert into server_members (server_id, user_id, permissions) values (${w.server.id}, ${m.id}, '{console.read}')`
+    const s = await open(await signIn(m.id))
+    expect(await until(() => s.lines.length === 1)).toBe(true)
+    s.ws.send(JSON.stringify({ event: 'send command', args: ['op steve'] }))
+    expect(await until(() => s.lines.length === 2)).toBe(true)
+    await Bun.sleep(50)
+    expect(await sql`select 1 from activity where event like 'server.%'`).toHaveLength(0)
+    s.ws.close()
+  })
+
   test('a link works once, only as a console, and never without one', async () => {
     const w = await ready()
     const r = await api('GET', '/servers/smp00001/ws-token', { cookie: w.cookie })
