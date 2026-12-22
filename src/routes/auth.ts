@@ -138,8 +138,11 @@ const linker = (c: Context) => {
   return a?.via === 'session' && !a.user.suspended ? a.user : undefined
 }
 
+const actingAs = (c: Context) => !!c.get('auth')?.staff
+
 auth.get('/auth/oauth/:provider', async (c) => {
   const name = oauthName(c)
+  if (actingAs(c)) return c.redirect(await siteLink('/account/connections?error=signed_in_as'))
   limit(`oauth:ip:${clientIp(c) ?? 'unknown'}`, 30, 15 * MINUTE)
   const cfg = await oauthConfig(name)
   const current = linker(c)
@@ -163,6 +166,10 @@ export async function freeUsername(handle: string) {
 
 auth.get('/auth/oauth/:provider/callback', async (c) => {
   const name = oauthName(c)
+  if (actingAs(c)) {
+    deleteCookie(c, OAUTH_COOKIE, { path: '/api/auth/oauth' })
+    return c.redirect(await siteLink('/account/connections?error=signed_in_as'))
+  }
   const viewer = linker(c)
   let linking = !!viewer
   const back = async (error: string) => c.redirect(await siteLink(linking ? `/account/connections?error=${error}` : `/login?error=${error}`))

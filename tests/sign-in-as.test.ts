@@ -85,3 +85,13 @@ test('staff can be asked to use two-factor', async () => {
   expect((await api('GET', '/admin/users', { cookie: await signIn(other.id) })).data.error.code).toBe('two_factor_required')
   expect((await api('GET', '/me', { cookie: await signIn(other.id) })).status).toBe(200)
 })
+
+test('nobody links their own Discord or GitHub while signed in as someone', async () => {
+  const { cookie } = await acting()
+  for (const path of ['/auth/oauth/discord', '/auth/oauth/discord/callback?state=x&code=y']) {
+    const r = await api('GET', path, { cookie })
+    expect(r.status).toBe(302)
+    expect(r.headers.get('location')).toContain('error=signed_in_as')
+  }
+  expect(await sql`select 1 from oauth_links`).toHaveLength(0)
+})
