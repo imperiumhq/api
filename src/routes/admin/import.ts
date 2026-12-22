@@ -6,17 +6,19 @@ import { validTimezone } from '../../lib/cron'
 import { sql } from '../../lib/db'
 import { ApiError, bad, body, bool, conflict, forbidden, int, notFound, str } from '../../lib/http'
 import { authenticationOptions, verifyAuthentication } from '../../lib/passkeys'
+import { Calls, MAC_HEADER, readTakeover, takeoverAnswerMac, takeoverFits } from '../../lib/node-sign'
 import { clientIp, limit } from '../../lib/ratelimit'
 import { panelUrl } from '../../lib/settings'
 import { destination } from '../../lib/storage'
 import { oldKeys } from '../../lib/ptero/crypt'
 import { DUMP_MAX, move, reach, start, takeDump } from '../../lib/ptero/flow'
-import { byToken, machines, makeTakeover, pair, putBack, reached, report, sendServer, stillOnWings, takeoverPlan } from '../../lib/ptero/machines'
+import { byCommand, byToken, machines, makeTakeover, pair, putBack, reached, refuseReadable, report, sendServer, stillOnWings, takeoverPlan, type Takeover } from '../../lib/ptero/machines'
 import { planFor } from '../../lib/ptero/run'
 import { choiceOf, forget, importById, j, LEASE, needOpen, openImport, pastImports, type ImportRow } from '../../lib/ptero/store'
 import type { Choice, ImportView, SourceKind } from '../../lib/ptero/types'
 import { undoBlocker } from '../../lib/ptero/undo'
 import { browser, checkPassword } from '../account'
+import { readBody, readable } from '../daemon-common'
 import { audit, idParam, iso, isObj, optId } from './common'
 
 export const importer = new Hono()
@@ -323,36 +325,69 @@ importer.post('/admin/import/servers/:id/back', async (c) => {
   return c.json(await overview(c))
 })
 
-export const takeover = new Hono()
+type CommandEnv = { Variables: { command: { takeover: Takeover; token: string } | undefined } }
 
-takeover.use('/import/takeover/*', async (c, next) => {
+const machine = new Hono<CommandEnv>()
+
+const SAID_MAX = 4 * 1024 * 1024
+const LATE = /\/takeover\/(reach|report)$/
+const calls = new Calls(Date.now())
+
+machine.use('/import/takeover/*', async (c, next) => {
   if (isDemo()) throw new ApiError(403, 'demo_read_only', readOnlyMessage)
   limit(`takeover:${clientIp(c) ?? 'unknown'}`, 600, 5 * 60_000)
-  await next()
+  const header = c.req.header('authorization')
+  const call = readTakeover(header ?? '')
+  if (!call) {
+    if (await readable(c)) await refuseReadable(header)
+    return next()
+  }
+  const command = await byCommand(call.id, LATE.test(c.req.path))
+  const path = c.req.path.slice(c.req.path.indexOf('/import/'))
+  const unknown = () => new ApiError(401, 'takeover_token', 'That call was not made with this command.')
+  if (!takeoverFits(command.token, call, c.req.method, path, await readBody(c, SAID_MAX))) throw unknown()
+  const now = Date.now()
+  const state = calls.take({ node: call.id, at: call.at, nonce: call.nonce }, now)
+  if (state === 'replayed') throw unknown()
+  if (state === 'clock') c.res = Response.json({ error: { code: 'clock', message: 'The clock of this machine is off.' }, now }, { status: 401 })
+  else {
+    c.set('command', command)
+    await next()
+  }
+  c.header(MAC_HEADER, takeoverAnswerMac(command.token, call.nonce, c.res.status, new Uint8Array(await c.res.clone().arrayBuffer())))
 })
+
+const who = async (c: Context<CommandEnv>, late = false) => c.get('command')?.takeover ?? byToken(c.req.header('authorization'), { late })
+
+async function said(c: Context<CommandEnv>) {
+  if (!c.get('command')) await readBody(c, SAID_MAX)
+  return body(c)
+}
 
 const openFor = async (nodeId: string) => {
   const [r] = await sql`select i.id from ptero_takeovers t join ptero_imports i on i.id = t.import_id where t.node_id = ${nodeId} and i.finished_at is null`
   if (!r) throw notFound('An open import')
 }
 
-takeover.post('/import/takeover/plan', async (c) => {
-  const t = await byToken(c.req.header('authorization'))
+machine.post('/import/takeover/plan', async (c) => {
+  const t = await who(c)
   await openFor(t.node_id)
-  const b = await body(c)
+  const b = await said(c)
   return c.json(await takeoverPlan(t, b.wingsUuid, isObj(b.facts) ? b.facts : null))
 })
 
-takeover.post('/import/takeover/pair', async (c) => {
-  const t = await byToken(c.req.header('authorization'))
+machine.post('/import/takeover/pair', async (c) => {
+  const t = await who(c)
   await openFor(t.node_id)
-  return c.json(await pair(t, await body(c)), 201)
+  return c.json(await pair(t, await said(c), c.get('command')?.token ?? null), 201)
 })
 
-takeover.post('/import/takeover/reach', async (c) => c.json(await reached(await byToken(c.req.header('authorization'), { late: true }))))
+machine.post('/import/takeover/reach', async (c) => c.json(await reached(await who(c, true))))
 
-takeover.post('/import/takeover/report', async (c) => {
-  const t = await byToken(c.req.header('authorization'), { late: true })
-  await report(t, await body(c))
+machine.post('/import/takeover/report', async (c) => {
+  const t = await who(c, true)
+  await report(t, await said(c))
   return c.json({ ok: true })
 })
+
+export const takeover = new Hono().route('/', machine)

@@ -1,10 +1,11 @@
 import { daemonFor } from '../../daemon/client'
-import { placeOf, plainOf } from '../../daemon/place'
+import { fingerprintOf, placeOf, plainOf, readCertificate } from '../../daemon/place'
 import { forgetSecure } from '../../daemon/secure'
 import { hash, open, seal, token } from '../crypto'
 import { sql, type Sql } from '../db'
 import { ApiError, bad, conflict, notFound } from '../http'
 import { fetchAt } from '../net'
+import { TOKEN_PREFIX, goodNonce, newNonce, nodeKey } from '../node-sign'
 import { fits, ONLINE } from '../nodes'
 import { resendSchedules } from '../schedules'
 import { httpUrl } from '../settings'
@@ -57,14 +58,14 @@ export async function makeTakeover(nodeId: string, actor: string) {
   if (!n) throw notFound('Machine')
   if (n.state === 'done') throw conflict(`${n.name} runs Imperium already.`)
   if (n.linked && !n.state) throw conflict(`${n.name} is connected to Imperium already.`)
-  const t = token()
-  await sql`insert into ptero_takeovers (node_id, import_id, token_hash, expires_at, created_by) values (${nodeId}, ${r.id}::uuid, ${hash(t)}, now() + make_interval(hours => ${HOURS}), ${actor})
-    on conflict (node_id) do update set token_hash = excluded.token_hash, expires_at = excluded.expires_at, import_id = excluded.import_id, created_by = excluded.created_by, changed_at = now(),
+  const t = TOKEN_PREFIX + token()
+  await sql`insert into ptero_takeovers (node_id, import_id, token_hash, token_enc, expires_at, created_by) values (${nodeId}, ${r.id}::uuid, ${hash(t)}, ${await seal(t)}, now() + make_interval(hours => ${HOURS}), ${actor})
+    on conflict (node_id) do update set token_hash = excluded.token_hash, token_enc = excluded.token_enc, expires_at = excluded.expires_at, import_id = excluded.import_id, created_by = excluded.created_by, changed_at = now(),
       state = case when ptero_takeovers.state in ('rolled_back', 'failed', 'checked', 'paired') then 'waiting' else ptero_takeovers.state end`
   return { token: t, name: n.name as string }
 }
 
-type Takeover = { node_id: string; uuid: string; name: string; fqdn: string; state: TakeoverState; servers: Record<string, unknown>; created_by: string | null; own: boolean }
+export type Takeover = { node_id: string; uuid: string; name: string; fqdn: string; state: TakeoverState; servers: Record<string, unknown>; created_by: string | null; own: boolean }
 
 async function byNodeKey(given: string): Promise<Takeover | null> {
   const m = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.(.+)$/.exec(given)
@@ -81,18 +82,38 @@ export async function byNode(nodeId: string): Promise<Takeover | null> {
   return t ? ({ ...t, own: true } as Takeover) : null
 }
 
+const denied = () => new ApiError(401, 'takeover_token', 'That token is wrong or too old. Open the import in the panel and copy the command again.')
+
+async function byHash(tokenHash: string, late: boolean) {
+  const [t] = await sql`
+    select t.node_id::text, n.uuid::text, n.name, n.fqdn, t.state, t.servers, t.created_by::text, t.token_enc from ptero_takeovers t join nodes n on n.id = t.node_id
+    where t.token_hash = ${tokenHash} and t.state <> 'done' and (t.expires_at > now() or (${late} and t.state <> 'waiting' and t.changed_at > now() - interval '60 days'))`
+  if (!t) throw denied()
+  const { token_enc, ...rest } = t
+  return { takeover: { ...rest, own: false } as Takeover, sealed: token_enc ? new Uint8Array(token_enc) : null }
+}
+
+export async function byCommand(tokenHash: string, late: boolean): Promise<{ takeover: Takeover; token: string }> {
+  const { takeover, sealed } = await byHash(tokenHash, late)
+  const token = sealed && (await open(sealed).catch(() => null))
+  if (!token) throw denied()
+  return { takeover, token }
+}
+
+export async function refuseReadable(header: string | undefined): Promise<void> {
+  const given = header?.startsWith('Bearer ') ? header.slice(7).trim() : ''
+  if (!given.startsWith(TOKEN_PREFIX)) return
+  await sql`update ptero_takeovers set token_hash = ${hash(token())}, token_enc = null, expires_at = now() where token_hash = ${hash(given)}`
+  throw new ApiError(422, 'update_daemon', 'This version of imperiumd would get the key of the machine readable, because the panel only has http. That command no longer works. Update imperiumd or give the panel https, then copy a new command.')
+}
+
 export async function byToken(header: string | undefined, opts: { late?: boolean } = {}): Promise<Takeover> {
-  const denied = () => new ApiError(401, 'takeover_token', 'That token is wrong or too old. Open the import in the panel and copy the command again.')
   if (!header?.startsWith('Bearer ')) throw denied()
   if (opts.late) {
     const own = await byNodeKey(header.slice(7).trim())
     if (own) return own
   }
-  const [t] = await sql`
-    select t.node_id::text, n.uuid::text, n.name, n.fqdn, t.state, t.servers, t.created_by::text from ptero_takeovers t join nodes n on n.id = t.node_id
-    where t.token_hash = ${hash(header.slice(7).trim())} and t.state <> 'done' and (t.expires_at > now() or (${!!opts.late} and t.state <> 'waiting' and t.changed_at > now() - interval '60 days'))`
-  if (!t) throw denied()
-  return { ...t, own: false } as Takeover
+  return (await byHash(hash(header.slice(7).trim()), !!opts.late)).takeover
 }
 
 const sameMachine = (t: Takeover, given: unknown) => {
@@ -123,11 +144,22 @@ export function mayPair(now: { state: TakeoverState; linked: boolean; justPaired
   return now.state === 'paired' && now.justPaired
 }
 
-export async function pair(t: Takeover, b: Record<string, unknown>) {
+function agreed(b: Record<string, unknown>, url: string, command: string) {
+  if (!goodNonce(b.nonce)) throw bad('nonce must be 64 hexadecimal characters.', 'nonce')
+  const cert = readCertificate(b.certificate)
+  if (!cert) throw bad('certificate must be a certificate.', 'certificate')
+  if (!url.startsWith('https://')) throw bad('apiUrl must be a full https address.', 'apiUrl')
+  const nonce = newNonce()
+  return { cert, nonce, key: nodeKey(command, b.nonce, nonce) }
+}
+
+export async function pair(t: Takeover, b: Record<string, unknown>, command: string | null = null) {
   sameMachine(t, b.wingsUuid)
   const url = typeof b.apiUrl === 'string' ? b.apiUrl.trim().replace(/\/+$/, '') : ''
   if (!httpUrl(url)) throw bad('apiUrl must be a full http or https address.', 'apiUrl')
-  const secret = token()
+  const safe = command === null ? null : agreed(b, url, command)
+  const cert = safe?.cert ?? null
+  const secret = safe?.key ?? token()
   const sealed = await seal(secret)
   const version = typeof b.version === 'string' ? b.version.slice(0, 64) : null
   const threads = typeof b.cpuThreads === 'number' && Number.isInteger(b.cpuThreads) && b.cpuThreads > 0 && b.cpuThreads < 5000 ? b.cpuThreads : null
@@ -135,12 +167,12 @@ export async function pair(t: Takeover, b: Record<string, unknown>) {
     const [now] = await tx`select t.state, t.servers, n.token_enc is not null as linked, coalesce(n.paired_at > now() - make_interval(mins => ${PAIR_AGAIN}), false) as "justPaired" from ptero_takeovers t join nodes n on n.id = t.node_id where t.node_id = ${t.node_id} for update`
     if (!now || !mayPair(now as Parameters<typeof mayPair>[0])) throw conflict(now && busyHere(now.servers) ? `${t.name} runs servers on Imperium already. Use the connect command on its node page to connect it again.` : `${t.name} is connected already. Copy a new command in the panel to connect it again.`)
     if (now.linked) await tx`insert into notifications (user_id, kind, title, body) select id, 'node', ${`${t.name} was connected again`}, ${`It was connected to this panel before, and its takeover command has now connected it again at ${url}. If nobody ran that command, look at the machine.`} from users where admin and suspended_at is null`
-    await tx`update nodes set api_url = ${url}, token_enc = ${sealed}, tls_cert = null, encrypted_at = null, paired_at = now(), token_next_enc = null, key_changed_at = null, daemon_version = ${version}, cpu_threads = coalesce(${threads}::int, cpu_threads), last_seen_at = null where id = ${t.node_id}`
+    await tx`update nodes set api_url = ${url}, token_enc = ${sealed}, tls_cert = ${cert}, encrypted_at = case when ${cert !== null} then now() end, tls_seen_at = case when ${cert !== null} then now() end, tls_offered = null, tls_offered_at = null, plain_allowed = false, key_fixed = false, paired_at = now(), token_next_enc = null, key_changed_at = null, daemon_version = ${version}, cpu_threads = coalesce(${threads}::int, cpu_threads), last_seen_at = null where id = ${t.node_id}`
     await tx`update ptero_takeovers set state = 'paired', message = null, changed_at = now() where node_id = ${t.node_id}`
-    await tx`insert into audit_log (actor_id, action, target, before, after) values (${t.created_by}, 'import.node_paired', ${t.name}, null, ${j({ apiUrl: url, version })}::text::jsonb)`
+    await tx`insert into audit_log (actor_id, action, target, before, after) values (${t.created_by}, 'import.node_paired', ${t.name}, null, ${j({ apiUrl: url, version, ...(cert ? { fingerprint: fingerprintOf(cert) } : {}) })}::text::jsonb)`
   })
   forgetSecure(t.node_id)
-  return { nodeUuid: t.uuid, token: secret }
+  return { nodeUuid: t.uuid, ...(safe ? { nonce: safe.nonce } : { token: secret }) }
 }
 
 export async function reached(t: Takeover) {
@@ -170,7 +202,7 @@ export async function report(t: Takeover, b: Record<string, unknown>) {
   const message = typeof b.message === 'string' ? b.message.slice(0, 1000) : null
   await sql.begin(async (tx) => {
     if (state === 'rolled_back') {
-      await tx`update nodes set token_enc = null, api_url = null, tls_cert = null, encrypted_at = null, paired_at = null, token_next_enc = null, key_changed_at = null, last_seen_at = null where id = ${t.node_id}`
+      await tx`update nodes set token_enc = null, api_url = null, tls_cert = null, encrypted_at = null, tls_seen_at = null, tls_offered = null, tls_offered_at = null, plain_allowed = false, key_fixed = false, paired_at = null, token_next_enc = null, key_changed_at = null, last_seen_at = null where id = ${t.node_id}`
       await tx`update schedules set daemon_id = null, sent_cron = null, waiting_since = null, wait_error = null where server_id in (select id from servers where node_id = ${t.node_id})`
     }
     for (const [uuid, v] of Object.entries(servers)) {

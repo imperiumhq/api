@@ -1,14 +1,17 @@
-import { createCipheriv, createHmac, randomBytes } from 'node:crypto'
+import { createCipheriv, createHash, createHmac, randomBytes } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { hash } from '../src/lib/crypto'
+import { fingerprintOf } from '../src/daemon/place'
+import { hash, open } from '../src/lib/crypto'
 import { clearRemovals } from '../src/lib/databases'
 import { sql } from '../src/lib/db'
 import { useMysql } from '../src/lib/mysql'
+import { newNonce, nodeKey } from '../src/lib/node-sign'
 import { onWings } from '../src/lib/on-wings'
 import { settledImports } from '../src/lib/ptero/flow'
 import { followMoves } from '../src/lib/ptero/machines'
 import { resetLimits } from '../src/lib/ratelimit'
 import { api, app, calls, reply, signIn, user } from './helpers'
+import { certificate } from './node-kit'
 
 const raw = randomBytes(32)
 const KEY = `base64:${raw.toString('base64')}`
@@ -426,6 +429,76 @@ describe('moving a machine', () => {
     expect((await sql`select token_enc from nodes where id = ${m.node}`)[0].token_enc).toBeNull()
     await sql`update ptero_takeovers set expires_at = now() - interval '1 minute'`
     expect((await box(m.token, 'plan', { wingsUuid: NODE })).status).toBe(401)
+  })
+
+  const mac = (key: string, ...parts: string[]) => createHmac('sha256', key).update(parts.join('\n')).digest('hex')
+  const sha = (v: string) => createHash('sha256').update(v).digest('hex')
+
+  function call(token: string, path: string, body: object = {}, o: { at?: number; key?: string; signedFor?: string; base?: string } = {}) {
+    const [at, nonce, sent] = [String(o.at ?? Date.now()), newNonce(), JSON.stringify(body)]
+    const authorization = `Imperium-Takeover ${sha(token)}.${at}.${nonce}.${mac(o.key ?? token, 'imperium takeover v1', at, nonce, 'POST', `/import/takeover/${o.signedFor ?? path}`, sha(sent))}`
+    const send = async () => {
+      const res = await app.request(`${o.base ?? 'http://203.0.113.9'}/api/import/takeover/${path}`, { method: 'POST', headers: { authorization, 'content-type': 'application/json' }, body: sent })
+      const text = await res.text()
+      const signed = res.headers.get('x-imperium-mac') === mac(token, 'imperium takeover answer v1', nonce, String(res.status), sha(text))
+      return { status: res.status, data: JSON.parse(text), text, signed }
+    }
+    return { send, authorization }
+  }
+
+  test('pairs over http without sending the command or the key', async () => {
+    const m = await command()
+    expect(m.token).toStartWith('imp2_')
+    const plan = await call(m.token, 'plan', { wingsUuid: NODE }).send()
+    expect([plan.status, plan.signed, plan.data.servers.length]).toEqual([200, true, 2])
+    const { cert } = certificate()
+    const nonce = newNonce()
+    const wish = { wingsUuid: NODE, apiUrl: 'https://node1.example.com:8090', version: '1.0.0', cpuThreads: 8, certificate: cert, nonce }
+    for (const wrong of [{ certificate: 'x' }, { nonce: 'x' }, { apiUrl: 'http://node1.example.com:8090' }]) {
+      const r = await call(m.token, 'pair', { ...wish, ...wrong }).send()
+      expect([r.status, r.signed]).toEqual([422, true])
+    }
+    const asked = call(m.token, 'pair', wish)
+    const paired = await asked.send()
+    expect([paired.status, paired.signed]).toEqual([201, true])
+    const key = nodeKey(m.token, nonce, paired.data.nonce)
+    expect(paired.data.token).toBeUndefined()
+    expect(paired.text + asked.authorization).not.toContain(key)
+    expect(asked.authorization).not.toContain(m.token)
+    const [n] = await sql`select token_enc, tls_cert, api_url from nodes where id = ${m.node}`
+    expect(await open(new Uint8Array(n.token_enc))).toBe(key)
+    expect(fingerprintOf(n.tls_cert)).toBe(fingerprintOf(cert))
+    expect(n.api_url).toBe('https://node1.example.com:8090')
+    const moving = await call(m.token, 'report', { state: 'moving', servers: {} }).send()
+    expect([moving.status, moving.signed]).toEqual([200, true])
+  })
+
+  test('takes a signed call once, unchanged and in time', async () => {
+    const m = await command()
+    const plan = { wingsUuid: NODE }
+    const first = call(m.token, 'plan', plan)
+    expect((await first.send()).status).toBe(200)
+    const again = await first.send()
+    expect([again.status, again.signed]).toEqual([401, false])
+    for (const bad of [call(m.token, 'plan', plan, { key: 'imp2_guessed' }), call(m.token, 'pair', plan, { signedFor: 'plan' }), call('imp2_guessed', 'plan', plan)]) {
+      const r = await bad.send()
+      expect([r.status, r.signed]).toEqual([401, false])
+    }
+    const late = await call(m.token, 'plan', plan, { at: Date.now() - 86_400_000 }).send()
+    expect([late.status, late.signed, late.data.error.code]).toEqual([401, true, 'clock'])
+    expect((await sql`select state from ptero_takeovers`)[0].state).toBe('checked')
+  })
+
+  test('ends a command that an older daemon showed over http', async () => {
+    const m = await command()
+    const show = (base: string) => app.request(`${base}/api/import/takeover/plan`, { method: 'POST', headers: { authorization: `Bearer ${m.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ wingsUuid: NODE }) })
+    expect((await show('https://panel.example.com')).status).toBe(200)
+    expect((await show('http://127.0.0.1:3080')).status).toBe(200)
+    const r = await show('http://203.0.113.9')
+    expect(r.status).toBe(422)
+    expect(await r.text()).toContain('Update imperiumd')
+    expect((await show('https://panel.example.com')).status).toBe(401)
+    expect((await call(m.token, 'plan', { wingsUuid: NODE }).send()).status).toBe(401)
   })
 
   test('sends schedules only for servers that moved, blocks undo, and rolls back', async () => {
