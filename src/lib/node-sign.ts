@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { X509Certificate, createHash, createHmac, randomBytes, timingSafeEqual, verify } from 'node:crypto'
 
 export const MAC_HEADER = 'x-imperium-mac'
 export const TOKEN_PREFIX = 'imp2_'
@@ -42,6 +42,31 @@ export const pairingFits = (token: string, body: Bytes, given: string) => same(m
 export const pairedMac = (token: string, nonce: string, body: Bytes) => mac(token, 'imperium paired v1', nonce, sha256(body))
 export const nodeKey = (token: string, theirs: string, ours: string) => mac(token, 'imperium node key v1', theirs, ours)
 
+export function vouchedFor(old: string, now: string, given: unknown): boolean {
+  const v = given as { was?: unknown; signature?: unknown } | null
+  if (!v || typeof v !== 'object' || typeof v.was !== 'string' || typeof v.signature !== 'string' || !/^([0-9a-f]{2}){8,80}$/.test(v.signature)) return false
+  try {
+    const print = (c: X509Certificate) => c.fingerprint256.replaceAll(':', '').toLowerCase()
+    const before = new X509Certificate(old)
+    const was = print(before)
+    if (!same(was, v.was) || before.publicKey.asymmetricKeyType !== 'ec') return false
+    return verify('sha256', Buffer.from(['imperium certificate v1', was, print(new X509Certificate(now))].join('\n')), before.publicKey, Buffer.from(v.signature, 'hex'))
+  } catch {
+    return false
+  }
+}
+
+export type TakeoverCall = { id: string; at: number; nonce: string; mac: string }
+
+export function readTakeover(header: string): TakeoverCall | null {
+  const m = /^Imperium-Takeover ([0-9a-f]{64})\.(\d{1,15})\.([0-9a-f]{64})\.([0-9a-f]{64})$/.exec(header)
+  return m ? { id: m[1]!, at: Number(m[2]), nonce: m[3]!, mac: m[4]! } : null
+}
+
+export const takeoverFits = (token: string, call: TakeoverCall, method: string, path: string, body: Bytes) => same(mac(token, 'imperium takeover v1', String(call.at), call.nonce, method, callPath(path), sha256(body)), call.mac)
+
+export const takeoverAnswerMac = (token: string, nonce: string, status: number, body: Bytes) => mac(token, 'imperium takeover answer v1', nonce, String(status), sha256(body))
+
 export type Freshness = 'fresh' | 'clock' | 'replayed'
 
 export class Calls {
@@ -50,7 +75,7 @@ export class Calls {
 
   constructor(private since: number) {}
 
-  take(call: Call, now: number): Freshness {
+  take(call: Pick<Call, 'node' | 'at' | 'nonce'>, now: number): Freshness {
     if (Math.abs(now - call.at) > CLOCK_MS || call.at < this.since) return 'clock'
     if (now - this.swept > 60_000) {
       this.swept = now

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { CLOCK_MS, Calls, answerMac, callFits, goodNonce, identityFits, newNonce, nodeKey, pairedMac, pairingFits, readCall, readPairing } from '../src/lib/node-sign'
+import { CLOCK_MS, Calls, answerMac, callFits, goodNonce, identityFits, newNonce, nodeKey, pairedMac, pairingFits, readCall, readPairing, readTakeover, takeoverAnswerMac, takeoverFits, vouchedFor } from '../src/lib/node-sign'
 
 const key = 'a-node-key-that-is-long-enough-1234567890'
 const token = 'imp2_a-token-from-the-panel'
@@ -71,4 +71,48 @@ test('nonces are long and never the same', () => {
   expect(some.size).toBe(50)
   for (const n of some) expect(goodNonce(n)).toBe(true)
   for (const bad of [null, 'ab', 'AB'.repeat(32), 'ab'.repeat(33)]) expect(goodNonce(bad)).toBe(false)
+})
+
+const renewed = {
+  old: '-----BEGIN CERTIFICATE-----\nMIIBZTCCAQugAwIBAgIUVC6oyf7dDAkhoNQFw4+Yey8UbOEwCgYIKoZIzj0EAwIw\nGDEWMBQGA1UEAwwNaW1wZXJpdW0tbm9kZTAgFw03NTAxMDEwMDAwMDBaGA80MDk2\nMDEwMTAwMDAwMFowGDEWMBQGA1UEAwwNaW1wZXJpdW0tbm9kZTBZMBMGByqGSM49\nAgEGCCqGSM49AwEHA0IABH+BL2gkUasW1zvwEcinDrezaQdUjhdSo0z2nRSG+fFP\noAoTIsmf6gviSrXHsgmepEa0WI2Dl442DR2mVhAE5i6jMTAvMBgGA1UdEQQRMA+C\nDWltcGVyaXVtLW5vZGUwEwYDVR0lBAwwCgYIKwYBBQUHAwEwCgYIKoZIzj0EAwID\nSAAwRQIhAIFfWkTWNFwrbeBCYyBE5PxvkiRco+El5c7E9a6LXM+1AiAyLGGOCviE\n+zrmTbdfTmhpBsD8lS6JzccKIVnm0rquIQ==\n-----END CERTIFICATE-----\n',
+  new: '-----BEGIN CERTIFICATE-----\nMIIBZjCCAQugAwIBAgIUNucYnvs7IFx8NBsPdO9QmMP4AfAwCgYIKoZIzj0EAwIw\nGDEWMBQGA1UEAwwNaW1wZXJpdW0tbm9kZTAgFw03NTAxMDEwMDAwMDBaGA80MDk2\nMDEwMTAwMDAwMFowGDEWMBQGA1UEAwwNaW1wZXJpdW0tbm9kZTBZMBMGByqGSM49\nAgEGCCqGSM49AwEHA0IABCe92TuRgDgeTBPFnFgyB/jCtISKvEO7C5oYW3y4AW85\nuthMWCMgPt0TsvnbWnejjXDL1kE3uKo5xh63XK2IfDCjMTAvMBgGA1UdEQQRMA+C\nDWltcGVyaXVtLW5vZGUwEwYDVR0lBAwwCgYIKwYBBQUHAwEwCgYIKoZIzj0EAwID\nSQAwRgIhAJ5rZPA8nenGhcpSmBU4f+dIm4XA0dNWt6V+3YvVosklAiEA1kthujBM\nHJr2opVPIkipBoEAbT4NL12ps0VDvofkGoM=\n-----END CERTIFICATE-----\n',
+  vouch: { was: '45737e61b480c49cacaa9f9ad7bd0a055cab99501260d899f8625e11eeaf1076', signature: '304502210093910cfee6e4a51ce06bf888fd9549dc71be113cc76c2fbc48132300330c4aef02204af734eee8ad80136a3be3bf8dfc6380f5471e52d8c8ff52f900fdf082249f18' },
+}
+
+describe('a renewed certificate', () => {
+  test('is taken when the old one signed it, as the daemon does it', () => {
+    expect(vouchedFor(renewed.old, renewed.new, renewed.vouch)).toBe(true)
+  })
+
+  test('is not taken for anything else', () => {
+    const { was, signature } = renewed.vouch
+    expect(vouchedFor(renewed.new, renewed.old, renewed.vouch)).toBe(false)
+    expect(vouchedFor(renewed.old, renewed.old, renewed.vouch)).toBe(false)
+    expect(vouchedFor(renewed.new, renewed.new, { was: '50ac80aa58ccc8a2551aae7b03684f9107e7932ce3268dda9c0aa9b143723680', signature })).toBe(false)
+    for (const bad of [undefined, null, 'x', {}, { was }, { signature }, { was: ab, signature }, { was, signature: '' }, { was, signature: ab }, { was, signature: signature.slice(0, -2) }, { was, signature: `${signature}00` }, { was, signature: 5 }]) expect(vouchedFor(renewed.old, renewed.new, bad)).toBe(false)
+    expect(vouchedFor('nonsense', renewed.new, renewed.vouch)).toBe(false)
+    expect(vouchedFor(renewed.old, 'nonsense', renewed.vouch)).toBe(false)
+  })
+})
+
+describe('what a takeover signs', () => {
+  const header = 'Imperium-Takeover c64896431b5b12707d733871ad2c7b5d110af086773e582c376df17ee9989139.1766330000000.abababababababababababababababababababababababababababababababab.08b4857a281caf19a42deb21c1a6f5f8f8aa068a4f7072db397b5db11766c9be'
+
+  test('is worked out the same way as in the daemon', () => {
+    const call = readTakeover(header)!
+    expect(call).toMatchObject({ id: new Bun.CryptoHasher('sha256').update(token).digest('hex'), at, nonce: ab })
+    expect(takeoverFits(token, call, 'POST', '/api/import/takeover/plan', '{}')).toBe(true)
+    expect(takeoverAnswerMac(token, ab, 200, '{}')).toBe('406115b0b17a22d80706746aa53b233a74d83b6bee88be44ecad20d9bea9e1d2')
+  })
+
+  test('does not fit when anything about it changed', () => {
+    const call = readTakeover(header)!
+    expect(takeoverFits(`${token}x`, call, 'POST', '/import/takeover/plan', '{}')).toBe(false)
+    expect(takeoverFits(token, call, 'POST', '/import/takeover/pair', '{}')).toBe(false)
+    expect(takeoverFits(token, call, 'POST', '/import/takeover/plan', '{ }')).toBe(false)
+    expect(takeoverFits(token, { ...call, at: at + 1 }, 'POST', '/import/takeover/plan', '{}')).toBe(false)
+    expect(takeoverFits(token, { ...call, nonce: cd }, 'POST', '/import/takeover/plan', '{}')).toBe(false)
+    expect(callFits(token, { ...call, node }, 'POST', '/import/takeover/plan', '{}')).toBe(false)
+    for (const bad of ['', 'Bearer x', header.slice(0, -1), `${header}0`, header.replace('Takeover', 'Pair')]) expect(readTakeover(bad)).toBeNull()
+  })
 })
