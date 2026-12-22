@@ -9,7 +9,7 @@ import { ApiError, bad, body, notFound, str } from '../lib/http'
 import { deliverSchedules, resendSchedules } from '../lib/schedules'
 import { onNode, toldBefore } from '../lib/moves'
 import { byNode, report } from '../lib/ptero/machines'
-import { dropTokens, unreserved } from '../lib/nodes'
+import { dropTokens, extraPorts, unreserved } from '../lib/nodes'
 import { sendSpec, specs } from '../lib/spec'
 import { tellAdmins } from '../lib/tell'
 import { daemonFor } from '../daemon/client'
@@ -294,7 +294,7 @@ export async function finishTransfer(toNode: string, uuid: string, ok: boolean, 
       const [any] = await tx`select id::text from allocations where node_id = ${toNode} and server_id is null and not dedicated and ${unreserved} order by port, id limit 1 for update skip locked`
       target = any?.id ?? null
     }
-    const extras = await tx`select e.variable, a.port from extra_ports e join allocations a on a.id = e.allocation_id where e.server_id = ${t.server_id}`
+    const extras = await extraPorts(tx as unknown as Sql, t.server_id)
     await tx`delete from extra_ports where server_id = ${t.server_id}`
     await tx`update allocations set server_id = null, note = '' where server_id = ${t.server_id} and node_id = ${t.from_node}`
     if (target) await tx`update allocations set server_id = ${t.server_id} where id = ${target}`
@@ -304,11 +304,11 @@ export async function finishTransfer(toNode: string, uuid: string, ok: boolean, 
       const [same] = await tx`select id::text from allocations where node_id = ${toNode} and server_id is null and port = ${e.port}
         order by (host(ip) = ${primary?.ip ?? null}) desc nulls last, id limit 1 for update skip locked`
       if (!same) {
-        dropped.push(e.variable)
+        dropped.push(e.variable ?? String(e.port))
         continue
       }
-      await tx`update allocations set server_id = ${t.server_id} where id = ${same.id}`
-      await tx`insert into extra_ports (server_id, variable, allocation_id) values (${t.server_id}, ${e.variable}, ${same.id})`
+      await tx`update allocations set server_id = ${t.server_id}, note = ${e.note} where id = ${same.id}`
+      if (e.variable) await tx`insert into extra_ports (server_id, variable, allocation_id) values (${t.server_id}, ${e.variable}, ${same.id})`
     }
     await tx`update servers set node_id = ${toNode}, allocation_id = ${target}, status = case when status = 'transferring' then null else status end, updated_at = now() where id = ${t.server_id}`
     await tx`update server_transfers set finished_at = now(), ok = true, error = null where id = ${t.id}`

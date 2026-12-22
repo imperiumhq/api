@@ -7,7 +7,7 @@ import { imageList } from '../../lib/eggs'
 import { lastPlayers, liveOf, snapshots } from '../../lib/live'
 import { nodeCan } from '../../lib/node-features'
 import { LIVE_TIMEOUT_MS, liveOne } from '../../lib/server-view'
-import { fits } from '../../lib/nodes'
+import { fits, portsAfter, unreserved } from '../../lib/nodes'
 import { queueSpec, sendSpec } from '../../lib/spec'
 import { claim, ensureFree, recentWork } from '../../lib/work'
 import { daemonFor } from '../../daemon/client'
@@ -261,6 +261,15 @@ servers.post('/admin/servers/:id/suspend', async (c) => {
   return c.json({ ...serverRow(r), synced })
 })
 
+servers.get('/admin/servers/:id/move-ports', async (c) => {
+  const s = await find(c)
+  const target = optId(c.req.query('node'), 'node')
+  if (!target) throw bad('Pick a node to move the server to.', 'node')
+  const wanted = optId(c.req.query('allocation'), 'allocation')
+  const [main] = wanted ? [{ id: wanted }] : await sql`select id::text from allocations where node_id = ${target} and server_id is null and ${unreserved} order by (port = ${s.port ?? 0}) desc, port, id limit 1`
+  return c.json(await portsAfter(s.id, target, main?.id ?? null))
+})
+
 servers.post('/admin/servers/:id/transfer', async (c) => {
   const actor = requireAdmin(c)
   const s = await find(c)
@@ -285,6 +294,7 @@ servers.post('/admin/servers/:id/transfer', async (c) => {
         and not exists (select 1 from server_transfers t where t.allocation_id = a.id and t.finished_at is null)
         order by (a.port = ${s.port ?? 0}) desc, a.port, a.id limit 1`
   if (!alloc) throw conflict(wanted ? 'That allocation is not free on the target node.' : `${node.name} has no free allocations. Add some first.`)
+  const ports = await portsAfter(s.id, target, alloc.id)
   const w = await claim({ server: { id: s.id }, user: { id: actor.id } }, { kind: 'transfer', subject: node.name, steps: ['move'], status: 'transferring' })
   try {
     const dest = await daemonFor(target)
@@ -302,7 +312,7 @@ servers.post('/admin/servers/:id/transfer', async (c) => {
       await sql`update server_transfers set finished_at = now(), ok = false, error = ${e instanceof Error ? e.message : 'The source node did not start the transfer.'} where id = ${transfer}`
       throw e
     }
-    return c.json({ id: transfer, task: w.id, server: s.short_id, from: { id: s.node_id, name: s.node_name }, to: { id: target, name: node.name }, allocation: { id: alloc.id, ip: alloc.ip, port: alloc.port }, status: 'transferring' }, 202)
+    return c.json({ id: transfer, task: w.id, server: s.short_id, from: { id: s.node_id, name: s.node_name }, to: { id: target, name: node.name }, allocation: { id: alloc.id, ip: alloc.ip, port: alloc.port }, ports, status: 'transferring' }, 202)
   } catch (e) {
     await w.drop()
     throw e

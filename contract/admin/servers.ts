@@ -23,6 +23,7 @@ export const servers = [
   r('DELETE', '/admin/servers/:id/databases/:db', 'admin.servers.delete'),
   r('PATCH', '/admin/servers/:id', 'admin.servers.edit', 'both', 'PUT /api/servers/{uuid}'),
   r('POST', '/admin/servers/:id/suspend', 'admin.servers.suspend', 'both', 'PUT /api/servers/{uuid}'),
+  r('GET', '/admin/servers/:id/move-ports', 'admin.servers.read'),
   r('POST', '/admin/servers/:id/transfer', 'admin.servers.edit', 'both', 'POST /api/transfers/token'),
   r('GET', '/admin/servers/:id/databases', 'admin.servers.read'),
   r('GET', '/admin/servers/:id/variables', 'admin.servers.read'),

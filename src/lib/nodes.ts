@@ -61,3 +61,23 @@ export function ip(v: unknown, field = 'ip') {
   if (typeof v !== 'string' || !isIP(v.trim())) throw bad(`${field} must be an IPv4 or IPv6 address.`, field)
   return v.trim()
 }
+
+export type ExtraPort = { variable: string | null; port: number; note: string }
+
+export const extraPorts = async (db: Sql, serverId: string) =>
+  (await db`select e.variable, a.port, a.note from allocations a join servers s on s.id = a.server_id left join extra_ports e on e.allocation_id = a.id and e.server_id = s.id
+    where a.server_id = ${serverId} and a.id is distinct from s.allocation_id order by e.variable is null, a.port, a.id`) as ExtraPort[]
+
+export async function portsAfter(serverId: string, nodeId: string, main: string | null, db: Sql = sql) {
+  const extras = await extraPorts(db, serverId)
+  const free = (await db`select port from allocations where node_id = ${nodeId} and server_id is null and id is distinct from ${main}::bigint and port = any(${sql.array(extras.map((e) => e.port), 'INT4')})`) as { port: number }[]
+  const left = free.map((f) => Number(f.port))
+  const kept: { port: number; variable: string | null }[] = []
+  const lost: typeof kept = []
+  for (const e of extras) {
+    const at = left.indexOf(Number(e.port))
+    if (at >= 0) left.splice(at, 1)
+    ;(at >= 0 ? kept : lost).push({ port: Number(e.port), variable: e.variable })
+  }
+  return { kept, lost }
+}

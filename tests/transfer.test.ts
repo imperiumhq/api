@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { seal, token } from '../src/lib/crypto'
 import { sql } from '../src/lib/db'
 import { ApiError } from '../src/lib/http'
-import { api, calls, reply, world } from './helpers'
+import { api, calls, reply, signIn, user, world } from './helpers'
 
 async function linked(nodeId: string) {
   const secret = token()
@@ -119,5 +119,28 @@ describe('transfer results', () => {
     await api('POST', url(w.server.uuid), { headers: w.h, body: { ok: true } })
     const [s] = await sql`select a.port from servers s join allocations a on a.id = s.allocation_id where s.id = ${w.server.id}`
     expect(s.port).toBe(25575)
+  })
+})
+
+describe('extra ports in a move', () => {
+  test('ports without a variable come along with their note, and lost ones are named', async () => {
+    const w = await moving()
+    await sql`insert into allocations (node_id, ip, port, server_id, note) values (${w.node}, '10.0.0.1', 30000, ${w.server.id}, 'voice'), (${w.node}, '10.0.0.1', 30001, ${w.server.id}, 'map')`
+    expect((await api('POST', url(w.server.uuid), { headers: w.h, body: { ok: true } })).status).toBe(200)
+    const ports = await sql`select port, note from allocations where node_id = ${w.target} and server_id = ${w.server.id} order by port`
+    expect(ports).toEqual([{ port: 25565, note: '' }, { port: 25575, note: '' }, { port: 30000, note: 'voice' }])
+    const [a] = await sql`select properties from activity where event = 'server.transferred'`
+    expect(a.properties).toEqual({ droppedPorts: ['QUERY_PORT', '30001'] })
+  })
+
+  test('an admin can see it before the move', async () => {
+    const w = await moving()
+    await sql`update servers set status = null`
+    await sql`delete from server_transfers`
+    await sql`insert into allocations (node_id, ip, port, server_id) values (${w.node}, '10.0.0.1', 30000, ${w.server.id})`
+    const cookie = await signIn((await user({ admin: true })).id)
+    const r = await api('GET', `/admin/servers/smp00001/move-ports?node=${w.target}`, { cookie })
+    expect(r.data).toEqual({ kept: [{ port: 25575, variable: 'RCON_PORT' }, { port: 30000, variable: null }], lost: [{ port: 27015, variable: 'QUERY_PORT' }] })
+    expect((await api('GET', '/admin/servers/smp00001/move-ports', { cookie })).status).toBe(422)
   })
 })
