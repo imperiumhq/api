@@ -51,5 +51,5 @@ test('SEED_ADMIN_PASSWORD sets the admin password, and seeded templates keep the
   const rows = await sql`select software, jsonb_typeof(images) as kind, images from templates`
   for (const r of rows) expect(r.kind).toBe('array')
   const paper = rows.find((r: { software: string }) => r.software === 'paper')
-  expect(paper.images.map((i: { label: string }) => i.label)).toEqual(['Java 21', 'Java 17'])
+  expect(paper.images.map((i: { label: string }) => i.label)).toEqual(['Java 25', 'Java 21', 'Java 17'])
 })

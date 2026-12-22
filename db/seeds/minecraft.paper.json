@@ -13,6 +13,7 @@
     "pid_limit"
   ],
   "docker_images": {
+    "Java 25": "ghcr.io/pterodactyl/yolks:java_25",
     "Java 21": "ghcr.io/pterodactyl/yolks:java_21",
     "Java 17": "ghcr.io/pterodactyl/yolks:java_17"
   },
@@ -26,7 +27,7 @@
   },
   "scripts": {
     "installation": {
-      "script": "#!/bin/ash\nset -e\nPROJECT=paper\ncd /mnt/server\nif [ \"${MINECRAFT_VERSION}\" = \"latest\" ]; then\n  MINECRAFT_VERSION=$(curl -fsSL https://api.papermc.io/v2/projects/${PROJECT} | jq -r '.versions[-1]')\nfi\nif [ \"${BUILD_NUMBER}\" = \"latest\" ]; then\n  BUILD_NUMBER=$(curl -fsSL https://api.papermc.io/v2/projects/${PROJECT}/versions/${MINECRAFT_VERSION} | jq -r '.builds[-1]')\nfi\nJAR=${PROJECT}-${MINECRAFT_VERSION}-${BUILD_NUMBER}.jar\ncurl -fsSL -o ${SERVER_JARFILE} https://api.papermc.io/v2/projects/${PROJECT}/versions/${MINECRAFT_VERSION}/builds/${BUILD_NUMBER}/downloads/${JAR}\n[ -f server.properties ] || printf 'server-ip=0.0.0.0\\nserver-port=25565\\n' > server.properties\necho done\n",
+      "script": "#!/bin/ash\nset -e\nPROJECT=paper\nAPI=https://fill.papermc.io/v3/projects/${PROJECT}\ncd /mnt/server\nget() { curl -fsSL -A \"Imperium (https://imperiumpanel.com)\" \"$@\"; }\nstable() { get \"${API}/versions/$1/builds\" | jq -r 'map(select(.channel == \"STABLE\")) | max_by(.id) | .id // empty'; }\nif [ -z \"${MINECRAFT_VERSION}\" ] || [ \"${MINECRAFT_VERSION}\" = \"latest\" ]; then\n  MINECRAFT_VERSION=\n  for v in $(get \"${API}\" | jq -r '[.versions[][] | select(test(\"^[0-9.]+$\"))] | sort_by(split(\".\") | map(tonumber)) | reverse | .[:10][]'); do\n    if [ -n \"$(stable \"$v\")\" ]; then\n      MINECRAFT_VERSION=$v\n      break\n    fi\n  done\n  [ -n \"${MINECRAFT_VERSION}\" ] || { echo \"No stable Paper version was found.\"; exit 1; }\nfi\nif [ -z \"${BUILD_NUMBER}\" ] || [ \"${BUILD_NUMBER}\" = \"latest\" ]; then\n  BUILD_NUMBER=$(stable \"${MINECRAFT_VERSION}\")\n  [ -n \"${BUILD_NUMBER}\" ] || BUILD_NUMBER=latest\nfi\necho \"Installing Paper ${MINECRAFT_VERSION}, build ${BUILD_NUMBER}\"\nBUILD=$(get \"${API}/versions/${MINECRAFT_VERSION}/builds/${BUILD_NUMBER}\")\nURL=$(printf '%s' \"${BUILD}\" | jq -r '.downloads[\"server:default\"].url')\nSUM=$(printf '%s' \"${BUILD}\" | jq -r '.downloads[\"server:default\"].checksums.sha256')\nget -o \"${SERVER_JARFILE}.new\" \"${URL}\"\necho \"${SUM}  ${SERVER_JARFILE}.new\" | sha256sum -c -\nmv \"${SERVER_JARFILE}.new\" \"${SERVER_JARFILE}\"\n[ -f server.properties ] || printf 'server-ip=0.0.0.0\\nserver-port=25565\\n' > server.properties\necho done\n",
       "container": "ghcr.io/pterodactyl/installers:alpine",
       "entrypoint": "ash"
     }
@@ -34,7 +35,7 @@
   "variables": [
     {
       "name": "Minecraft version",
-      "description": "Which version to install. latest picks the newest release.",
+      "description": "Which version to install. latest picks the newest version with a stable build.",
       "env_variable": "MINECRAFT_VERSION",
       "default_value": "latest",
       "user_viewable": true,
@@ -54,7 +55,7 @@
     },
     {
       "name": "Build number",
-      "description": "Which Paper build to use. latest picks the newest.",
+      "description": "Which Paper build to use. latest picks the newest stable one.",
       "env_variable": "BUILD_NUMBER",
       "default_value": "latest",
       "user_viewable": true,
