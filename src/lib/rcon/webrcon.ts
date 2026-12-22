@@ -1,5 +1,7 @@
 import { authError, deadline, hostFor, Output, RCON_LIMITS, rconError, type Result, type Target } from './common'
 
+const TOO_LONG = 1024 * 1024
+
 export function webRcon(t: Target, command: string): Promise<Result> {
   return deadline(RCON_LIMITS.total, (done, fail) => {
     const out = new Output()
@@ -15,7 +17,9 @@ export function webRcon(t: Target, command: string): Promise<Result> {
     ws.onerror = () => fail(opened ? rconError('The RCON connection failed.', 'rcon_closed') : authError())
     ws.onclose = () => fail(opened ? rconError('The game closed the RCON connection.', 'rcon_closed') : authError())
     ws.onmessage = (e) => {
-      if (typeof e.data !== 'string' || e.data.length > 4 * RCON_LIMITS.output) return
+      if (typeof e.data !== 'string') return
+      if (e.data.length > TOO_LONG) return fail(rconError('The game sent too much at once.', 'rcon_closed'))
+      if (e.data.length > 4 * RCON_LIMITS.output) return
       let m: { Identifier?: unknown; Message?: unknown }
       try {
         m = JSON.parse(e.data)

@@ -6,7 +6,14 @@ export type CrashInput = { file: string; at: Date; reason: string; exitCode: num
 
 const pick = (o: Record<string, any>, ...keys: string[]) => keys.map((k) => o[k]).find((v) => v !== undefined)
 
-export function crashInput(x: Record<string, any>): CrashInput {
+function plain(v: unknown): unknown {
+  if (typeof v === 'string') return v.replaceAll('\0', '')
+  if (Array.isArray(v)) return v.map(plain)
+  return v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k.replaceAll('\0', ''), plain(x)])) : v
+}
+
+export function crashInput(raw: Record<string, any>): CrashInput {
+  const x = plain(raw) as Record<string, any>
   const at = pick(x, 'at', 'timestamp')
   const time = typeof at === 'number' ? new Date(at < 1e12 ? at * 1000 : at) : typeof at === 'string' ? new Date(at) : new Date()
   const exit = pick(x, 'exitCode', 'exit_code')

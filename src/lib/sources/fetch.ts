@@ -45,12 +45,21 @@ export async function getBytes(who: string, url: string, max: number): Promise<U
 
 const store = new Map<string, { at: number; value: Promise<unknown> }>()
 
+const KEPT = 2000
+
+export const cachedCount = () => store.size
+
 export const TEN_MIN = 10 * 60_000
 
 export function cached<T>(key: string, fn: () => Promise<T>, ttl = TEN_MIN): Promise<T> {
   const hit = store.get(key)
   if (hit && Date.now() - hit.at < ttl) return hit.value as Promise<T>
   const value = fn()
+  store.delete(key)
+  for (const old of store.keys()) {
+    if (store.size < KEPT) break
+    store.delete(old)
+  }
   store.set(key, { at: Date.now(), value })
   value.catch(() => {
     if (store.get(key)?.value === value) store.delete(key)

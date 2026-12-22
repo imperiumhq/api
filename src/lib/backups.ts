@@ -681,6 +681,19 @@ export async function resumeBackups() {
   return rows.length
 }
 
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+const said = (v: unknown, max: number) => (typeof v === 'string' ? v.replaceAll('\0', '').slice(0, max) : '')
+
+export function scheduledBackup(v: unknown) {
+  const b = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
+  const id = said(b.id, 40)
+  const server = said(b.server, 40)
+  if (!UUID.test(id) || !UUID.test(server)) return null
+  const at = typeof b.created_at === 'number' && b.created_at > 0 && b.created_at * 1000 < Date.now() + 86_400_000 ? new Date(b.created_at * 1000) : new Date()
+  const bytes = typeof b.bytes === 'number' && Number.isSafeInteger(b.bytes) && b.bytes >= 0 ? b.bytes : null
+  return { id, server, adapter: said(b.adapter, 20), name: said(b.schedule, 100) || 'Scheduled backup', ignored: said(b.ignored, 20_000).split('\n').filter(Boolean), bytes, sha256: said(b.sha256, 128) || null, made: at }
+}
+
 export async function adoptScheduled() {
   const nodes = await sql`select id::text from nodes where token_enc is not null and api_url is not null and not maintenance and last_seen_at > now() - interval '5 minutes' order by id`
   let adopted = 0
@@ -693,14 +706,15 @@ export async function adoptScheduled() {
     }
     if (!Array.isArray(list) || !list.length) continue
     const dest = await destinationFor(n.id)
-    for (const b of list) {
-      if (!b?.id || !b.server || !/^[0-9a-f-]{36}$/i.test(b.id) || !/^[0-9a-f-]{36}$/i.test(b.server)) continue
+    for (const raw of list) {
+      const b = scheduledBackup(raw)
+      if (!b) continue
       const away = b.adapter === 's3' || b.adapter === 'restic'
       const state = away ? 'stored' : dest && dest.kind !== 'local' ? 'waiting' : null
       const [r] = await sql`
         insert into backups (uuid, server_id, destination_id, node_id, daemon_id, name, ignored, source, via, bytes, checksum, ok, created_at, completed_at, upload_state, upload_next_at, stored_at)
-        select ${b.id}::uuid, s.id, ${away ? null : (dest?.id ?? null)}::bigint, s.node_id, ${b.id}::text, ${(b.schedule || 'Scheduled backup').slice(0, 100)}::text, ${sql.array((b.ignored ?? '').split('\n').filter(Boolean), 'TEXT')}::text[], 'schedule', 'node',
-          ${b.bytes ?? null}::bigint, ${b.sha256 || null}::text, true, ${new Date((b.created_at ?? Date.now() / 1000) * 1000)}::timestamptz, now(), ${state}::text,
+        select ${b.id}::uuid, s.id, ${away ? null : (dest?.id ?? null)}::bigint, s.node_id, ${b.id}::text, ${b.name}::text, ${sql.array(b.ignored, 'TEXT')}::text[], 'schedule', 'node',
+          ${b.bytes}::bigint, ${b.sha256}::text, true, ${b.made}::timestamptz, now(), ${state}::text,
           case when ${state === 'waiting'}::boolean then now() end, case when ${away}::boolean then now() end
         from servers s where s.uuid = ${b.server}::uuid and s.node_id = ${n.id}
         on conflict (uuid) do nothing returning id::text`
