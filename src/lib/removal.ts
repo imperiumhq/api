@@ -16,17 +16,37 @@ export async function familyOf(serverId: string, db: Sql = sql): Promise<Gone[]>
     select id::text, uuid::text, node_id::text, name from tree order by depth desc, id desc`) as Gone[]
 }
 
+const DELETE_MS = 90_000
+const QUICK_MS = 5_000
+
 export async function removeFromNode(nodeId: string, uuid: string) {
   try {
-    await (await daemonFor(nodeId)).call('DELETE', `/api/servers/${uuid}`)
+    await (await daemonFor(nodeId)).call('DELETE', `/api/servers/${uuid}`, undefined, undefined, DELETE_MS)
   } catch (e) {
     if (!(e instanceof ApiError) || e.status !== 404) throw e
   }
 }
 
+async function unfinished(s: Gone, gone: string[], began: number, e: ApiError) {
+  const silent = e.status === 503
+  if (!gone.length && !silent) return e
+  if (!gone.length && Date.now() - began < QUICK_MS && !(await answers(s.node_id))) return e
+  const first = gone.length ? `${gone.join(', ')} ${gone.length === 1 ? 'is' : 'are'} deleted from the node already. ` : ''
+  return new ApiError(503, 'delete_unfinished', silent ? `${first}The node stopped answering while it deleted ${s.name}, so some or all of its files may be gone. Try again in a minute.` : `${first}${s.name} could not be deleted: ${e.message}`)
+}
+
+const answers = async (nodeId: string) => {
+  try {
+    await (await daemonFor(nodeId)).call('GET', '/api/system', undefined, undefined, QUICK_MS)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export async function deleteServers(serverId: string, opts: { force?: boolean; locked?: boolean; write?: (tx: Sql) => Promise<unknown> } = {}) {
   const family = await familyOf(serverId)
-  if (!family.length) return { deleted: 0, waiting: 0 }
+  if (!family.length) return { deleted: 0, waiting: 0, onWings: [] }
   const ids = family.map((s) => s.id)
   const wings = await onWings(ids)
   const going = wings.find((s) => s.moving)
@@ -38,12 +58,16 @@ export async function deleteServers(serverId: string, opts: { force?: boolean; l
   const moving = (await sql`select t.to_node::text as node_id, s.id::text, s.uuid::text, s.name from server_transfers t join servers s on s.id = t.server_id where t.finished_at is null and s.id = any(${ids}::bigint[])`) as Gone[]
   if (moving.length && !opts.force) throw conflict('This server is moving to another node. Wait for it to finish.')
   for (const m of moving) left.push({ ...m, error: 'It was moving here when it was deleted.' })
+  const gone: string[] = []
   for (const s of family) {
     if (stays.has(s.id)) continue
+    const began = Date.now()
     try {
       await removeFromNode(s.node_id, s.uuid)
+      gone.push(s.name)
     } catch (e) {
-      if (!opts.force || !(e instanceof ApiError)) throw e
+      if (!(e instanceof ApiError)) throw e
+      if (!opts.force) throw await unfinished(s, gone, began, e)
       left.push({ ...s, error: e.message })
     }
   }
@@ -72,7 +96,7 @@ export async function deleteServers(serverId: string, opts: { force?: boolean; l
   })
   for (const s of family) hook('server.deleted', { uuid: s.uuid, name: s.name, at: new Date().toISOString() })
   void clearRemovals().catch(() => {})
-  return { deleted: family.length, waiting: left.length }
+  return { deleted: family.length, waiting: left.length, onWings: wings.map((s) => s.name) }
 }
 
 export async function clearNodeRemovals(nodeId: string, db: Sql = sql) {

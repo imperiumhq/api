@@ -1,6 +1,6 @@
 import { daemonFor, type Daemon } from '../daemon/client'
 import { confirmBackup, createBackup } from './backups'
-import { sql } from './db'
+import { sql, type Sql } from './db'
 import { ApiError, conflict } from './http'
 import type { Access } from './servers'
 import type { Work } from './work'
@@ -9,12 +9,10 @@ const HOUR = 3_600_000
 const SPARE_MIB = 20 * 1024
 const UP = ['running', 'starting', 'stopping', 'installing']
 
-const at = (a: Access, p: string) => `/api/servers/${a.server.uuid}/${p}`
+const at = (a: OnNode, p: string) => `/api/servers/${a.server.uuid}/${p}`
 
 export async function mustBeOff(a: Access, message: string) {
-  const d = await daemonFor(a.server.node_id)
-  const r = await d.call<{ state?: string } | null>('GET', `/api/servers/${a.server.uuid}`)
-  if (UP.includes(typeof r?.state === 'string' ? r.state : 'offline')) throw conflict(message)
+  if (await isUp(a)) throw conflict(message)
 }
 
 const STARTED = 'The server was started in the meantime, so this was stopped. Stop it and try again.'
@@ -54,21 +52,29 @@ export async function putAway(d: Daemon, a: Access, root: string, files: string[
 
 export const stopping = { every: 2000, most: 180_000 }
 
-export async function stopFirst(a: Access) {
-  const d = await daemonFor(a.server.node_id)
-  const up = async () => {
-    const r = await d.call<{ state?: string } | null>('GET', `/api/servers/${a.server.uuid}`)
-    return UP.includes(typeof r?.state === 'string' ? r.state : 'offline')
-  }
-  if (!(await up())) return
-  await d.call('POST', at(a, 'power'), { action: 'stop' })
+type OnNode = { server: { node_id: string; uuid: string } }
+
+export async function isUp(a: OnNode) {
+  const r = await (await daemonFor(a.server.node_id)).call<{ state?: string } | null>('GET', `/api/servers/${a.server.uuid}`)
+  return UP.includes(typeof r?.state === 'string' ? r.state : 'offline')
+}
+
+async function stopFirst(a: OnNode) {
+  if (!(await isUp(a))) return
+  await (await daemonFor(a.server.node_id)).call('POST', at(a, 'power'), { action: 'stop' })
   const until = Date.now() + stopping.most
-  while (await up()) {
-    if (Date.now() > until) throw conflict('The server did not stop in time, so nothing else was done. Stop it and try again.')
+  while (await isUp(a)) {
+    if (Date.now() > until) throw conflict('The server did not stop in time, so it was not reinstalled. Stop it and try again.')
     await Bun.sleep(stopping.every)
   }
 }
 
-export async function startInstall(a: Access) {
+export async function stopAndInstall(a: OnNode, w: Work) {
+  await stopFirst(a)
+  await sql.begin((tx) => w.hand('installing', 'install', null, tx as unknown as Sql))
+  await startInstall(a)
+}
+
+export async function startInstall(a: OnNode) {
   await (await daemonFor(a.server.node_id)).call('POST', at(a, 'reinstall'))
 }

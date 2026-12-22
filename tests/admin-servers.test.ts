@@ -4,6 +4,7 @@ import { sql } from '../src/lib/db'
 import { ApiError } from '../src/lib/http'
 import { useMysql } from '../src/lib/mysql'
 import { deliverSpecs } from '../src/lib/spec'
+import { settledWork } from '../src/lib/work'
 import { api, calls, reply, signIn, user, world } from './helpers'
 
 afterEach(() => useMysql())
@@ -94,6 +95,22 @@ describe('one server', () => {
     expect((await api('GET', '/admin/servers?q=whmcs-12', { cookie })).data.items).toHaveLength(1)
     await sql`insert into servers (owner_id, node_id, template_id, name, game, software, memory_mib, disk_mib, startup, image, short_id) values (${w.owner.id}, ${w.node}, ${w.template}, 'Other', 'rust', 'oxide', 1, 1, 'x', 'y', 'oth00001')`
     expect((await api('PATCH', '/admin/servers/oth00001', { cookie, body: { externalId: 'whmcs-12' } })).data.error.field).toBe('externalId')
+  })
+
+  test('reinstall stops a running server when asked', async () => {
+    await world()
+    const cookie = await boss()
+    let state = 'running'
+    reply('GET /api/servers/[0-9a-f-]+', () => ({ state }))
+    reply('POST /api/servers/.*/power', () => {
+      state = 'offline'
+      return { state }
+    })
+    expect((await api('POST', at('/reinstall'), { cookie })).data.error.code).toBe('server_running')
+    expect((await api('POST', at('/reinstall'), { cookie, body: { stop: true } })).status).toBe(202)
+    await settledWork()
+    expect(calls.some((c) => c.path.endsWith('/reinstall'))).toBe(true)
+    expect((await sql`select status from servers`)[0].status).toBe('installing')
   })
 
   test('staff with the servers right can do it, others and customers can not', async () => {

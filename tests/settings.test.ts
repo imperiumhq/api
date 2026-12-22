@@ -156,6 +156,37 @@ describe('DELETE /servers/:id', () => {
   })
 })
 
+describe('a delete that did not finish', () => {
+  const silent = () => {
+    throw new ApiError(503, 'node_offline', 'The node is not answering right now.')
+  }
+
+  test('says so when the node was there', async () => {
+    const w = await world()
+    reply('DELETE /api/servers/.*', silent)
+    const r = await api('DELETE', '/servers/smp00001', { cookie: w.cookie })
+    expect([r.status, r.data.error.code]).toEqual([503, 'delete_unfinished'])
+  })
+
+  test('a node that is away means nothing happened', async () => {
+    const w = await world()
+    reply('DELETE /api/servers/.*', silent)
+    reply('GET /api/system', silent)
+    expect((await api('DELETE', '/servers/smp00001', { cookie: w.cookie })).data.error.code).toBe('node_offline')
+  })
+
+  test('names the splits that are gone', async () => {
+    const w = await world()
+    await sql`insert into servers (owner_id, node_id, template_id, parent_id, name, game, software, memory_mib, disk_mib, startup, image, short_id) values (${w.owner.id}, ${w.node}, ${w.template}, ${w.server.id}, 'Lobby', 'minecraft', 'paper', 1, 1, 'x', 'y', 'lob00001')`
+    reply('GET /api/system', silent)
+    reply(`DELETE /api/servers/${w.server.uuid}`, silent)
+    const r = await api('DELETE', '/servers/smp00001', { cookie: w.cookie })
+    expect(r.data.error.code).toBe('delete_unfinished')
+    expect(r.data.error.message).toContain('Lobby is deleted')
+    expect((await sql`select 1 from servers`).length).toBe(2)
+  })
+})
+
 describe('GET /activity', () => {
   test('pages newest first with a cursor and filters by event prefix', async () => {
     const w = await world()
