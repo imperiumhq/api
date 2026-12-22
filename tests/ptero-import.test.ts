@@ -1,7 +1,10 @@
 import { createCipheriv, createHmac, randomBytes } from 'node:crypto'
-import { describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { hash } from '../src/lib/crypto'
+import { clearRemovals } from '../src/lib/databases'
 import { sql } from '../src/lib/db'
+import { useMysql } from '../src/lib/mysql'
+import { onWings } from '../src/lib/on-wings'
 import { settledImports } from '../src/lib/ptero/flow'
 import { followMoves } from '../src/lib/ptero/machines'
 import { resetLimits } from '../src/lib/ratelimit'
@@ -269,6 +272,101 @@ describe('an import', () => {
     expect((await sql`select key_enc, source_enc, state from ptero_imports`)[0]).toEqual({ key_enc: null, source_enc: null, state: 'finished' })
     expect(await count('ptero_snapshots')).toBe(0)
     expect(await count('servers')).toBe(2)
+  })
+})
+
+describe('servers that still run on Wings', () => {
+  const ran: string[] = []
+  beforeEach(() => {
+    ran.length = 0
+    useMysql({
+      async find(_h, list) {
+        ran.push('find')
+        return new Map(list.map((a) => [a.name, { database: true, user: true }]))
+      },
+      async drop() {
+        ran.push('drop')
+      },
+      async password() {
+        ran.push('password')
+      },
+      async change() {
+        ran.push('change')
+      },
+    })
+  })
+  afterEach(() => useMysql())
+
+  async function imported() {
+    const r = await ready()
+    await run(r.cookie)
+    const [s] = await sql`select id::text, short_id, owner_id::text, node_id::text from servers where uuid = ${SERVER}::uuid`
+    const [d] = await sql`insert into backup_destinations (name, kind) values ('Old S3', 's3') returning id::text`
+    await sql`update backups set destination_id = ${d.id}, object = '{"key":"a"}'::jsonb, upload_state = 'stored' where server_id = ${s.id}`
+    await sql`update server_databases set state = 'ready'`
+    const [db] = await sql`select id::text from server_databases where server_id = ${s.id}`
+    calls.length = 0
+    return { ...r, server: s as { id: string; short_id: string; owner_id: string; node_id: string }, db: db.id as string }
+  }
+  const untouched = async () => {
+    await clearRemovals()
+    expect(ran).toEqual([])
+    expect(calls).toEqual([])
+    for (const t of ['database_removals', 'backup_removals', 'node_removals']) expect(await count(t)).toBe(0)
+  }
+
+  test('are only removed from the panel, and only when an admin says so', async () => {
+    const i = await imported()
+    const plain = await api('DELETE', `/admin/servers/${i.server.short_id}`, { cookie: i.cookie })
+    expect(plain.status).toBe(409)
+    expect(plain.data.error.message).toContain('Wings')
+    expect((await api('DELETE', `/admin/servers/${i.server.short_id}?force=1`, { cookie: i.cookie })).data).toEqual({ deleted: 1, waiting: 0 })
+    expect(await count('servers')).toBe(1)
+    await untouched()
+  })
+
+  test('stay on Wings when their owner is deleted', async () => {
+    const i = await imported()
+    const gone = await api('DELETE', `/admin/users/${i.server.owner_id}`, { cookie: i.cookie, body: { deleteServers: true } })
+    expect(gone.status).toBe(204)
+    await untouched()
+  })
+
+  test('keep the password, address and life of their databases and backups', async () => {
+    const i = await imported()
+    const at = `/admin/servers/${i.server.short_id}/databases/${i.db}`
+    expect((await api('POST', `${at}/rotate`, { cookie: i.cookie })).status).toBe(409)
+    expect((await api('PATCH', at, { cookie: i.cookie, body: { remote: '10.0.0.1' } })).status).toBe(409)
+    expect((await api('DELETE', `${at}?force=1`, { cookie: i.cookie })).status).toBe(409)
+    const [b] = await sql`select id::text from backups where server_id = ${i.server.id}`
+    expect((await api('DELETE', `/servers/${i.server.short_id}/backups/${b.id}`, { cookie: i.cookie })).status).toBe(409)
+    expect(await count('server_databases')).toBe(1)
+    await untouched()
+  })
+
+  test('are told apart from the ones that moved already', async () => {
+    const i = await imported()
+    const say = (state: string, servers: object) => sql`insert into ptero_takeovers (node_id, import_id, token_hash, expires_at, state, servers) values (${i.server.node_id}, ${i.view.id}::uuid, 'x', now(), ${state}, ${JSON.stringify(servers)}::text::jsonb) on conflict (node_id) do update set state = excluded.state, servers = excluded.servers`
+    const ids = async () => (await onWings([i.server.id])).map((s) => s.moving)
+    expect(await ids()).toEqual([false])
+    await sql`update nodes set token_enc = '\\x00' where id = ${i.server.node_id}`
+    await say('paired', {})
+    expect(await ids()).toEqual([false])
+    await say('moving', { [SERVER]: { state: 'moving' } })
+    expect(await ids()).toEqual([true])
+    expect((await api('DELETE', `/admin/servers/${i.server.short_id}?force=1`, { cookie: i.cookie })).status).toBe(409)
+    await say('partly', { [SERVER]: { state: 'failed' } })
+    expect(await ids()).toEqual([false])
+    await say('partly', { [SERVER]: { state: 'imperium' } })
+    expect(await ids()).toEqual([])
+    await say('done', {})
+    expect(await ids()).toEqual([])
+    expect((await api('POST', `/admin/servers/${i.server.short_id}/databases/${i.db}/rotate`, { cookie: i.cookie })).status).toBe(200)
+    expect((await api('DELETE', `/admin/servers/${i.server.short_id}?force=1`, { cookie: i.cookie })).status).toBe(200)
+    expect(calls.some((c) => c.method === 'DELETE' && c.path === `/api/servers/${SERVER}`)).toBe(true)
+    await clearRemovals()
+    expect(ran).toContain('drop')
+    expect(await count('backup_removals')).toBe(1)
   })
 })
 

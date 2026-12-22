@@ -6,6 +6,7 @@ import { sql, type Sql } from './db'
 import { ApiError, conflict, notFound } from './http'
 import { holdFor } from './limits'
 import { abandon, begin, complete, explain, look, missing, partSize, passing, presign, remove, sentParts, StorageError, versionOf, whole, type Bucket, type Fault } from './s3'
+import { offWings } from './on-wings'
 import { log, type Access } from './servers'
 import { destination, destinationFor, type Destination, type Keep } from './storage'
 import { claim, ensureFree, settleWork } from './work'
@@ -592,6 +593,7 @@ async function settleRestore(r: Row, error: string | null) {
 }
 
 export async function removeBackup(r: Row) {
+  if (r.object) await offWings(r.server_id, 'Deleting the backup')
   if (r.object && r.upload_state !== 'failed') {
     const b = await bucketFor(r)
     await fromStorage(b, async () => {

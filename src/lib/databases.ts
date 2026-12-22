@@ -4,6 +4,7 @@ import { sql, type Sql } from './db'
 import { ApiError, bad, conflict, notFound } from './http'
 import { holdFor } from './limits'
 import { mysql, remoteOk, type Account } from './mysql'
+import { offWings, onWings } from './on-wings'
 import { relinkDatabase } from './state-vars'
 
 export type DatabaseState = 'unknown' | 'creating' | 'ready' | 'missing' | 'conflict'
@@ -119,7 +120,11 @@ export async function makeDatabase(want: NewDatabase): Promise<DatabaseRow> {
   try {
     await mysql().create(row.host_id, name, username, password, remote, Number(row.max_connections))
   } catch (e) {
-    await sql`delete from server_databases where id = ${row.id}`
+    const unsure = e instanceof ApiError && e.status === 503
+    await sql.begin(async (tx) => {
+      if (unsure) await queueRemoval(tx as unknown as Sql, [{ host_id: row.host_id, name, username, remote }])
+      await tx`delete from server_databases where id = ${row.id}`
+    })
     throw e
   }
   const [kept] = await sql`update server_databases set state = 'ready', error = null, checked_at = now(), size_bytes = 0 where id = ${row.id} returning id`
@@ -136,6 +141,7 @@ const mustBeReady = (r: DatabaseRow) => {
 }
 
 export async function rotateDatabase(r: DatabaseRow): Promise<DatabaseRow> {
+  await offWings(r.server_id, 'A new password')
   mustBeReady(r)
   const password = randomText(24)
   await sql.begin(async (tx) => {
@@ -151,6 +157,7 @@ export async function changeDatabase(r: DatabaseRow, to: { remote?: string; maxC
   const remote = to.remote === undefined ? r.remote : remoteAddress(to.remote)
   const max = to.maxConnections ?? Number(r.max_connections)
   if (remote === r.remote && max === Number(r.max_connections)) return r
+  await offWings(r.server_id, 'Another address or limit')
   await sql.begin(async (tx) => {
     await tx`update server_databases set remote = ${remote}, max_connections = ${max} where id = ${r.id}`
     await mysql().change(r.host_id, r.username, r.remote, remote, max)
@@ -165,12 +172,16 @@ export async function queueRemoval(db: Sql, list: Leaving[]) {
 }
 
 export async function queueServerDatabases(db: Sql, serverIds: string[]) {
-  const rows = (await db`select host_id::text, name, username, remote from server_databases where server_id = any(${serverIds}::bigint[]) and state in ('ready', 'creating', 'unknown', 'missing')`) as Leaving[]
+  const stays = new Set((await onWings(serverIds, db)).map((s) => s.id))
+  const ours = serverIds.filter((id) => !stays.has(id))
+  if (!ours.length) return 0
+  const rows = (await db`select host_id::text, name, username, remote from server_databases where server_id = any(${ours}::bigint[]) and state in ('ready', 'creating', 'unknown', 'missing')`) as Leaving[]
   await queueRemoval(db, rows)
   return rows.length
 }
 
 export async function removeDatabase(r: DatabaseRow, force = false): Promise<{ queued: boolean }> {
+  await offWings(r.server_id, 'Deleting the database')
   if (r.state === 'conflict') {
     if (!force) throw new ApiError(409, 'database_conflict', `${notes.conflict} It was not deleted.`)
     await sql`delete from server_databases where id = ${r.id}`
@@ -211,6 +222,7 @@ export async function clearRemovals(db: Sql = sql) {
     if (down.has(r.host_id)) continue
     try {
       const found = (await mysql().find(r.host_id, [r])).get(r.name)
+      if (found?.database && !found.user) throw conflict('The database is there, but its user is not, so the panel can not tell if it is the right one. Delete it on the database server.')
       if (found?.user) await mysql().drop(r.host_id, r.name, r.username, r.remote)
       await db`delete from database_removals where id = ${r.id}`
       gone++

@@ -3,6 +3,7 @@ import { clearRemovals, queueServerDatabases } from './databases'
 import { sql, type Sql } from './db'
 import { queueDnsRemovals } from './subdomains'
 import { ApiError, conflict } from './http'
+import { onWings } from './on-wings'
 import { lockedCheck } from './losses'
 import { retryMins } from './spec'
 import { hook } from './webhooks'
@@ -27,12 +28,18 @@ export async function deleteServers(serverId: string, opts: { force?: boolean; l
   const family = await familyOf(serverId)
   if (!family.length) return { deleted: 0, waiting: 0 }
   const ids = family.map((s) => s.id)
-  await lockedCheck(ids, !!opts.locked)
+  const wings = await onWings(ids)
+  const going = wings.find((s) => s.moving)
+  if (going) throw conflict(`${going.name} is on its way from Wings to Imperium. Wait until that is done.`)
+  if (wings.length && !opts.force) throw conflict(`${wings[0]!.name} still runs on Wings. Deleting it here with force only removes it from this panel. The server, its databases and its backups stay as they are.`)
+  const stays = new Set(wings.map((s) => s.id))
+  await lockedCheck(ids.filter((id) => !stays.has(id)), !!opts.locked)
   const left: (Gone & { error: string })[] = []
   const moving = (await sql`select t.to_node::text as node_id, s.id::text, s.uuid::text, s.name from server_transfers t join servers s on s.id = t.server_id where t.finished_at is null and s.id = any(${ids}::bigint[])`) as Gone[]
   if (moving.length && !opts.force) throw conflict('This server is moving to another node. Wait for it to finish.')
   for (const m of moving) left.push({ ...m, error: 'It was moving here when it was deleted.' })
   for (const s of family) {
+    if (stays.has(s.id)) continue
     try {
       await removeFromNode(s.node_id, s.uuid)
     } catch (e) {
@@ -42,6 +49,7 @@ export async function deleteServers(serverId: string, opts: { force?: boolean; l
   }
   const before = (await sql`select distinct b.node_id::text, s.id::text, s.uuid::text, s.name from backups b join servers s on s.id = b.server_id where b.on_node and b.node_id is not null and b.node_id <> s.node_id and s.id = any(${ids}::bigint[])`) as Gone[]
   for (const s of before) {
+    if (stays.has(s.id)) continue
     if (left.some((x) => x.node_id === s.node_id && x.uuid === s.uuid)) continue
     try {
       await removeFromNode(s.node_id, s.uuid)
@@ -52,6 +60,9 @@ export async function deleteServers(serverId: string, opts: { force?: boolean; l
   }
   await sql.begin(async (tx) => {
     const db = tx as unknown as Sql
+    const still = await onWings(ids, db, { lock: true })
+    if (still.length !== stays.size || still.some((s) => !stays.has(s.id) || s.moving)) throw conflict('This server moved between Wings and Imperium in the meantime. Look at it and try again.')
+    if (stays.size) await tx`update backups set object = null, upload_id = null where server_id = any(${[...stays]}::bigint[])`
     for (const s of left) await tx`insert into node_removals (node_id, uuid, name, error) values (${s.node_id}, ${s.uuid}::uuid, ${s.name}, ${s.error}) on conflict (node_id, uuid) do nothing`
     await queueServerDatabases(db, ids)
     await queueDnsRemovals(db, ids)
