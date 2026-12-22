@@ -56,7 +56,42 @@ export function unpack(bytes: Uint8Array): Unpacked {
   return { manifest, files, infos, hash }
 }
 
-export type InstallResult = { row: PluginRow; previous: PluginRow | null; added: string[] }
+export type Asks = { permissions: string[]; network: string[]; images: string[]; signature: 'lost' | 'changed' | null }
+export type InstallResult = { row: PluginRow; previous: PluginRow | null; added: string[]; asks: Asks }
+
+const sourceOf = (json: string | null) => {
+  try {
+    const v = json ? (JSON.parse(json) as { source?: unknown }).source : null
+    return typeof v === 'string' ? v : null
+  } catch {
+    return null
+  }
+}
+
+type Signed = { signature: string; keyId: string | null; json: string | null }
+
+export function asksOf(before: { manifest: Manifest; granted: string[]; signed: Signed }, next: { manifest: Manifest; signed: Signed }): Asks {
+  const hosts = (m: Manifest, k: 'network' | 'images') => (m.kind === 'plugin' ? (m[k] ?? []) : [])
+  const more = (k: 'network' | 'images') => hosts(next.manifest, k).filter((h) => !hosts(before.manifest, k).includes(h))
+  const [was, now] = [before.signed, next.signed]
+  const verified = was.signature === 'verified'
+  return {
+    permissions: next.manifest.kind === 'plugin' ? next.manifest.permissions.filter((p) => !before.granted.includes(p)) : [],
+    network: more('network'),
+    images: more('images'),
+    signature: !verified ? null : now.signature !== 'verified' ? 'lost' : was.keyId !== now.keyId || sourceOf(was.json) !== sourceOf(now.json) ? 'changed' : null,
+  }
+}
+
+const why = (version: string, a: Asks) => {
+  const parts = [
+    a.permissions.length ? `asks for new permissions: ${a.permissions.join(', ')}` : '',
+    a.network.length ? `wants to reach ${a.network.join(', ')}` : '',
+    a.images.length ? `shows images from ${a.images.join(', ')}` : '',
+    a.signature === 'lost' ? 'is not verified by Imperium any more' : a.signature === 'changed' ? 'was signed by someone else' : '',
+  ].filter(Boolean)
+  return parts.length ? `The update to ${version} ${parts.join(', and ')}. Review it and turn it on again.` : null
+}
 
 export async function install(bytes: Uint8Array, signature: string | null, userId: string): Promise<InstallResult> {
   const u = unpack(bytes)
@@ -76,18 +111,22 @@ export async function install(bytes: Uint8Array, signature: string | null, userI
   }
   await writePackage(m.id, u.hash, u.files, bytes)
   const requested = m.kind === 'plugin' ? m.permissions : []
-  const added = previous ? requested.filter((p) => !previous.granted.includes(p)) : []
+  const asks = previous
+    ? asksOf({ manifest: previous.manifest, granted: previous.granted, signed: { signature: previous.signature, keyId: previous.signed_by, json: previous.signature_json } }, { manifest: m, signed: { signature: sig.status, keyId: sig.keyId, json: sig.sigJson } })
+    : { permissions: [], network: [], images: [], signature: null }
+  const added = asks.permissions
   const granted = previous ? previous.granted.filter((p) => requested.includes(p as never)) : []
-  const keepOn = !!previous?.enabled && added.length === 0
-  const reason = previous?.enabled && added.length ? `The update to ${m.version} asks for new permissions: ${added.join(', ')}. Review them and turn it on again.` : previous?.disabled_reason ?? null
+  const news = why(m.version, asks)
+  const keepOn = !!previous?.enabled && !news
+  const reason = previous?.enabled && news ? news : (previous?.disabled_reason ?? null)
   if (previous) {
     await sql`update plugins set version = ${m.version}, manifest = ${m}, files = ${u.infos}, package_hash = ${u.hash}, signature = ${sig.status}, signed_by = ${sig.keyId}, signed_at = ${sig.signedAt}, signature_json = ${sig.sigJson}, verified_at = now(), revoked_reason = null,
-      granted = ${granted}, enabled = ${keepOn}, trusted = ${m.kind === 'plugin' ? previous.trusted : false}, disabled_reason = ${keepOn ? null : reason}, updated_at = now(),
+      granted = ${granted}, enabled = ${keepOn}, trusted = ${m.kind === 'plugin' && !asks.signature ? previous.trusted : false}, disabled_reason = ${keepOn ? null : reason}, updated_at = now(),
       default_theme = ${m.kind === 'theme' ? previous.default_theme : false}
       where id = ${m.id}`
   } else {
     await sql`insert into plugins (id, version, kind, manifest, files, package_hash, signature, signed_by, signed_at, signature_json, verified_at, installed_by) values (${m.id}, ${m.version}, ${m.kind}, ${m}, ${u.infos}, ${u.hash}, ${sig.status}, ${sig.keyId}, ${sig.signedAt}, ${sig.sigJson}, now(), ${userId})`
   }
   await pruneVersions(m.id, u.hash)
-  return { row: (await getPlugin(m.id))!, previous, added }
+  return { row: (await getPlugin(m.id))!, previous, added, asks }
 }

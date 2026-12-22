@@ -34,6 +34,26 @@ describe('signatures', () => {
     expect(list.data.items[0].verification).toMatchObject({ status: 'verified', label: 'Verified by Imperium' })
   })
 
+  test('an update without the signature or with new hosts has to be approved', async () => {
+    const a = await boss()
+    const first = plugin()
+    await upload(a.cookie, first, await registrySign(first, 'acme.notes', '1.0.0'))
+    await api('POST', '/admin/plugins/acme.notes/enable', { cookie: a.cookie })
+    await sql`update plugins set trusted = true`
+    const second = plugin({ version: '1.0.1' })
+    const kept = await upload(a.cookie, second, await registrySign(second, 'acme.notes', '1.0.1'))
+    expect(kept.data.asks).toEqual({ permissions: [], network: [], images: [], signature: null })
+    expect(kept.data.plugin).toMatchObject({ enabled: true, trusted: true })
+    const lost = await upload(a.cookie, plugin({ version: '1.0.2' }))
+    expect(lost.data.asks.signature).toBe('lost')
+    expect(lost.data.plugin).toMatchObject({ enabled: false, trusted: false })
+    await api('POST', '/admin/plugins/acme.notes/enable', { cookie: a.cookie })
+    const wide = await upload(a.cookie, plugin({ version: '1.0.3', images: ['img.example.net'] }))
+    expect(wide.data.asks.images).toEqual(['img.example.net'])
+    expect(wide.data.plugin.enabled).toBe(false)
+    expect(wide.data.plugin.disabledReason).toContain('img.example.net')
+  })
+
   test('a package with one byte changed is refused', async () => {
     const a = await boss()
     const bytes = plugin()
