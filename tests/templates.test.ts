@@ -98,6 +98,10 @@ test('an earlier version can be seen and brought back', async () => {
   expect(list[0]).toMatchObject({ reason: 'edit', by: 'boss', origin: null })
   const diff = await api('GET', `/admin/templates/${w.template}/versions/${list[0].id}`, { cookie })
   expect(diff.data.changes.find((x: { part: string }) => x.part === 'stop')).toEqual({ part: 'stop', before: 'end', after: 'stop' })
+  expect(diff.data.lost).toEqual([])
+  const [v] = await sql`insert into template_variables (template_id, env, name) values (${w.template}, 'MOTD', 'Message'), (${w.template}, 'SEED', 'Seed') returning id`
+  await sql`insert into server_variables (server_id, variable_id, value) values (${w.server.id}, ${v.id}, 'Hello')`
+  expect((await api('GET', `/admin/templates/${w.template}/versions/${list[0].id}`, { cookie })).data.lost).toEqual([{ env: 'MOTD', name: 'Message', servers: 1 }, { env: 'SEED', name: 'Seed', servers: 0 }])
   const back = await api('POST', `/admin/templates/${w.template}/versions/${list[0].id}/restore`, { cookie, body: {} })
   expect(back.data.stop).toBe('stop')
   expect((await api('GET', `/admin/templates/${w.template}/versions`, { cookie })).data.versions).toHaveLength(2)

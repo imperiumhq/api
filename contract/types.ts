@@ -210,7 +210,8 @@ export type EggReading = {
   variables: { env: string; name: string; description: string; defaultValue: string; rules: string; userViewable: boolean; userEditable: boolean }[]
   notes: string[]
 }
-export type TemplateMatch = { id: Id; name: string; game: string; software: string; servers: number; changes: TemplateChange[]; mine: TemplatePart[] | null }
+export type LostValue = { env: string; name: string; servers: number }
+export type TemplateMatch = { id: Id; name: string; game: string; software: string; servers: number; changes: TemplateChange[]; mine: TemplatePart[] | null; lost: LostValue[] }
 export type EggPreview = { name: string; egg: unknown; reading: EggReading | null; match: TemplateMatch | null; error: string | null }
 export type TemplateOrigin = { repo: string; path: string; commit: string; sha: string; license: string; print: string }
 export type TemplateVersion = { id: Id; reason: 'edit' | 'import' | 'store' | 'restore'; by: string | null; at: Time; origin: TemplateOrigin | null }

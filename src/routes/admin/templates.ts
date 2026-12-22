@@ -12,7 +12,7 @@ import { ApiError, bad, body, bool, conflict, notFound, str } from '../../lib/ht
 import { ONLINE } from '../../lib/nodes'
 import { limit } from '../../lib/ratelimit'
 import { queueSpecs } from '../../lib/spec'
-import { keepVersion, originOf, readTemplate, restoreVersion, setOrigin, versionList, versionOf, type Reason } from '../../lib/template-history'
+import { keepVersion, lostValues, originOf, readTemplate, restoreVersion, setOrigin, versionList, versionOf, type Reason } from '../../lib/template-history'
 import { audit, idParam, iso, isObj, list, optId } from './common'
 
 export const templates = new Hono()
@@ -129,7 +129,7 @@ export async function matchFor(id: string, next: TemplateInput): Promise<Templat
   const { input } = await readTemplate(sql, id)
   const base = baseOf(input.source, input)
   const [n] = await sql`select count(*)::int as servers from servers where template_id = ${id}`
-  return { id, name: input.name, game: input.game, software: input.software, servers: n!.servers, changes: changes(input, next), mine: base ? changedParts(base, input) : null }
+  return { id, name: input.name, game: input.game, software: input.software, servers: n!.servers, changes: changes(input, next), mine: base ? changedParts(base, input) : null, lost: await lostValues(sql, id, next) }
 }
 
 async function closest(r: ReadEgg): Promise<string | null> {
@@ -388,7 +388,7 @@ templates.get('/admin/templates/:template/versions', async (c) => {
 templates.get('/admin/templates/:template/versions/:version', async (c) => {
   const id = idParam(c, 'template', 'Template')
   const v = await versionOf(sql, id, idParam(c, 'version', 'Version'))
-  return c.json({ changes: changes((await readTemplate(sql, id)).input, v.input) })
+  return c.json({ changes: changes((await readTemplate(sql, id)).input, v.input), lost: await lostValues(sql, id, v.input) })
 })
 
 templates.post('/admin/templates/:template/versions/:version/restore', async (c) => {

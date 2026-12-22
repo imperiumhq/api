@@ -1,5 +1,5 @@
-import type { TemplateOrigin, TemplateVersion } from '../../contract/types'
-import type { Sql } from './db'
+import type { LostValue, TemplateOrigin, TemplateVersion } from '../../contract/types'
+import { sql, type Sql } from './db'
 import { imageList, saveTemplate, type TemplateInput } from './eggs'
 import { notFound } from './http'
 
@@ -72,4 +72,12 @@ export async function restoreVersion(db: Sql, id: string, version: string, actor
   if (old.input.source === null) await db`update templates set source = null where id = ${id}`
   await setOrigin(db, id, old.origin)
   return { before: now.input, after: old.input }
+}
+
+export async function lostValues(db: Sql, id: string, next: TemplateInput): Promise<LostValue[]> {
+  const keep = next.variables.map((v) => v.env)
+  const rows = await db`
+    select v.env, v.name, count(sv.variable_id)::int as servers from template_variables v left join server_variables sv on sv.variable_id = v.id
+    where v.template_id = ${id} and not (v.env = any(${sql.array(keep, 'TEXT')})) group by v.id, v.env, v.name, v.sort order by v.sort, v.id`
+  return rows as LostValue[]
 }
