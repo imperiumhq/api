@@ -410,7 +410,7 @@ describe('assets and the plugin list', () => {
   test('themes are sanitised, listed and can be the default', async () => {
     const a = await boss()
     const theme = pkg(
-      { id: 'acme.midnight', kind: 'theme', name: 'Midnight', version: '1.0.0', engine: '>=1.0.0', tweaks: { sidebar: 'floating' }, tokens: { dark: { accent: '#5b8cff' } }, fonts: [{ family: 'Acme Sans', file: 'fonts/a.woff2' }], css: 'theme.css', logo: 'logo.svg' },
+      { id: 'acme.midnight', kind: 'theme', name: 'Midnight', version: '1.0.0', engine: '>=0.5.0-beta.2', tweaks: { sidebar: 'floating' }, tokens: { dark: { accent: '#5b8cff' } }, fonts: [{ family: 'Acme Sans', file: 'fonts/a.woff2' }], css: 'theme.css', logo: 'logo.svg' },
       { 'theme.css': "body { background: url('logo.svg') }", 'fonts/a.woff2': new Uint8Array([1, 2, 3]), 'logo.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>' },
     )
     expect((await upload(a.cookie, theme)).status).toBe(201)
@@ -427,7 +427,7 @@ describe('assets and the plugin list', () => {
     const svg = await raw('GET', list.data.theme.theme.logo.url.replace(/^\/api/, ''))
     expect(svg.headers.get('content-security-policy')).toContain('sandbox')
     expect((await audits('plugins.default_theme'))[0].after).toEqual({ theme: 'acme.midnight' })
-    const evil = pkg({ id: 'acme.evil', kind: 'theme', name: 'Evil', version: '1.0.0', engine: '>=1.0.0', css: 'theme.css' }, { 'theme.css': "@import url('https://evil.example/x.css');" })
+    const evil = pkg({ id: 'acme.evil', kind: 'theme', name: 'Evil', version: '1.0.0', engine: '>=0.5.0-beta.2', css: 'theme.css' }, { 'theme.css': "@import url('https://evil.example/x.css');" })
     const r = await upload(a.cookie, evil)
     expect(r.status).toBe(422)
     expect(r.data.error.code).toBe('invalid_css')

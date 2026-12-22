@@ -66,7 +66,7 @@ export function pkg(manifest: Record<string, unknown>, files: Record<string, str
   return writeZip(Object.entries(all).map(([name, data]) => ({ name, data: typeof data === 'string' ? enc.encode(data) : data })))
 }
 
-export const manifest = (o: Record<string, unknown> = {}) => ({ id: 'acme.notes', name: 'Notes', version: '1.0.0', kind: 'plugin', engine: '>=1.0.0', ...o })
+export const manifest = (o: Record<string, unknown> = {}) => ({ id: 'acme.notes', name: 'Notes', version: '1.0.0', kind: 'plugin', engine: '>=0.5.0-beta.2', ...o })
 
 export type RawEntry = { name: string; data: Uint8Array | string; mode?: number; deflate?: boolean; claim?: number; madeBy?: number }
 

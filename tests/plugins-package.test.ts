@@ -27,7 +27,7 @@ describe('manifest validation', () => {
         name: 'Player notes',
         version: '1.2.0',
         kind: 'plugin',
-        engine: '>=1.0.0',
+        engine: '>=0.5.0-beta.2',
         author: { name: 'Acme', url: 'https://example.net' },
         description: 'Staff notes on players.',
         icon: 'icon.svg',

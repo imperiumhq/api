@@ -1,3 +1,4 @@
+import pkg from '../../package.json'
 import { sql } from '../lib/db'
 import { ApiError, conflict } from '../lib/http'
 import { CssError, sanitizeCss } from './css'
@@ -7,7 +8,7 @@ import { readZip, ZipError } from './sdk/zip'
 import { firstPartyOk, RESERVED_MESSAGE, revokedFor, verifiedOnly, verifyPackage } from './verify'
 import { pruneVersions, sha256, sri, writePackage, type FileInfo } from './store'
 
-export const PANEL_VERSION = () => process.env.IMPERIUM_VERSION || '1.0.0'
+export const PANEL_VERSION = () => process.env.IMPERIUM_VERSION || pkg.version
 
 export class Refused extends ApiError {
   constructor(status: 403 | 409 | 422, code: string, message: string, public detail: Record<string, unknown>, field?: string) {
