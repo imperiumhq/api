@@ -214,7 +214,7 @@ describe('two-factor sign-in', () => {
   test('is rate limited per account', async () => {
     const u = await user({ username: 'alex', password: 'correct horse' })
     await enableTotp(u.id)
-    const cookie = cookieValue((await login('alex', 'correct horse')).headers, 'imperium_session')!
+    const cookie = cookieValue((await login('alex', 'correct horse', { origin: 'https://panel.example.com', 'sec-fetch-site': 'same-origin' })).headers, 'imperium_session')!
     for (let i = 0; i < 10; i++) expect((await api('POST', '/auth/two-factor', { cookie, body: { code: 'zzzzz-zzzzz' }, headers: { 'x-forwarded-for': `192.0.2.${i}` } })).status).toBe(422)
     expect((await api('POST', '/auth/two-factor', { cookie, body: { code: 'zzzzz-zzzzz' }, headers: { 'x-forwarded-for': '192.0.2.99' } })).status).toBe(429)
   })
