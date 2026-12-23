@@ -75,6 +75,7 @@ test('never for staff, yourself, suspended people, roles or API keys', async () 
 })
 
 test('staff can be asked to use two-factor', async () => {
+  const w = await world()
   const a = await user({ username: 'boss', admin: true })
   const cookie = await signIn(a.id)
   const body = { security: { staffTwoFactor: true } }
@@ -83,7 +84,16 @@ test('staff can be asked to use two-factor', async () => {
   expect((await api('PUT', '/admin/settings', { cookie, body })).status).toBe(200)
   const other = await user({ username: 'second', admin: true })
   expect((await api('GET', '/admin/users', { cookie: await signIn(other.id) })).data.error.code).toBe('two_factor_required')
-  expect((await api('GET', '/me', { cookie: await signIn(other.id) })).status).toBe(200)
+  const theirs = await signIn(other.id)
+  expect((await api('GET', '/me', { cookie: theirs })).status).toBe(200)
+  expect((await api('GET', '/servers/smp00001', { cookie: theirs })).data.error.code).toBe('two_factor_required')
+  expect((await api('GET', '/servers?all=1', { cookie: theirs })).data).toEqual([])
+  expect((await api('POST', '/servers', { cookie: theirs, body: {} })).data.error.code).toBe('two_factor_required')
+  await sql`insert into server_members (server_id, user_id, permissions) values (${w.server.id}, ${other.id}, '{console.read}')`
+  expect((await api('GET', '/servers/smp00001', { cookie: theirs })).status).toBe(200)
+  expect((await api('GET', '/servers/smp00001/files?path=/', { cookie: theirs })).status).toBe(403)
+  await sql`update users set totp_enabled_at = now() where id = ${other.id}`
+  expect((await api('GET', '/servers?all=1', { cookie: theirs })).data).toHaveLength(1)
 })
 
 test('nobody links their own Discord or GitHub while signed in as someone', async () => {

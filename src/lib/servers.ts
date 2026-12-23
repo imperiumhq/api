@@ -5,6 +5,7 @@ import { me, type Auth, type User } from './auth'
 import { sql } from './db'
 import { ApiError, forbidden, notFound } from './http'
 import { keyAllows } from './scopes'
+import { needsTwoFactor, twoFactorFirst } from './staff'
 
 export type ServerRow = {
   id: string
@@ -38,8 +39,10 @@ export async function accessFor(auth: Auth, ref: string | undefined, perm?: Perm
   const r = rows[0]
   if (!r) throw notFound('Server')
   const owner = r.owner_id === user.id
-  const permissions = (owner || user.admin ? allPermissions : (r.permissions ?? [])) as Permission[]
-  if (!owner && !user.admin && !r.permissions) throw notFound('Server')
+  const held = user.admin && !owner && !user.plugin && (await needsTwoFactor(user.id))
+  const staff = user.admin && !held
+  const permissions = (owner || staff ? allPermissions : (r.permissions ?? [])) as Permission[]
+  if (!owner && !staff && !r.permissions) throw held ? twoFactorFirst() : notFound('Server')
   if (r.status === 'suspended' && !user.admin) throw new ApiError(403, 'suspended', 'This server is suspended.')
   if (perm && !keyAllows(auth, perm)) throw forbidden('This API key cannot do that.')
   if (perm && !permissions.includes(perm)) throw forbidden()

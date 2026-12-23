@@ -33,6 +33,7 @@ import { access, log, type Access } from '../lib/servers'
 import { currentWork } from '../lib/work'
 import { askGame, plansFor } from '../lib/players-query'
 import { probeOf } from '../lib/query'
+import { needsTwoFactor, twoFactorFirst } from '../lib/staff'
 import { fits as roomOn, unreserved } from '../lib/nodes'
 import { mayStart } from '../lib/start'
 import { checkBackupPlan, firstBackup } from './automation'
@@ -55,7 +56,7 @@ type Signal = (typeof signals)[number]
 servers.get('/servers', async (c) => {
   const u = me(c)
   const auth = c.get('auth')!
-  const all = u.admin && c.req.query('all') === '1' && (keyAllows(auth, 'admin.servers.read') || keyAllows(auth, 'console.read'))
+  const all = u.admin && c.req.query('all') === '1' && (keyAllows(auth, 'admin.servers.read') || keyAllows(auth, 'console.read')) && (!!u.plugin || !(await needsTwoFactor(u.id)))
   const rows = await cardRows(u.id, { all })
   const isLive = c.req.query('live') === '1'
   const [live, usage] = isLive ? await Promise.all([livePower(rows), liveUsage(rows.map((r) => r.pk))]) : [new Map(), new Map()]
@@ -161,6 +162,7 @@ servers.post('/servers', async (c) => {
   const u = me(c)
   if (!keyAllows(c.get('auth')!, 'admin.servers.create')) throw forbidden('This API key cannot create servers.')
   const staff = u.admin || (!!u.adminRoleId && (await adminGrant(u.adminRoleId, 'admin.servers.create')))
+  if (staff && !u.plugin && (await needsTwoFactor(u.id))) throw twoFactorFirst()
   const creation = await setting('creation')
   if (!staff && creation !== 'anyone') throw forbidden('Only admins can create servers on this panel.')
   const b = await body<Record<string, unknown>>(c)
