@@ -4,7 +4,7 @@ The backend for Imperium Panel: accounts, permissions, nodes, servers and every 
 
 Bun, Hono and Postgres 17, with plain SQL migrations.
 
-> **Status: alpha.** Imperium is under active development and not ready for production. Expect breaking changes, including to the database schema.
+> **Status: beta.** Imperium works and is tested on real machines, and it still has rough edges. The API can still change between versions. Keep backups, and read the release notes before you update.
 
 Imperium is an open-source game server panel for every game: Minecraft, Rust, FiveM, Garry's Mod, ARK, Palworld, Valheim and more. The web panel is [imperiumhq/panel](https://github.com/imperiumhq/panel) and the node daemon is [imperiumhq/daemon](https://github.com/imperiumhq/daemon).
 
