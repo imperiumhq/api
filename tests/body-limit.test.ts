@@ -74,3 +74,12 @@ test('people who are signed in can still send more', () =>
     expect(r.status).toBe(200)
     expect((await sql`select name from users where id = ${u.id}`)[0].name).toBe('Mara')
   }))
+
+test('the address of a visitor is still known after their request was read', () =>
+  live(async (at) => {
+    const password = 'a long enough password'
+    const u = await user({ password })
+    expect((await post(`${at}/auth/login`, JSON.stringify({ login: u.username, password }))).status).toBe(200)
+    const [s] = await sql`select host(ip) as ip from sessions where user_id = ${u.id} order by created_at desc limit 1`
+    expect(s.ip).toMatch(/^(::ffff:)?127\.0\.0\.1$/)
+  }))

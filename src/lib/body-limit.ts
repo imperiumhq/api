@@ -1,5 +1,6 @@
 import type { Context, MiddlewareHandler } from 'hono'
 import { ApiError } from './http'
+import { keepPeer } from './ratelimit'
 
 const KIB = 1024
 const MIB = 1024 * KIB
@@ -53,6 +54,7 @@ export const smallBodies: MiddlewareHandler = async (c, next) => {
     if (known === undefined && e instanceof ApiError) throw new ApiError(401, 'unauthenticated', 'Sign in to continue.')
     throw e
   }
+  keepPeer(c)
   c.req.bodyCache = {}
   c.req.raw = new Request(url, { method, headers, signal, body: bytes as unknown as BodyInit })
   return next()

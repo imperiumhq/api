@@ -70,7 +70,13 @@ export function forwardedIp(header: string, setting: string): string | null {
   return last
 }
 
-export function clientIp(c: Context): string | null {
+export function keepPeer(c: Context<any>) {
+  try {
+    c.set('peer', getConnInfo(c).remote.address)
+  } catch {}
+}
+
+export function clientIp(c: Context<any>): string | null {
   const chain = c.req.header('x-forwarded-for')
   const setting = process.env.TRUST_PROXY
   const forwarded = () => (chain ? forwardedIp(chain, setting ?? '') : tidy(c.req.header('x-real-ip')))
@@ -79,7 +85,7 @@ export function clientIp(c: Context): string | null {
     if (ip) return ip
   }
   try {
-    return tidy(getConnInfo(c).remote.address)
+    return tidy(c.get('peer') ?? getConnInfo(c).remote.address)
   } catch {
     return forwarded()
   }
