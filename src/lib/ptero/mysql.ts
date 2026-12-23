@@ -1,3 +1,4 @@
+import { refusedTls } from '../mysql'
 import { DumpError, type Row, type Tables } from './dump'
 import { ACTIVITY_DAYS, needed, secret, wanted } from './tables'
 
@@ -19,8 +20,9 @@ const MESSAGES: [RegExp, string][] = [
   [/auth|plugin/i, 'The database uses a sign-in method this panel can not use. Make a user with mysql_native_password or caching_sha2_password.'],
 ]
 
-export function mysqlError(e: unknown) {
+export function mysqlError(e: unknown, tls = false) {
   if (e instanceof DumpError) return e
+  if (refusedTls(e, tls)) return new DumpError('The database did not accept an encrypted connection. If it has no TLS, untick Encrypt the connection and try again.')
   const text = `${(e as { code?: string })?.code ?? ''} ${e instanceof Error ? e.message : ''}`
   return new DumpError(MESSAGES.find(([re]) => re.test(text))?.[1] ?? 'The database could not be read. Check the details and try again.')
 }
@@ -81,7 +83,7 @@ export async function readMysql(src: MysqlSource, ips: string[], onTable: (name:
       return out
     })
   } catch (e) {
-    throw mysqlError(e)
+    throw mysqlError(e, src.tls)
   } finally {
     await db.close({ timeout: 2 }).catch(() => {})
   }

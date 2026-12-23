@@ -85,7 +85,9 @@ type Raised = { code?: unknown; errno?: unknown; message?: unknown }
 const offline = (message: string) => new ApiError(503, 'database_host_offline', message)
 const denied = (message: string) => new ApiError(502, 'database_host_denied', message)
 
-export function explain(e: unknown): ApiError {
+export const refusedTls = (e: unknown, tls: boolean) => tls && (e as Raised | null)?.code === 'ERR_MYSQL_AUTHENTICATION_FAILED'
+
+export function explain(e: unknown, tls: HostLogin['tls'] = 'off'): ApiError {
   if (e instanceof ApiError) return e
   if (e instanceof PrivateAddress) return new ApiError(422, 'private_address', 'This database server is on a private address, which this panel may not reach.')
   const { code, errno, message } = (e ?? {}) as Raised
@@ -101,6 +103,7 @@ export function explain(e: unknown): ApiError {
   if (n === 1290) return denied('The database server is read only or runs without user accounts, so nothing can be made there.')
   if (n === 1021 || n === 1114) return denied('The database server is out of disk space.')
   if (/ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(text)) return offline('The address of the database server could not be found.')
+  if (refusedTls(e, tls !== 'off')) return denied('The database server did not accept an encrypted connection. If it has no TLS, set Encryption to Off for this host.')
   if (/PUBLIC_KEY|public key/i.test(text)) return denied('The database server only takes this login over TLS. Turn TLS on for this host.')
   if (/TLS|SSL|certificate/i.test(text)) return denied('The encrypted connection to the database server failed. Check the TLS setting and the certificate.')
   if (/AUTH_PLUGIN|authentication/i.test(text)) return denied('The database server uses a sign-in method this panel does not know. Use caching_sha2_password or mysql_native_password.')
@@ -162,7 +165,7 @@ async function within<T>(job: (db: Conn) => Promise<T>, dial: Dial, login: HostL
   try {
     return await Promise.race([work, new Promise<never>((_, no) => (timer = setTimeout(() => no(offline('The database server did not answer in time.')), RUN_MS)))])
   } catch (e) {
-    throw explain(e)
+    throw explain(e, login.tls)
   } finally {
     over = true
     clearTimeout(timer)

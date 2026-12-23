@@ -2,6 +2,7 @@ import { SQL } from 'bun'
 import { describe, expect, test } from 'bun:test'
 import { ApiError } from '../src/lib/http'
 import { account, explain, grantIdent, ident, options, provisioner, remoteOk, secret, statements, type Conn, type HostLogin } from '../src/lib/mysql'
+import { mysqlError } from '../src/lib/ptero/mysql'
 
 const login: HostLogin = { host: '127.0.0.1', port: 3306, username: 'root', password: 'root', tls: 'off', ca: null }
 const PW = 'abcdefghijkmnopqrstuvwxy'
@@ -124,6 +125,12 @@ describe('errors', () => {
     expect(explain(Object.assign(new Error('x'), { errno: 1045 }))).toMatchObject({ status: 502, code: 'database_host_denied' })
     expect(explain(Object.assign(new Error('Connection refused'), { code: 'ERR_MYSQL_CONNECTION_REFUSED' }))).toMatchObject({ status: 503, code: 'database_host_offline' })
     expect(explain(Object.assign(new Error('Connection timed out'), { code: 'ERR_MYSQL_CONNECTION_TIMEOUT' })).message).toContain('in time')
+    const noTls = Object.assign(new Error('Authentication failed'), { code: 'ERR_MYSQL_AUTHENTICATION_FAILED' })
+    expect(explain(noTls, 'require').message).toContain('set Encryption to Off')
+    expect(explain(noTls, 'verify').message).toContain('set Encryption to Off')
+    expect(explain(noTls, 'off').message).toContain('sign-in method')
+    expect(mysqlError(noTls, true).message).toContain('untick Encrypt the connection')
+    expect(mysqlError(noTls, false).message).toContain('sign-in method')
     const mine = new ApiError(409, 'x', 'y')
     expect(explain(mine)).toBe(mine)
   })
