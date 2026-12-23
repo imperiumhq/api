@@ -310,6 +310,25 @@ describe('schedules', () => {
   })
 })
 
+test('a step needs the right to do the same thing by hand', async () => {
+  const w = await world()
+  await sql`update servers set backup_limit = 1`
+  await sql`update nodes set facts = ${{ features: ['schedule-timezone', 'schedule-delete-files'] }}`
+  reply('POST /api/servers/.*/schedules', { id: DAEMON_ID })
+  const some = await member(w.server.id, ['schedules.read', 'schedules.write', 'power.restart'])
+  const save = (steps: object[], id?: string) => api(id ? 'PUT' : 'POST', `/servers/smp00001/schedules${id ? `/${id}` : ''}`, { cookie: some.cookie, body: { ...restart, steps } })
+  const reboot = { action: 'power', payload: 'restart' }
+  const say = { action: 'command', payload: 'say hi' }
+  for (const step of [say, { action: 'announce', payload: 'hi' }, { action: 'power', payload: 'kill' }, { action: 'backup', payload: '' }, { action: 'delete_files', payload: 'logs' }]) {
+    const r = await save([reboot, step])
+    expect([step.action, r.status, r.data.error.field]).toEqual([step.action, 403, 'steps.1.action'])
+  }
+  expect((await save([reboot])).status).toBe(201)
+  const { data } = await api('POST', '/servers/smp00001/schedules', { cookie: w.cookie, body: { ...restart, steps: [say] } })
+  expect((await save([say, reboot], data.id)).status).toBe(200)
+  expect((await save([{ ...say, payload: 'op me' }], data.id)).status).toBe(403)
+})
+
 test('servers made with a nightly backup keep it after an update', async () => {
   const w = await world()
   const more = async (name: string, selfMade = false) => (await sql`insert into servers (owner_id, node_id, template_id, name, game, software, memory_mib, disk_mib, cpu_pct, startup, image, self_made) select owner_id, node_id, template_id, ${name}, game, software, 1024, 1024, 100, startup, image, ${selfMade} from servers limit 1 returning id::text`)[0].id as string

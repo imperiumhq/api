@@ -1,8 +1,9 @@
 import { Hono } from 'hono'
 import type { Schedule, ScheduleStep } from '../../contract/types'
 import { CronError, nextRun, normalise, validTimezone } from '../lib/cron'
+import type { Permission } from '../../contract/permissions'
 import { sql, type Sql } from '../lib/db'
-import { bad, body, bool, conflict, int, notFound, str } from '../lib/http'
+import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../lib/http'
 import { MAX_DELAY, NO_BACKUPS, canOf, dropSchedule, mayBackUp, nodeTasks, patterns, pausedFor, sendSchedule } from '../lib/schedules'
 import { daemonOf } from '../lib/server-view'
 import { access, log, type Access } from '../lib/servers'
@@ -70,6 +71,22 @@ function checkStep(v: unknown, i: number, canDelete: boolean): ScheduleStep {
   return { action, payload, delaySecs, continueOnFailure }
 }
 
+const needs = (s: Pick<ScheduleStep, 'action' | 'payload'>): [Permission, string] | null => {
+  if (s.action === 'command' || s.action === 'announce') return ['console.send', 'send commands']
+  if (s.action === 'power') return [`power.${s.payload}` as Permission, `${s.payload} it`]
+  if (s.action === 'backup') return ['backups.create', 'make backups']
+  if (s.action === 'delete_files') return ['files.delete', 'delete files']
+  return null
+}
+
+function mayAdd(a: Access, steps: ScheduleStep[], before: Pick<ScheduleStep, 'action' | 'payload'>[] = []) {
+  const had = new Set(before.map((s) => `${s.action} ${s.payload}`))
+  steps.forEach((s, i) => {
+    const need = needs(s)
+    if (need && !had.has(`${s.action} ${s.payload}`) && !a.permissions.includes(need[0])) throw new ApiError(403, 'forbidden', `Step ${i + 1} needs the right to ${need[1]} on this server.`, `steps.${i}.action`)
+  })
+}
+
 async function read(c: Parameters<typeof body>[0], a: Access): Promise<Input> {
   const b = await body<Record<string, unknown>>(c)
   const name = str(b.name, 'name', { max: 100 })
@@ -122,6 +139,7 @@ automation.get('/servers/:id/schedules', async (c) => {
 automation.post('/servers/:id/schedules', async (c) => {
   const a = await access(c, 'schedules.write')
   const s = await read(c, a)
+  mayAdd(a, s.steps)
   const id = await sql.begin(async (tx) => {
     await tx`select id from servers where id = ${a.server.id} for update`
     const [{ n }] = await tx`select count(*)::int as n from schedules where server_id = ${a.server.id}`
@@ -141,8 +159,9 @@ automation.post('/servers/:id/schedules', async (c) => {
 
 automation.put('/servers/:id/schedules/:schedule', async (c) => {
   const a = await access(c, 'schedules.write')
-  const { row } = await find(a, c.req.param('schedule'))
+  const { row, steps: before } = await find(a, c.req.param('schedule'))
   const s = await read(c, a)
+  mayAdd(a, s.steps, before)
   await sql.begin(async (tx) => {
     await tx`select id from servers where id = ${a.server.id} for update`
     await mayBackUp(a.server.id, s.steps, { id: row.id, steps: (await tx`select action from schedule_steps where schedule_id = ${row.id}`) as unknown as StepRow[] }, tx as unknown as Sql)

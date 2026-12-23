@@ -89,7 +89,9 @@ github.get('/servers/:id/github', async (c) => {
 
 github.post('/servers/:id/github', async (c) => {
   const a = await access(c, 'settings.github')
-  const d = draft(await body(c))
+  const b = await body(c)
+  const d = draft(b)
+  mayRun(a, d, b.after !== undefined)
   const secret = newSecret()
   const id = await sql.begin(async (tx) => {
     await tx`select id from servers where id = ${a.server.id} for update`
@@ -106,6 +108,15 @@ github.post('/servers/:id/github', async (c) => {
   return c.json({ repo: repoView(r!, panelBase(c)), secret }, 201)
 })
 
+function mayRun(a: Access, d: Draft, asked: boolean, prev?: RepoRow) {
+  if (prev && prev.after === d.after && (d.after !== 'command' || prev.command === d.command)) return
+  if (d.after === 'restart' && !a.permissions.includes('power.restart')) {
+    if (asked || prev) throw new ApiError(403, 'forbidden', 'You need the right to restart this server to do that after a deploy.', 'after')
+    d.after = 'none'
+  }
+  if (d.after === 'command' && !a.permissions.includes('console.send')) throw new ApiError(403, 'forbidden', 'You need the right to send commands on this server to run one after a deploy.', 'after')
+}
+
 async function own(a: Access, ref: string | undefined) {
   const [r] = await repoRows(a.server.id, idParam(ref, 'Repository'))
   if (!r) throw notFound('Repository')
@@ -116,6 +127,7 @@ github.put('/servers/:id/github/:repo', async (c) => {
   const a = await access(c, 'settings.github')
   const prev = await own(a, c.req.param('repo'))
   const d = draft(await body(c), prev)
+  mayRun(a, d, true, prev)
   if (prev.token_enc && d.token === undefined && d.repository.toLowerCase() !== prev.repository.toLowerCase()) throw bad('Enter the GitHub token again when the repository changes.', 'token')
   const enc = d.token === undefined ? prev.token_enc : d.token === null ? null : await seal(d.token)
   await sql`

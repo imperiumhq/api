@@ -238,6 +238,21 @@ describe('webhook', () => {
   })
 })
 
+test('what runs after a deploy needs the right to do it by hand', async () => {
+  const w = await world()
+  const m = await member(w.server.id, ['settings.github'])
+  const { after: _, command: __, ...plain } = repo as Record<string, unknown>
+  const add = (more: object) => api('POST', '/servers/smp00001/github', { cookie: m.cookie, body: { ...plain, ...more } })
+  expect((await add({ after: 'restart' })).status).toBe(403)
+  expect((await add({ after: 'command', command: 'op me' })).status).toBe(403)
+  const made = await add({})
+  expect([made.status, made.data.repo.after]).toEqual([201, 'none'])
+  const at = `/servers/smp00001/github/${made.data.repo.id}`
+  expect((await api('PUT', at, { cookie: w.cookie, body: { after: 'command', command: 'reload' } })).status).toBe(200)
+  expect((await api('PUT', at, { cookie: m.cookie, body: { branch: 'next' } })).status).toBe(200)
+  expect((await api('PUT', at, { cookie: m.cookie, body: { command: 'op me' } })).status).toBe(403)
+})
+
 test('github routes need settings.github', async () => {
   const w = await world()
   const m = await member(w.server.id, ['settings.import'])
