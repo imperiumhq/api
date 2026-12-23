@@ -131,6 +131,19 @@ export async function checkPassword(userId: string, given: unknown, field = 'pas
   throw new ApiError(422, 'wrong_password', 'That password is not right.', field)
 }
 
+export async function checkCode(userId: string, given: unknown, field = 'code') {
+  const [u] = await sql`select totp_secret, totp_last_step from users where id = ${userId} and totp_enabled_at is not null`
+  if (!u?.totp_secret) throw bad('Two-factor sign-in is not on.', field)
+  if (typeof given !== 'string' || given === '') throw bad('Enter a code from your authenticator app.', field)
+  const guess = `code:user:${userId}`
+  if (strikes(guess, GUESS_MS) >= GUESSES) throw new ApiError(429, 'rate_limited', 'Too many wrong codes. Wait a few minutes and try again.')
+  const step = await verifyTotp(await open(new Uint8Array(u.totp_secret)), given, { after: Number(u.totp_last_step) })
+  const used = step === null ? [] : await sql`update users set totp_last_step = ${step} where id = ${userId} and totp_last_step < ${step} returning id`
+  if (used.length) return
+  strike(guess, GUESS_MS)
+  throw bad('That code is not right. Check the time on your device and try again.', field)
+}
+
 function paging(c: Context) {
   const raw = c.req.query('limit')
   const n = raw ? Number(raw) : 25
@@ -271,13 +284,10 @@ account.post('/me/two-factor', async (c) => {
 account.delete('/me/two-factor', async (c) => {
   const { user } = browser(c)
   const b = await body(c)
-  const [row] = await sql`select totp_enabled_at, totp_secret, totp_last_step, password_hash from users where id = ${user.id}`
+  const [row] = await sql`select totp_enabled_at, password_hash from users where id = ${user.id}`
   if (!row?.totp_enabled_at) throw bad('Two-factor sign-in is not on.')
   if (row.password_hash) await checkPassword(user.id, b.password)
-  else {
-    const step = row.totp_secret ? await verifyTotp(await open(new Uint8Array(row.totp_secret)), typeof b.code === 'string' ? b.code : '', { after: Number(row.totp_last_step) }) : null
-    if (step === null) throw bad('Enter a code from your authenticator app.', 'code')
-  }
+  else await checkCode(user.id, b.code)
   await sql.begin(async (tx) => {
     await tx`update users set totp_secret = null, totp_pending = null, totp_enabled_at = null where id = ${user.id}`
     await tx`delete from recovery_codes where user_id = ${user.id}`
@@ -296,17 +306,12 @@ account.get('/me/recovery-codes', async (c) => c.json(await recoveryState(me(c).
 account.post('/me/recovery-codes', async (c) => {
   const { user } = browser(c)
   const b = await body(c)
-  const [row] = await sql`select totp_enabled_at, totp_secret, totp_last_step, password_hash from users where id = ${user.id}`
+  const [row] = await sql`select totp_enabled_at, password_hash from users where id = ${user.id}`
   if (!row?.totp_enabled_at) throw conflict('Turn on two-factor sign-in first.')
-  let step: number | null = null
-  if (typeof b.code === 'string' && b.code !== '') {
-    step = row.totp_secret ? await verifyTotp(await open(new Uint8Array(row.totp_secret)), b.code, { after: Number(row.totp_last_step) }) : null
-    if (step === null) throw bad('That code is not right. Check the time on your device and try again.', 'code')
-  } else if (row.password_hash) await checkPassword(user.id, b.password)
-  else throw bad('Enter a code from your authenticator app.', 'code')
+  if (row.password_hash && (typeof b.code !== 'string' || b.code === '')) await checkPassword(user.id, b.password)
+  else await checkCode(user.id, b.code)
   const codes = recoveryCodes()
   await sql.begin(async (tx) => {
-    if (step !== null) await tx`update users set totp_last_step = ${step} where id = ${user.id}`
     await tx`delete from recovery_codes where user_id = ${user.id}`
     for (const code of codes) await tx`insert into recovery_codes (user_id, code_hash) values (${user.id}, ${hash(code.replace('-', ''))})`
   })
