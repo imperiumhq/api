@@ -68,6 +68,29 @@ export function parse(text: string): Cron {
   }
 }
 
+const DAY = 86_400_000
+
+function twoDaysInARow(c: Cron) {
+  let before = false
+  for (let i = 0; i <= 366 * 8; i++) {
+    const d = new Date(Date.UTC(2024, 0, 1) + i * DAY)
+    const [day, weekday] = [c.day.includes(d.getUTCDate()), c.weekday.includes(d.getUTCDay())]
+    const now = c.month.includes(d.getUTCMonth() + 1) && (c.dayAny || c.weekdayAny ? day && weekday : day || weekday)
+    if (now && before) return true
+    before = now
+  }
+  return false
+}
+
+export function minutesBetween(text: string) {
+  const c = parse(text)
+  const times = c.hour.flatMap((h) => c.minute.map((m) => h * 60 + m))
+  let least = 1440
+  for (let i = 1; i < times.length; i++) least = Math.min(least, times[i]! - times[i - 1]!)
+  const overnight = 1440 - times.at(-1)! + times[0]!
+  return overnight < least && twoDaysInARow(c) ? overnight : least
+}
+
 export function normalise(text: string) {
   parse(text)
   return text.trim().replace(/\s+/g, ' ')

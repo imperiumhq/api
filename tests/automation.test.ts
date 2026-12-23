@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { nextRun, parse, toUtc, utcCron } from '../src/lib/cron'
+import { minutesBetween, nextRun, parse, toUtc, utcCron } from '../src/lib/cron'
 import { sql } from '../src/lib/db'
 import { ApiError } from '../src/lib/http'
 import { deliverSchedules, refreshSchedules, resendSchedules, saveRuns } from '../src/lib/schedules'
@@ -399,4 +399,35 @@ describe('schedules that make backups', () => {
     expect(calls.at(-1)).toMatchObject({ body: { name: 'Renamed', enabled: true } })
     expect((await w.list())[0].paused).toBeNull()
   })
+  test('run at most every 15 minutes, and older ones that run more often are paused with a reason', async () => {
+    const w = await ready(2)
+    const fast = (cron: string) => w.add({ ...backup(), cron })
+    for (const cron of ['* * * * *', '*/14 * * * *', '0,10 4 * * *', '0-59/20,5 * * * *', '55,5 0,23 * * *']) {
+      const r = await fast(cron)
+      expect([cron, r.status, r.data.error?.field, r.data.error?.message]).toEqual([cron, 422, 'cron', 'A schedule with a backup can run at most every 15 minutes.'])
+    }
+    expect((await fast('*/15 * * * *')).status).toBe(201)
+    expect((await w.add({ ...restart, cron: '* * * * *' })).status).toBe(201)
+    const id = (await w.add({ ...backup(), name: 'Old' })).data.id
+    expect((await w.put(id, { ...backup(), cron: '*/5 * * * *' })).status).toBe(422)
+    expect(await refreshSchedules()).toBe(0)
+    await sql`update schedules set cron = '*/5 * * * *', sent_cron = '*/5 * * * *|UTC' where id = ${id}`
+    expect(await refreshSchedules()).toBe(1)
+    await deliverSchedules(w.node)
+    expect(calls.at(-1)).toMatchObject({ method: 'PUT', body: { name: 'Old', enabled: false } })
+    const old = async () => (await w.list()).find((s: any) => s.id === id)
+    expect(await old()).toMatchObject({ enabled: true, nextRunAt: null, paused: expect.stringContaining('at most every 15 minutes') })
+    expect((await sql`select title, body from notifications`)[0]).toMatchObject({ title: 'Old is paused on Survival SMP', body: expect.stringContaining('at most every 15 minutes') })
+    expect(await refreshSchedules()).toBe(0)
+    expect((await w.put(id, { ...backup(), name: 'Old too', cron: '*/5 * * * *' })).status).toBe(200)
+    expect((await w.put(id, { ...backup(), cron: '*/30 * * * *' })).data.paused).toBeNull()
+    expect(calls.at(-1)).toMatchObject({ body: { enabled: true } })
+  })
+})
+
+test('the shortest time between two runs counts the night only when both days run', () => {
+  expect(minutesBetween('55,5 0,23 * * *')).toBe(10)
+  expect(minutesBetween('55,5 0,23 * * 1')).toBe(50)
+  expect(minutesBetween('0 4 * * *')).toBe(1440)
+  expect(minutesBetween('0 */6 * * *')).toBe(360)
 })

@@ -1,10 +1,10 @@
 import { Hono } from 'hono'
 import type { Schedule, ScheduleStep } from '../../contract/types'
-import { CronError, nextRun, normalise, validTimezone } from '../lib/cron'
+import { CronError, minutesBetween, nextRun, normalise, validTimezone } from '../lib/cron'
 import type { Permission } from '../../contract/permissions'
 import { sql, type Sql } from '../lib/db'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../lib/http'
-import { MAX_DELAY, NO_BACKUPS, canOf, dropSchedule, mayBackUp, nodeTasks, patterns, pausedFor, sendSchedule } from '../lib/schedules'
+import { BACKUP_MINUTES, MAX_DELAY, NO_BACKUPS, TOO_OFTEN, backupLimit, canOf, dropSchedule, mayBackUp, nodeTasks, patterns, sendSchedule, whyPaused } from '../lib/schedules'
 import { daemonOf } from '../lib/server-view'
 import { access, log, type Access } from '../lib/servers'
 
@@ -20,9 +20,9 @@ type Input = { name: string; cron: string; timezone: string; enabled: boolean; o
 
 const iso = (d: Date | null) => (d ? new Date(d).toISOString() : null)
 
-const out = (r: Row, all: StepRow[], paused: boolean): Schedule => {
+const out = (r: Row, all: StepRow[], limit: number): Schedule => {
   const steps = all.filter((s) => s.schedule_id === r.id)
-  const held = paused && r.enabled && steps.some((s) => s.action === 'backup')
+  const paused = r.enabled ? whyPaused(r.cron, steps, limit) : null
   return {
     id: r.id,
     name: r.name,
@@ -31,11 +31,11 @@ const out = (r: Row, all: StepRow[], paused: boolean): Schedule => {
     enabled: r.enabled,
     onlyWhenOnline: r.only_when_online,
     lastRunAt: iso(r.last_run_at),
-    nextRunAt: held ? null : iso(r.next_run_at),
+    nextRunAt: paused ? null : iso(r.next_run_at),
     lastOk: r.last_ok,
     lastError: r.last_ok === false ? r.last_error : null,
     waiting: r.waiting_since ? { since: iso(r.waiting_since)!, reason: r.wait_error } : null,
-    paused: held ? NO_BACKUPS : null,
+    paused,
     steps: steps.map((s) => ({ action: s.action, payload: s.payload, delaySecs: s.delay_secs, continueOnFailure: s.continue_on_failure })),
   }
 }
@@ -117,23 +117,22 @@ async function load(a: Access, id?: string) {
     from schedules where server_id = ${a.server.id} and (${one}::bigint is null or id = ${one}::bigint) order by schedules.id`) as Row[]
   const ids = rows.map((r) => r.id)
   const steps = ids.length ? ((await sql`select schedule_id::text, action, payload, delay_secs, continue_on_failure from schedule_steps where schedule_id = any(${sql.array(ids, 'INT8')}) order by schedule_id, sort`) as StepRow[]) : []
-  const [s] = await sql`select backup_limit from servers where id = ${a.server.id}`
-  return { rows, steps, paused: !Number(s?.backup_limit) }
+  return { rows, steps, limit: await backupLimit(a.server.id) }
 }
 
 async function find(a: Access, ref: string) {
   if (!/^\d+$/.test(ref)) throw notFound('Schedule')
-  const { rows, steps, paused } = await load(a, ref)
+  const { rows, steps, limit } = await load(a, ref)
   if (!rows[0]) throw notFound('Schedule')
-  return { row: rows[0], steps, paused }
+  return { row: rows[0], steps, limit }
 }
 
 const next = (s: Input) => (s.enabled ? nextRun(s.cron, s.timezone, new Date()) : null)
 
 automation.get('/servers/:id/schedules', async (c) => {
   const a = await access(c, 'schedules.read')
-  const { rows, steps, paused } = await load(a)
-  return c.json(rows.map((r) => out(r, steps, paused)))
+  const { rows, steps, limit } = await load(a)
+  return c.json(rows.map((r) => out(r, steps, limit)))
 })
 
 automation.post('/servers/:id/schedules', async (c) => {
@@ -144,7 +143,7 @@ automation.post('/servers/:id/schedules', async (c) => {
     await tx`select id from servers where id = ${a.server.id} for update`
     const [{ n }] = await tx`select count(*)::int as n from schedules where server_id = ${a.server.id}`
     if (n >= 50) throw conflict('A server can have at most 50 schedules.')
-    await mayBackUp(a.server.id, s.steps, null, tx as unknown as Sql)
+    await mayBackUp(a.server.id, s, null, tx as unknown as Sql)
     const [r] = await tx`
       insert into schedules (server_id, name, cron, timezone, enabled, only_when_online, next_run_at)
       values (${a.server.id}, ${s.name}, ${s.cron}, ${s.timezone}, ${s.enabled}, ${s.onlyWhenOnline}, ${next(s)}) returning id::text`
@@ -153,8 +152,8 @@ automation.post('/servers/:id/schedules', async (c) => {
     return r.id as string
   })
   await log(a, 'schedule.create', s.name, { schedule: id })
-  const { row, steps, paused } = await find(a, id)
-  return c.json(out(row, steps, paused), 201)
+  const { row, steps, limit } = await find(a, id)
+  return c.json(out(row, steps, limit), 201)
 })
 
 automation.put('/servers/:id/schedules/:schedule', async (c) => {
@@ -164,7 +163,7 @@ automation.put('/servers/:id/schedules/:schedule', async (c) => {
   mayAdd(a, s.steps, before)
   await sql.begin(async (tx) => {
     await tx`select id from servers where id = ${a.server.id} for update`
-    await mayBackUp(a.server.id, s.steps, { id: row.id, steps: (await tx`select action from schedule_steps where schedule_id = ${row.id}`) as unknown as StepRow[] }, tx as unknown as Sql)
+    await mayBackUp(a.server.id, s, { id: row.id, cron: row.cron, steps: (await tx`select action from schedule_steps where schedule_id = ${row.id}`) as unknown as StepRow[] }, tx as unknown as Sql)
     await tx`update schedules set name = ${s.name}, cron = ${s.cron}, timezone = ${s.timezone}, enabled = ${s.enabled}, only_when_online = ${s.onlyWhenOnline}, next_run_at = ${next(s)} where id = ${row.id}`
     await tx`delete from schedule_steps where schedule_id = ${row.id}`
     for (const [i, st] of s.steps.entries()) await tx`insert into schedule_steps (schedule_id, sort, action, payload, delay_secs, continue_on_failure) values (${row.id}, ${i}, ${st.action}, ${st.payload}, ${st.delaySecs}, ${st.continueOnFailure})`
@@ -172,7 +171,7 @@ automation.put('/servers/:id/schedules/:schedule', async (c) => {
   })
   await log(a, 'schedule.update', s.name, { schedule: row.id })
   const fresh = await find(a, row.id)
-  return c.json(out(fresh.row, fresh.steps, fresh.paused))
+  return c.json(out(fresh.row, fresh.steps, fresh.limit))
 })
 
 automation.delete('/servers/:id/schedules/:schedule', async (c) => {
@@ -188,15 +187,15 @@ automation.delete('/servers/:id/schedules/:schedule', async (c) => {
 
 automation.post('/servers/:id/schedules/:schedule/run', async (c) => {
   const a = await access(c, 'schedules.run')
-  const { row, steps, paused } = await find(a, c.req.param('schedule'))
+  const { row, steps, limit } = await find(a, c.req.param('schedule'))
   if (a.server.status === 'suspended') throw conflict('This server is suspended.')
-  if (await pausedFor(a.server.id, steps)) throw conflict(NO_BACKUPS)
+  if (!limit && steps.some((s) => s.action === 'backup')) throw conflict(NO_BACKUPS)
   if (!row.daemon_id) throw conflict('This schedule has not reached the node yet. It is sent as soon as the node answers.')
   const d = await daemonOf(a)
   await d.call('POST', `/api/servers/${a.server.uuid}/schedules/${row.daemon_id}/run`)
   const [u] = (await sql`update schedules set last_run_at = now(), last_ok = null, last_error = null where id = ${row.id} returning id::text, daemon_id::text, name, cron, timezone, enabled, only_when_online, last_run_at, next_run_at, last_ok, last_error, waiting_since, wait_error`) as Row[]
   await log(a, 'schedule.run', row.name, { schedule: row.id })
-  return c.json(out(u, steps, paused))
+  return c.json(out(u, steps, limit))
 })
 
 automation.get('/servers/:id/schedules/:schedule/runs', async (c) => {
@@ -218,6 +217,7 @@ export function checkBackupPlan(v: unknown): { cron: string; timezone: string } 
   }
   const timezone = o.timezone === undefined || o.timezone === null || o.timezone === '' ? 'UTC' : str(o.timezone, 'backup.timezone', { max: 64 })
   if (!validTimezone(timezone)) throw bad('That timezone is not one we know. Use a name like Europe/Berlin.', 'backup.timezone')
+  if (minutesBetween(cron) < BACKUP_MINUTES) throw bad(TOO_OFTEN, 'backup.cron')
   return { cron, timezone }
 }
 
