@@ -5,6 +5,7 @@ import pkg from '../package.json'
 import { useDemo } from './demo'
 import { demoInfo } from './demo/routes'
 import { authenticate } from './lib/auth'
+import { smallBodies } from './lib/body-limit'
 import { onError } from './lib/http'
 import { account } from './routes/account'
 import { admin } from './routes/admin'
@@ -28,6 +29,7 @@ export function createApp() {
   const app = new Hono().basePath('/api')
   app.use(secureHeaders())
   app.use(authenticate)
+  app.use(smallBodies)
   app.onError(onError)
   app.notFound((c) => c.json({ error: { code: 'not_found', message: 'No such route.' } }, 404))
   app.get('/health', (c) => c.json({ ok: true, version: pkg.version }))

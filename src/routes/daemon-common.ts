@@ -4,6 +4,8 @@ import { onThisMachine, openPanel } from '../daemon/place'
 import { ApiError, bad } from '../lib/http'
 import { panelUrl } from '../lib/settings'
 
+export { readBody } from '../lib/body-limit'
+
 export type LinkedNode = { id: string; uuid: string; name: string }
 export type LinkEnv = { Variables: { node: LinkedNode } }
 export type LinkContext = Context<LinkEnv>
@@ -24,32 +26,6 @@ const LIMITS = new Map(Object.entries({
 }))
 
 export const bodyLimit = (path: string) => LIMITS.get(path.slice(path.indexOf('/daemon/') + 8)) ?? MIB
-
-export async function readBody(c: Context<any>, max: number): Promise<Uint8Array> {
-  const tooLarge = () => new ApiError(413, 'too_large', 'That is too much data.')
-  if (Number(c.req.header('content-length') ?? 0) > max) throw tooLarge()
-  const parts: Uint8Array[] = []
-  let size = 0
-  const reader = c.req.raw.body?.getReader()
-  while (reader) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.length
-    if (size > max) {
-      await reader.cancel().catch(() => {})
-      throw tooLarge()
-    }
-    parts.push(value)
-  }
-  const all = new Uint8Array(size)
-  let at = 0
-  for (const p of parts) {
-    all.set(p, at)
-    at += p.length
-  }
-  c.req.bodyCache.arrayBuffer = Promise.resolve(all.buffer) as unknown as ArrayBuffer
-  return all
-}
 
 export async function readable(c: Context<any>) {
   const asked = new URL(c.req.url).origin
