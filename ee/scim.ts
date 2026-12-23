@@ -189,10 +189,13 @@ function nameFrom(b: Record<string, any>) {
   return s ? String(s).trim().slice(0, 64) : ''
 }
 
+const TURNED_OFF = 'Turned off by your identity provider.'
+
 async function setActive(id: string, active: boolean) {
   await sql.begin(async (tx) => {
-    await tx`update users set suspended_at = case when ${active} then null else coalesce(suspended_at, now()) end,
-      suspended_reason = case when ${active} then null else 'Turned off by your identity provider.' end, updated_at = now() where id = ${id}`
+    await tx`update users set suspended_at = case when ${active} then null else now() end,
+      suspended_reason = case when ${active} then null else ${TURNED_OFF} end, updated_at = now()
+      where id = ${id} and case when ${active} then suspended_reason = ${TURNED_OFF} else suspended_at is null end`
     if (!active) await tx`delete from sessions where user_id = ${id}`
   })
 }
@@ -368,7 +371,7 @@ scim.post('/scim/v2/Groups', async (c) => {
   const [t] = await sql`select 1 from admin_roles where name = ${name}::citext`
   if (t) throw new ScimError(409, 'A group with that name already exists.', 'uniqueness')
   const external = typeof b.externalId === 'string' ? b.externalId.slice(0, 255) : null
-  const [r] = await sql`insert into admin_roles (name, description, permissions, external_id) values (${name}, 'Made by your identity provider.', ${[]}, ${external}) returning id::text, scim_id::text`
+  const [r] = await sql`insert into admin_roles (name, description, permissions, external_id, scim_made) values (${name}, 'Made by your identity provider.', ${[]}, ${external}, true) returning id::text, scim_id::text`
   await setMembers(r.id, memberIds(b.members), [], false)
   await scimAudit(c, 'scim.group_create', name, { members: memberIds(b.members).length })
   return out(c, await groupResource(await oneGroup(r.scim_id)), 201)
@@ -402,7 +405,8 @@ scim.patch('/scim/v2/Groups/:group', async (c) => {
 
 scim.delete('/scim/v2/Groups/:group', async (c) => {
   const g = await oneGroup(groupId(c))
-  await sql`delete from admin_roles where id = ${g.id}`
+  const gone = await sql`delete from admin_roles where id = ${g.id} and scim_made returning 1`
+  if (!gone.length) throw new ScimError(403, 'This role was made in the panel, so it can only be deleted there.')
   await scimAudit(c, 'scim.group_delete', g.name, null)
   return c.body(null, 204)
 })

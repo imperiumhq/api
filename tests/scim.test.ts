@@ -91,6 +91,20 @@ describe('SCIM users', () => {
     expect(back.data.active).toBe(true)
   })
 
+  test('a suspension made by staff stays, whatever the identity provider sends', async () => {
+    const { token } = await ready()
+    const { data } = await scim('POST', '/Users', token, { userName: 'held@acme.test' })
+    await sql`update users set suspended_at = now(), suspended_reason = 'Abuse' where id = ${data.id}`
+    const send = (active: boolean) => scim('PATCH', `/Users/${data.id}`, token, { Operations: [{ op: 'replace', path: 'active', value: active }] })
+    expect((await send(true)).data.active).toBe(false)
+    expect((await scim('PUT', `/Users/${data.id}`, token, { userName: 'held@acme.test', active: true })).data.active).toBe(false)
+    await send(false)
+    expect((await send(true)).data.active).toBe(false)
+    await scim('DELETE', `/Users/${data.id}`, token)
+    expect((await scim('POST', '/Users', token, { userName: 'held@acme.test' })).data.active).toBe(false)
+    expect((await sql`select suspended_reason from users where id = ${data.id}`)[0].suspended_reason).toBe('Abuse')
+  })
+
   test('paging and bad filters', async () => {
     const { token } = await ready()
     for (const n of ['a', 'b', 'c']) await scim('POST', '/Users', token, { userName: `${n}@acme.test` })
@@ -111,6 +125,15 @@ describe('SCIM users', () => {
 })
 
 describe('SCIM groups', () => {
+  test('only roles made by the identity provider can be deleted by it', async () => {
+    const { token } = await ready()
+    const own = await scim('POST', '/Groups', token, { displayName: 'From Okta' })
+    const [role] = await sql`insert into admin_roles (name, description, permissions) values ('Support', '', ${sql.array(['admin.overview'], 'TEXT')}) returning scim_id::text`
+    expect((await scim('DELETE', `/Groups/${role.scim_id}`, token)).status).toBe(403)
+    expect((await scim('DELETE', `/Groups/${own.data.id}`, token)).status).toBe(204)
+    expect((await sql`select name::text from admin_roles where name in ('Support', 'From Okta')`).map((r: any) => r.name)).toEqual(['Support'])
+  })
+
   test('groups are admin roles and membership sets the role', async () => {
     const { a, token } = await ready()
     const u1 = await scim('POST', '/Users', token, { userName: 'one@acme.test' })
