@@ -438,6 +438,17 @@ describe('retention', () => {
     expect((await sql`select name from backups order by name`).map((r: { name: string }) => r.name)).toEqual(['n0', 'n1', 'n2'])
   })
 
+  test('a server with very many old backups leaves room for the others', async () => {
+    const w = await setup()
+    await sql`update servers set backup_limit = 1`
+    const [other] = await sql`insert into servers (owner_id, node_id, template_id, name, game, software, memory_mib, disk_mib, cpu_pct, startup, image, backup_limit) select owner_id, node_id, template_id, 'Second', game, software, 1024, 1024, 100, startup, image, 1 from servers limit 1 returning id::text`
+    await nightly(w.server.id, w.node, null, 130, null)
+    await nightly(other.id, w.node, null, 6, null)
+    expect(await pruneBackups()).toBe(100)
+    const left = async (id: string) => (await sql`select count(*)::int as n from backups where server_id = ${id}`)[0].n
+    expect([await left(w.server.id), await left(other.id)]).toEqual([35, 1])
+  })
+
   test('a storage that does not answer is asked once per round', async () => {
     const w = await setup()
     for (let i = 0; i < 5; i++) await sql`insert into backup_removals (destination_id, object) values (${w.dest}, ${{ key: `k${i}`, bucket: 'backups', endpoint: s3.endpoint }})`

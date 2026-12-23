@@ -807,9 +807,12 @@ export async function pruneBackups(round = newRound()) {
   }
   const rules = new Map<string, Keep>()
   let pruned = 0
-  for (const g of servers.values()) {
-    for (const id of await overdue(g.rows, g.room, rules)) {
+  let turns: string[][] = []
+  for (const g of servers.values()) turns.push(await overdue(g.rows, g.room, rules))
+  while ((turns = turns.filter((t) => t.length)).length) {
+    for (const mine of turns) {
       if (pruned >= 100 || Date.now() > round.until) return pruned
+      const id = mine.shift()!
       const r = await load(id)
       if (!r || r.locked) continue
       const storage = `storage ${r.destination_id}`
@@ -821,7 +824,7 @@ export async function pruneBackups(round = newRound()) {
         if (!(e instanceof ApiError)) throw e
         if (e.code === 'storage_offline') round.down.add(storage)
         else if (offline(e)) round.down.add(node)
-        else break
+        else mine.length = 0
         continue
       }
       await sql`insert into activity (server_id, actor_kind, event, subject, properties) values (${r.server_id}, 'system', 'backup.delete', ${r.name}, ${{ backup: r.id, retention: true }})`
