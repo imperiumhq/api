@@ -158,6 +158,17 @@ describe('OIDC sign-in', () => {
     expect((await sql`select provider, subject from sso_links where user_id = ${u.id}`)[0]).toEqual({ provider: 'oidc', subject: 'okta-2' })
   })
 
+  test('does not link an account whose address was never confirmed, but does link an invited one', async () => {
+    await setupOidc()
+    const u = await user({ username: 'sam', password: 'known to someone' })
+    await sql`update users set email = 'sam@acme.test', email_verified_at = null where id = ${u.id}`
+    expect((await oidcLogin({ sub: 'okta-3', email: 'sam@acme.test', email_verified: true })).location).toContain('error=sso_email_taken')
+    expect(await sql`select 1 from sso_links`).toHaveLength(0)
+    await sql`update users set password_hash = null where id = ${u.id}`
+    const r = await oidcLogin({ sub: 'okta-3', email: 'sam@acme.test', email_verified: true })
+    expect((await api('GET', '/me', { cookie: r.session })).data).toMatchObject({ id: u.id, emailVerified: true })
+  })
+
   test('refuses other domains, unverified email, wrong nonce, wrong audience and suspended users', async () => {
     await setupOidc()
     expect((await oidcLogin({ email: 'eve@evil.test', email_verified: true })).location).toContain('error=sso_domain')

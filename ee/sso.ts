@@ -8,6 +8,7 @@ import { ApiError, bad, body } from '../src/lib/http'
 import { enterpriseRequired, features, hasFeature } from '../src/lib/license'
 import { pages, siteLink } from '../src/lib/mail'
 import { apiUrl } from '../src/lib/oauth'
+import { invited } from '../src/lib/people-list'
 import { clientIp, limit } from '../src/lib/ratelimit'
 import { log } from '../src/lib/servers'
 import { setting, settingView, updateSettings } from '../src/lib/settings'
@@ -222,11 +223,12 @@ async function finish(c: Context, p: Provider, cfg: OidcConfig | SamlConfig, pro
     if (link.suspended_at) return toLogin(c, 'suspended')
     userId = link.user_id
   } else {
-    const [found] = await sql`select id::text, suspended_at, admin from users where email = ${email}::citext`
+    const [found] = await sql`select id::text, suspended_at, admin, (email_verified_at is not null or ${invited()}) as sure from users u where email = ${email}::citext`
     if (found) {
       if (found.suspended_at) return toLogin(c, 'suspended')
-      if (found.admin || !cfg.allowedDomains.includes(domain) || profile.emailVerified !== true) return toLogin(c, 'sso_email_taken')
+      if (found.admin || !found.sure || !cfg.allowedDomains.includes(domain) || profile.emailVerified !== true) return toLogin(c, 'sso_email_taken')
       userId = found.id
+      await sql`update users set email_verified_at = coalesce(email_verified_at, now()) where id = ${userId}`
       await sql`insert into sso_links (user_id, provider, subject) values (${userId}, ${p}, ${subject}) on conflict do nothing`
       await record(c, userId, 'account.connection_added', p, { via: 'sso' })
     } else {

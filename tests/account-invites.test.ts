@@ -135,3 +135,43 @@ test('an account can be deleted together with its servers', async () => {
   expect((await sql`select 1 from users where username = 'owner'`)).toHaveLength(0)
   expect((await sql`select action from audit_log order by id`).map((r: { action: string }) => r.action)).toEqual(['servers.delete', 'users.delete'])
 })
+
+describe('accounts made by staff who are not full admins', () => {
+  const withPassword = (cookie: string, headers: Record<string, string> = {}) => api('POST', '/admin/users', { cookie, headers, body: { username: 'guest', email: 'guest@example.com', password: 'a long password' } })
+
+  test('start with an address that still has to be confirmed', async () => {
+    const s = await staff(['admin.users.edit'])
+    const r = await withPassword(s.cookie)
+    expect(r.status).toBe(201)
+    expect(r.data.user.emailVerified).toBe(false)
+    expect((await sql`select email_verified_at from users where username = 'guest'`)[0].email_verified_at).toBeNull()
+    expect((await api('POST', '/auth/login', { body: { login: 'guest', password: 'a long password' } })).status).toBe(200)
+  })
+
+  test('are confirmed at once when a full admin makes them', async () => {
+    const a = await boss()
+    expect((await withPassword(a.cookie)).data.user.emailVerified).toBe(true)
+  })
+
+  test('do not take a server invite before the address is confirmed', async () => {
+    const w = await world()
+    const s = await staff(['admin.users.edit'])
+    await withPassword(s.cookie)
+    expect((await api('POST', `/servers/${w.server.short_id}/people`, { cookie: w.cookie, body: { email: 'guest@example.com', permissions: ['console.read'] } })).status).toBeLessThan(300)
+    const [g] = await sql`select id::text from users where username = 'guest'`
+    const cookie = await signIn(g.id)
+    expect((await api('GET', '/me/invites', { cookie })).data).toEqual([])
+    expect(await sql`select 1 from server_members where user_id = ${g.id}`).toHaveLength(0)
+  })
+
+  test('the invite link is only shown to full admins', async () => {
+    mail.off()
+    const s = await staff(['admin.users.edit'])
+    const r = await guest(s.cookie)
+    expect(r.status).toBe(201)
+    expect(r.data.invite).toEqual({ sent: false, reason: 'Mail is not set up on this panel.' })
+    const a = await boss()
+    const full = await api('POST', '/admin/users', { cookie: a.cookie, body: { username: 'other', email: 'other@example.com' } })
+    expect(full.data.invite.url).toContain('/#/invite?account=')
+  })
+})

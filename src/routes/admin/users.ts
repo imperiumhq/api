@@ -70,7 +70,7 @@ users.post('/admin/users', async (c) => {
   if (taken.length) throw conflict('Someone already uses that email address.', 'conflict', 'email')
   const pw = password ? await Bun.password.hash(password) : null
   const made = await sql.begin(async (tx) => {
-    const [u] = await tx`insert into users (username, email, name, password_hash, admin, email_verified_at, external_id) values (${username}, ${email}, ${name}, ${pw}, ${isAdmin}, ${password ? new Date() : null}, ${externalId}) returning id::text`
+    const [u] = await tx`insert into users (username, email, name, password_hash, admin, email_verified_at, external_id) values (${username}, ${email}, ${name}, ${pw}, ${isAdmin}, ${password && actor.admin ? new Date() : null}, ${externalId}) returning id::text`
     const invite = password ? null : await issue(u.id, 'invite', tx as unknown as Sql)
     await audit(c, 'users.create', username, null, { username, email, name, admin: isAdmin, invited: !password }, tx)
     return { id: u.id as string, invite }
@@ -78,7 +78,7 @@ users.post('/admin/users', async (c) => {
   emit('user.created', { user: made.id, username })
   if (!made.invite) return c.json({ user: await one(made.id), invite: null }, 201)
   const r = await mailInvite({ id: made.id, username, name, email }, made.invite, new URL(c.req.url).origin)
-  return c.json({ user: await one(made.id), invite: r.sent ? { sent: true } : { sent: false, url: r.url, reason: r.reason } }, 201)
+  return c.json({ user: await one(made.id), invite: r.sent ? { sent: true } : { sent: false, reason: r.reason, ...(actor.admin ? { url: r.url } : {}) } }, 201)
 })
 
 users.patch('/admin/users/:user', async (c) => {
