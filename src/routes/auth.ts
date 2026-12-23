@@ -1,6 +1,6 @@
 import { Hono, type Context } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
-import { COOKIE, cookieSecure, me } from '../lib/auth'
+import { COOKIE, cookieSecure, fromHere, me } from '../lib/auth'
 import { captchaFor, checkCaptcha } from '../lib/captcha'
 import { hash, open, token } from '../lib/crypto'
 import { sql } from '../lib/db'
@@ -75,7 +75,7 @@ auth.post('/auth/two-factor', async (c) => {
   const [s] = await sql`
     select s.id, s.remember, u.id::text as user_id, u.totp_secret, u.totp_last_step, u.suspended_at
     from sessions s join users u on u.id = s.user_id
-    where s.id = ${hash(cookie)} and s.expires_at > now() and not s.two_factor_ok and u.totp_enabled_at is not null`
+    where s.id = ${hash(cookie)} and s.expires_at > now() and ${fromHere(c, cookie)} and not s.two_factor_ok and u.totp_enabled_at is not null`
   if (!s) throw expired()
   const ip = clientIp(c) ?? 'unknown'
   limit(`two-factor:ip:${ip}`, 30, 15 * MINUTE)

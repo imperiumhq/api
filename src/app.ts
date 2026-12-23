@@ -7,6 +7,7 @@ import { demoInfo } from './demo/routes'
 import { authenticate } from './lib/auth'
 import { smallBodies } from './lib/body-limit'
 import { onError } from './lib/http'
+import { ownPages } from './lib/origin'
 import { account } from './routes/account'
 import { admin } from './routes/admin'
 import { takeover } from './routes/admin/import'
@@ -28,6 +29,7 @@ import { tasks } from './routes/tasks'
 export function createApp() {
   const app = new Hono().basePath('/api')
   app.use(secureHeaders())
+  app.use(ownPages)
   app.use(authenticate)
   app.use(smallBodies)
   app.onError(onError)

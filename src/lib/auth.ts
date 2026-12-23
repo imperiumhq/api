@@ -3,7 +3,7 @@ import { timingSafeEqual } from 'node:crypto'
 import { getCookie } from 'hono/cookie'
 import type { AdminPermission } from '../../contract/permissions'
 import { sql } from './db'
-import { hash } from './crypto'
+import { hash, token } from './crypto'
 import { ApiError, forbidden } from './http'
 import { clientIp, strike, strikes } from './ratelimit'
 
@@ -27,12 +27,26 @@ export function cookieSecure(c: Context) {
   return !!process.env.TRUST_PROXY && proto === 'https'
 }
 
-async function fromSession(id: string): Promise<Auth | undefined> {
+const FREE = 's.'
+const TIED = 'h.'
+
+export const httpsPage = (c: Context) => cookieSecure(c) || !!c.req.header('origin')?.toLowerCase().startsWith('https://')
+
+export const sessionToken = (c: Context) => `${httpsPage(c) ? FREE : TIED}${token()}`
+
+export function fromHere(c: Context, cookie: string) {
+  if (cookie.startsWith(FREE)) return sql`true`
+  const ip = clientIp(c)
+  return sql`(case when s.ip is null then ${!cookie.startsWith(TIED) || ip === null} when family(s.ip) = 6 and family(${ip}::inet) = 6 then ${ip}::inet << set_masklen(s.ip, 64) else s.ip = ${ip}::inet end)`
+}
+
+async function fromSession(c: Context, id: string): Promise<Auth | undefined> {
   const rows = await sql`
     select u.id::text, u.uuid::text, u.username, u.email, u.name, u.admin, u.suspended_at is not null as suspended, u.admin_role_id::text as admin_role_id, s.two_factor_ok, u.totp_enabled_at is not null as totp,
       s.impersonator_id::text as staff_id, i.username::text as staff_name
     from sessions s join users u on u.id = s.user_id left join users i on i.id = s.impersonator_id
-    where s.id = ${hash(id)} and s.expires_at > now() and (s.impersonator_id is null or (i.admin and i.suspended_at is null))`
+    where s.id = ${hash(id)} and s.expires_at > now() and (s.impersonator_id is null or (i.admin and i.suspended_at is null))
+      and ${fromHere(c, id)}`
   const r = rows[0]
   if (!r || (r.totp && !r.two_factor_ok)) return undefined
   await sql`update sessions set seen_at = now() where id = ${hash(id)} and seen_at < now() - interval '1 minute'`
@@ -78,7 +92,7 @@ export const authenticate: MiddlewareHandler = async (c, next) => {
   }
   const header = c.req.header('authorization')
   const cookie = getCookie(c, COOKIE)
-  c.set('auth', header?.startsWith('Bearer ') ? await fromApiKey(header.slice(7), clientIp(c)) : cookie ? await fromSession(cookie) : undefined)
+  c.set('auth', header?.startsWith('Bearer ') ? await fromApiKey(header.slice(7), clientIp(c)) : cookie ? await fromSession(c, cookie) : undefined)
   await next()
 }
 
