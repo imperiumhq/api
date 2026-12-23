@@ -1,3 +1,4 @@
+import { plainPath } from '../lib/address'
 import { ApiError } from '../lib/http'
 import type { Daemon, Method } from './client'
 import { certificateTrouble, nodeFetch, readUpTo, type Place } from './place'
@@ -61,6 +62,7 @@ export class HttpDaemon implements Daemon {
   }
 
   private async send(ask: Ask): Promise<Response> {
+    if (!ask.path.startsWith('/api/') || !plainPath(ask.path)) throw new ApiError(502, 'daemon_error', 'The panel can not ask the node for that.')
     if (Date.now() - this.at > FRESH_MS) await this.renew()
     let res: Response
     try {

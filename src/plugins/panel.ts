@@ -1,4 +1,5 @@
 import type { Hono } from 'hono'
+import { plainPath } from '../lib/address'
 import { INTERNAL, type Auth } from '../lib/auth'
 import { ApiError, bad, str } from '../lib/http'
 import { sql } from '../lib/db'
@@ -106,6 +107,7 @@ export type CallOpts = { skipProvider?: boolean; provider?: ProviderGrant; holdM
 
 async function request(call: Call, auth: Auth, opts: { skipProvider?: boolean; hold?: number } = {}): Promise<any> {
   if (!app) throw new ApiError(503, 'unavailable', 'The panel is still starting.')
+  if (!plainPath(call.path.split('?')[0]!)) throw new ApiError(422, 'invalid', 'That id is not allowed.')
   const res = await app.request(`/api${call.path}`, { method: call.method, headers: call.body ? { 'content-type': 'application/json' } : {}, body: call.body ? JSON.stringify(call.body) : undefined }, { [INTERNAL]: auth, ...(opts.skipProvider ? { [SKIP_PROVIDER]: true } : {}), ...(opts.hold === undefined ? {} : { [HOLD]: opts.hold }) })
   const text = await res.text()
   let data: any = null
