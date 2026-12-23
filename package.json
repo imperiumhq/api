@@ -21,7 +21,7 @@
   "devDependencies": {
     "@types/bun": "^1.5.0",
     "@types/nodemailer": "^8.0.2",
-    "typescript": "5",
+    "typescript": "7",
     "xml-crypto": "^6.4.0"
   }
 }
