@@ -33,7 +33,7 @@ import { access, log, type Access } from '../lib/servers'
 import { currentWork } from '../lib/work'
 import { askGame, plansFor } from '../lib/players-query'
 import { probeOf } from '../lib/query'
-import { unreserved } from '../lib/nodes'
+import { fits as roomOn, unreserved } from '../lib/nodes'
 import { mayStart } from '../lib/start'
 import { checkBackupPlan, firstBackup } from './automation'
 import { createOnDaemon } from '../lib/spec'
@@ -225,6 +225,9 @@ servers.post('/servers', async (c) => {
 
   const created = await sql.begin(async (tx) => {
     if (!staff) await holdPerson(tx as unknown as Sql, u.id, { servers: 1, memoryMiB: memory, diskMiB: disk, cpuPct: cpu })
+    await tx`select pg_advisory_xact_lock(7219, hashtext(${node.id}))`
+    const left = await roomOn(node.id, memory, disk, tx as unknown as Sql)
+    if (!left.memory || !left.disk) throw bad('That node does not have enough free memory or disk for this server.', 'node')
     const [alloc] = allocation !== null
       ? await tx`select id::text, host(ip) as ip, port from allocations where id = ${allocation} and node_id = ${node.id} and server_id is null and ${unreserved} for update skip locked`
       : port === null

@@ -26,6 +26,15 @@ afterEach(() => {
 })
 
 describe('create options', () => {
+  test('two servers made at once never take more than the node has', async () => {
+    const w = await world()
+    const ad = await admin()
+    await ports(w.node, [25566, 25567, 25568, 25569])
+    await sql`update nodes set memory_over = 0, disk_over = 0, disk_mib = 1000000, memory_mib = (select sum(memory_mib) from servers) + 1500 where id = ${w.node}`
+    const made = await Promise.all([1, 2, 3, 4].map((i) => api('POST', '/servers', { cookie: ad.cookie, body: { ...base(w), name: `Race ${i}` } })))
+    expect(made.map((r) => r.status).sort()).toEqual([201, 422, 422, 422])
+  })
+
   test('a free primary port is used, a taken one is refused', async () => {
     const w = await world()
     const ad = await admin()
