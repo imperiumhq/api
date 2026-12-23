@@ -438,6 +438,19 @@ describe('retention', () => {
     expect((await sql`select name from backups order by name`).map((r: { name: string }) => r.name)).toEqual(['n0', 'n1', 'n2'])
   })
 
+  test('one scheduled backup that can not be saved does not stop the others', async () => {
+    const w = await setup()
+    await sql`update nodes set token_enc = '\\x00', last_seen_at = now()`
+    await sql.unsafe(`create function no_bad() returns trigger language plpgsql as $$ begin if new.name = 'Bad' then raise exception 'no'; end if; return new; end $$; create trigger no_bad before insert on backups for each row execute function no_bad()`)
+    try {
+      reply('GET /api/backups/scheduled', ['Bad', 'Good'].map((schedule) => ({ id: crypto.randomUUID(), server: w.server.uuid, schedule, created_at: 1_766_000_000, bytes: 1, adapter: 's3', sha256: 'x' })))
+      expect(await adoptScheduled()).toBe(1)
+    } finally {
+      await sql.unsafe('drop trigger no_bad on backups; drop function no_bad()')
+    }
+    expect((await sql`select name from backups`).map((r: { name: string }) => r.name)).toEqual(['Good'])
+  })
+
   test('a server with very many old backups leaves room for the others', async () => {
     const w = await setup()
     await sql`update servers set backup_limit = 1`

@@ -707,27 +707,35 @@ export async function adoptScheduled() {
     if (!Array.isArray(list) || !list.length) continue
     const dest = await destinationFor(n.id)
     for (const raw of list) {
-      const b = scheduledBackup(raw)
-      if (!b) continue
-      const away = b.adapter === 's3' || b.adapter === 'restic'
-      const state = away ? 'stored' : dest && dest.kind !== 'local' ? 'waiting' : null
-      const [r] = await sql`
-        insert into backups (uuid, server_id, destination_id, node_id, daemon_id, name, ignored, source, via, bytes, checksum, ok, created_at, completed_at, upload_state, upload_next_at, stored_at)
-        select ${b.id}::uuid, s.id, ${away ? null : (dest?.id ?? null)}::bigint, s.node_id, ${b.id}::text, ${b.name}::text, ${sql.array(b.ignored, 'TEXT')}::text[], 'schedule', 'node',
-          ${b.bytes}::bigint, ${b.sha256}::text, true, ${b.made}::timestamptz, now(), ${state}::text,
-          case when ${state === 'waiting'}::boolean then now() end, case when ${away}::boolean then now() end
-        from servers s where s.uuid = ${b.server}::uuid and s.node_id = ${n.id}
-        on conflict (uuid) do nothing returning id::text`
-      if (!r) continue
-      adopted++
-      if (state === 'waiting') kick(r.id)
-      else {
-        const row = await load(r.id)
-        if (row) await announce(row, true, null)
+      try {
+        if (await adopt(n.id, raw, dest)) adopted++
+      } catch (e) {
+        console.error(`could not take over a scheduled backup from node ${n.id}: ${(e as Error).message}`)
       }
     }
   }
   return adopted
+}
+
+async function adopt(node: string, raw: DaemonBackup, dest: Awaited<ReturnType<typeof destinationFor>>) {
+  const b = scheduledBackup(raw)
+  if (!b) return false
+  const away = b.adapter === 's3' || b.adapter === 'restic'
+  const state = away ? 'stored' : dest && dest.kind !== 'local' ? 'waiting' : null
+  const [r] = await sql`
+    insert into backups (uuid, server_id, destination_id, node_id, daemon_id, name, ignored, source, via, bytes, checksum, ok, created_at, completed_at, upload_state, upload_next_at, stored_at)
+    select ${b.id}::uuid, s.id, ${away ? null : (dest?.id ?? null)}::bigint, s.node_id, ${b.id}::text, ${b.name}::text, ${sql.array(b.ignored, 'TEXT')}::text[], 'schedule', 'node',
+      ${b.bytes}::bigint, ${b.sha256}::text, true, ${b.made}::timestamptz, now(), ${state}::text,
+      case when ${state === 'waiting'}::boolean then now() end, case when ${away}::boolean then now() end
+    from servers s where s.uuid = ${b.server}::uuid and s.node_id = ${node}
+    on conflict (uuid) do nothing returning id::text`
+  if (!r) return false
+  if (state === 'waiting') kick(r.id)
+  else {
+    const row = await load(r.id)
+    if (row) await announce(row, true, null)
+  }
+  return true
 }
 
 type Kept = { id: string; made: Date; offsite: boolean; locked: boolean; failed?: boolean }
