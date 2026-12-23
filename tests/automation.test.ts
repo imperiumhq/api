@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test'
 import { nextRun, parse, toUtc, utcCron } from '../src/lib/cron'
 import { sql } from '../src/lib/db'
 import { ApiError } from '../src/lib/http'
-import { deliverSchedules, refreshSchedules, saveRuns } from '../src/lib/schedules'
+import { deliverSchedules, refreshSchedules, resendSchedules, saveRuns } from '../src/lib/schedules'
+import { firstBackup } from '../src/routes/automation'
 import { api, calls, reply, signIn, user, world } from './helpers'
 
 async function member(serverId: string, permissions: string[]) {
@@ -230,6 +231,7 @@ describe('schedules', () => {
 
   test('update replaces steps and pushes with PUT', async () => {
     const w = await world()
+    await sql`update servers set backup_limit = 1`
     reply('POST /api/servers/.*/schedules', { id: DAEMON_ID })
     const { data } = await api('POST', '/servers/smp00001/schedules', { cookie: w.cookie, body: restart })
     const r = await api('PUT', `/servers/smp00001/schedules/${data.id}`, { cookie: w.cookie, body: { name: 'Backup', cron: '0 */6 * * *', enabled: false, steps: [{ action: 'backup', payload: 'logs' }] } })
@@ -305,5 +307,77 @@ describe('schedules', () => {
     expect((await api('POST', `/servers/smp00001/schedules/${data.id}/run`, { cookie: runner.cookie })).status).toBe(200)
     const u = await user()
     expect((await api('GET', '/servers/smp00001/schedules', { cookie: await signIn(u.id) })).status).toBe(404)
+  })
+})
+
+test('servers made with a nightly backup keep it after an update', async () => {
+  const w = await world()
+  const more = async (name: string, selfMade = false) => (await sql`insert into servers (owner_id, node_id, template_id, name, game, software, memory_mib, disk_mib, cpu_pct, startup, image, self_made) select owner_id, node_id, template_id, ${name}, game, software, 1024, 1024, 100, startup, image, ${selfMade} from servers limit 1 returning id::text`)[0].id as string
+  const [wizard, own, later] = [await more('wizard'), await more('own', true), await more('later')]
+  for (const id of [wizard, own, later]) await firstBackup(sql, id, { cron: '0 4 * * *', timezone: 'UTC' })
+  const [made] = await sql`select id::text from schedules where server_id = ${later}`
+  await sql`insert into activity (server_id, actor_kind, event, subject, properties) values (${later}, 'user', 'schedule.create', 'Backup', ${{ schedule: made.id }})`
+  await sql.unsafe(await Bun.file(`${import.meta.dir}/../db/migrations/0068_first_backups.sql`).text())
+  expect((await sql`select id::text, backup_limit from servers where backup_limit > 0 and id <> ${w.server.id}`).map((s: any) => [s.id, s.backup_limit])).toEqual([[wizard, 1]])
+})
+
+describe('schedules that make backups', () => {
+  const backup = (n = 1) => ({ ...restart, name: 'Night', steps: [...Array.from({ length: n }, () => ({ action: 'backup', payload: '' })), { action: 'delete_files', payload: 'cache' }] })
+  const at = '/servers/smp00001/schedules'
+  async function ready(limit: number) {
+    const w = await world()
+    await sql`update servers set backup_limit = ${limit}`
+    await sql`update nodes set facts = ${{ features: ['schedule-timezone', 'schedule-delete-files'] }}`
+    reply('POST /api/servers/.*/schedules', () => ({ id: crypto.randomUUID() }))
+    return { ...w, add: (body: object) => api('POST', at, { cookie: w.cookie, body }), put: (id: string, body: object) => api('PUT', `${at}/${id}`, { cookie: w.cookie, body }), list: async () => (await api('GET', at, { cookie: w.cookie })).data }
+  }
+
+  test('are refused on a server without backups', async () => {
+    const w = await ready(0)
+    const r = await w.add(backup())
+    expect([r.status, r.data.error.field]).toEqual([422, 'steps.0.action'])
+    expect(await sql`select 1 from schedules`).toHaveLength(0)
+    expect(calls.some((c) => c.path.endsWith('/schedules'))).toBe(false)
+    const plain = await w.add(restart)
+    expect([plain.status, plain.data.paused]).toEqual([201, null])
+    expect((await w.put(plain.data.id, backup())).status).toBe(422)
+    expect((await w.list())[0].steps).toHaveLength(3)
+  })
+
+  test('have a most for each schedule and each server, and older ones over it can still be changed', async () => {
+    const w = await ready(3)
+    expect((await w.add(backup(3))).status).toBe(422)
+    const made = []
+    for (let i = 0; i < 10; i++) made.push((await w.add(backup(i ? 1 : 2))).data.id)
+    expect((await w.add(backup())).status).toBe(409)
+    const plain = (await w.add(restart)).data.id
+    expect((await w.put(plain, backup())).status).toBe(409)
+    expect((await w.put(made[0], { ...backup(2), name: 'Later' })).status).toBe(200)
+    for (let i = 0; i < 3; i++) await sql`insert into schedule_steps (schedule_id, sort, action, payload) values (${made[0]}, ${10 + i}, 'backup', '')`
+    expect((await w.put(made[0], backup(4))).status).toBe(200)
+    expect((await w.put(made[0], backup(5))).status).toBe(422)
+  })
+
+  test('are paused with a reason when the server loses its backups, and go on when it has them again', async () => {
+    const w = await ready(2)
+    const id = (await w.add(backup())).data.id
+    await w.add(restart)
+    await sql`update servers set backup_limit = 0`
+    expect(await refreshSchedules()).toBe(1)
+    await deliverSchedules(w.node)
+    expect(calls.at(-1)).toMatchObject({ method: 'PUT', body: { name: 'Night', enabled: false } })
+    expect((await w.list()).map((s: any) => [s.name, s.enabled, !!s.paused, !!s.nextRunAt])).toEqual([['Night', true, true, false], ['Nightly restart', true, false, true]])
+    expect((await sql`select title, body from notifications`)[0]).toMatchObject({ title: 'Night is paused on Survival SMP', body: expect.stringContaining('no backups on its plan') })
+    expect(await refreshSchedules()).toBe(0)
+    expect((await api('POST', `${at}/${id}/run`, { cookie: w.cookie })).status).toBe(409)
+    expect((await w.put(id, { ...backup(), name: 'Renamed' })).data).toMatchObject({ name: 'Renamed', paused: expect.any(String) })
+    await resendSchedules(w.server.id)
+    await deliverSchedules(w.node)
+    expect(await sql`select 1 from notifications`).toHaveLength(1)
+    await sql`update servers set backup_limit = 2`
+    expect(await refreshSchedules()).toBe(1)
+    await deliverSchedules(w.node)
+    expect(calls.at(-1)).toMatchObject({ body: { name: 'Renamed', enabled: true } })
+    expect((await w.list())[0].paused).toBeNull()
   })
 })

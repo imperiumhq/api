@@ -3,7 +3,7 @@ import { daemonFor } from '../daemon/client'
 import { utcCron } from './cron'
 import { sql, type Sql } from './db'
 import { adminGame, sayCommand } from './gamecmd'
-import { ApiError, bad } from './http'
+import { ApiError, bad, conflict } from './http'
 import { featuresOf } from './node-features'
 
 export const MAX_DELAY = 900
@@ -11,6 +11,30 @@ export const MAX_DELAY = 900
 export type Plan = { name: string; cron: string; timezone: string; enabled: boolean; onlyWhenOnline: boolean; steps: ScheduleStep[] }
 export type Can = { timezone: boolean; deleteFiles: boolean }
 export type Home = { id: string; uuid: string; node_id: string; game: string; software: string }
+
+export const NO_BACKUPS = 'This server has no backups on its plan, so this schedule is paused. Take the backup step out, or ask for a plan with backups.'
+export const BACKUP_SCHEDULES = 10
+export const BACKUP_STEPS = 2
+
+const backupsIn = (steps: Pick<ScheduleStep, 'action'>[]) => steps.filter((s) => s.action === 'backup').length
+
+export async function mayBackUp(serverId: string, steps: ScheduleStep[], before: { id: string; steps: Pick<ScheduleStep, 'action'>[] } | null, db: Sql) {
+  const [now, had] = [backupsIn(steps), backupsIn(before?.steps ?? [])]
+  if (now <= had) return
+  const at = `steps.${steps.findIndex((s) => s.action === 'backup')}.action`
+  const [s] = await db`
+    select s.backup_limit, (select count(*)::int from schedules c where c.server_id = s.id and c.id is distinct from ${before?.id ?? null}::bigint and exists (select 1 from schedule_steps t where t.schedule_id = c.id and t.action = 'backup')) as others
+    from servers s where s.id = ${serverId}`
+  if (!Number(s?.backup_limit)) throw bad('This server has no backups on its plan, so a schedule can not make one.', at)
+  if (now > BACKUP_STEPS) throw bad(`A schedule can make at most ${BACKUP_STEPS} backups.`, at)
+  if (!had && s.others >= BACKUP_SCHEDULES) throw conflict(`At most ${BACKUP_SCHEDULES} schedules of a server can make backups.`)
+}
+
+export async function pausedFor(serverId: string, steps: Pick<ScheduleStep, 'action'>[], db: Sql = sql) {
+  if (!backupsIn(steps)) return null
+  const [s] = await db`select backup_limit from servers where id = ${serverId}`
+  return Number(s?.backup_limit) ? null : NO_BACKUPS
+}
 
 export const patterns = (payload: string) => payload.split(/[\n,]/).map((p) => p.trim().replace(/^\/+/, '')).filter(Boolean)
 
@@ -70,7 +94,8 @@ const lost = (e: unknown) => e instanceof ApiError && (e.status === 404 || /no s
 const away = (e: unknown) => e instanceof ApiError && e.status === 503
 
 export async function sendSchedule(id: string, daemonId: string | null, plan: Plan, home: Home, db: Sql = sql): Promise<{ sent: boolean }> {
-  const { key, body } = nodeBody(plan, home, await canOf(home.node_id, db))
+  const paused = plan.enabled ? await pausedFor(home.id, plan.steps, db) : null
+  const { key, body } = nodeBody(paused ? { ...plan, enabled: false } : plan, home, await canOf(home.node_id, db))
   const path = `/api/servers/${home.uuid}/schedules`
   try {
     const d = await daemonFor(home.node_id)
@@ -85,7 +110,10 @@ export async function sendSchedule(id: string, daemonId: string | null, plan: Pl
       }
     }
     if (!kept) saved = idOf(await d.call<unknown>('POST', path, body))
-    await db`update schedules set daemon_id = ${saved}, sent_cron = ${key}, waiting_since = null, wait_error = null where id = ${id}`
+    if (paused)
+      await db`insert into notifications (user_id, server_id, kind, title, body)
+        select s.owner_id, s.id, 'update', ${`${plan.name} is paused on `}::text || s.name, ${paused} from schedules c join servers s on s.id = c.server_id where c.id = ${id} and c.sent_cron not like '%|paused'`
+    await db`update schedules set daemon_id = ${saved}, sent_cron = ${paused ? `${key}|paused` : key}, waiting_since = null, wait_error = null where id = ${id}`
     return { sent: true }
   } catch (e) {
     if (!away(e)) throw e
@@ -139,13 +167,14 @@ export const resendSchedules = (serverId: string, db: Sql = sql) => db`update sc
 
 export async function refreshSchedules(db: Sql = sql, now = new Date()) {
   const rows = await db`
-    select c.id::text, c.cron, c.timezone, c.sent_cron, n.facts from schedules c join servers s on s.id = c.server_id join nodes n on n.id = s.node_id
-    where c.enabled and c.waiting_since is null and c.daemon_id is not null and c.timezone not in ('UTC', 'Etc/UTC') order by c.id limit 20000`
+    select c.id::text, c.cron, c.timezone, c.sent_cron, n.facts, b.makes and s.backup_limit = 0 as paused
+    from schedules c join servers s on s.id = c.server_id join nodes n on n.id = s.node_id cross join lateral (select exists (select 1 from schedule_steps t where t.schedule_id = c.id and t.action = 'backup') as makes) b
+    where c.enabled and c.waiting_since is null and c.daemon_id is not null and (c.timezone not in ('UTC', 'Etc/UTC') or (b.makes and (s.backup_limit = 0) <> coalesce(c.sent_cron like '%|paused', false))) order by c.id limit 20000`
   const stale: string[] = []
   for (const r of rows) {
     const f = featuresOf(r.facts) ?? []
     const want = cronFor(r as Plan, { timezone: f.includes('schedule-timezone'), deleteFiles: true }, now)
-    if (want && want.key !== r.sent_cron) stale.push(r.id)
+    if (want && (r.paused ? `${want.key}|paused` : want.key) !== r.sent_cron) stale.push(r.id)
   }
   if (stale.length) await db`update schedules set waiting_since = now() where id = any(${stale}::bigint[])`
   return stale.length

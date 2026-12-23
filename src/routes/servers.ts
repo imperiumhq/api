@@ -206,11 +206,12 @@ servers.post('/servers', async (c) => {
 
   const limits = {
     databases: staff && b.databases !== undefined ? int(b.databases, 'databases', { min: 0, max: 1000 }) : 0,
-    backups: staff && b.backups !== undefined ? int(b.backups, 'backups', { min: 0, max: 1000 }) : 0,
+    backups: staff && b.backups !== undefined ? int(b.backups, 'backups', { min: 0, max: 1000 }) : nightly ? 1 : 0,
     ports: staff && b.ports !== undefined ? int(b.ports, 'ports', { min: 0, max: 1000 }) : 0,
   }
 
   if (!staff) Object.assign(limits, await ownSlots(u.id))
+  if (nightly && !limits.backups) throw bad('This server has no backups on its plan, so it can not make one every night.', 'backup')
 
   const port = given(b.port) ? int(b.port, 'port', { min: 1, max: 65535 }) : null
   const allocation = given(b.allocation) ? (typeof b.allocation === 'number' ? String(b.allocation) : str(b.allocation, 'allocation')) : null
