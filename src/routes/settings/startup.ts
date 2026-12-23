@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
 import { sql, type Sql } from '../../lib/db'
+import { hideLogin } from '../../lib/hidden'
 import { imageList } from '../../lib/eggs'
 import { bad, body, bool, forbidden, notFound, str } from '../../lib/http'
 import { check } from '../../lib/rules'
@@ -29,13 +30,14 @@ async function info(a: Access) {
 startup.get('/servers/:id/startup', async (c) => {
   const a = await access(c, 'startup.read')
   const s = await info(a)
+  const open = a.permissions.includes('startup.write') || a.permissions.includes('databases.view-password')
   return c.json({
     startup: s.startup,
     templateStartup: s.template_startup,
     image: s.image,
     images: imageList(s.images),
     memoryMiB: Number(s.memory_mib),
-    variables: (await variables(sql, a.server.id)).map(view),
+    variables: (await variables(sql, a.server.id)).map(view).map((v) => (open ? v : { ...v, value: hideLogin(v.value) })),
   })
 })
 

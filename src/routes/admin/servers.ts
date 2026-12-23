@@ -4,6 +4,7 @@ import { sql } from '../../lib/db'
 import { ApiError, bad, body, bool, conflict, int, notFound, str } from '../../lib/http'
 import { fitsPerson } from '../../lib/limits'
 import { imageList } from '../../lib/eggs'
+import { isSecret } from '../../lib/hidden'
 import { lastPlayers, liveOf, snapshots } from '../../lib/live'
 import { nodeCan } from '../../lib/node-features'
 import { LIVE_TIMEOUT_MS, liveOne } from '../../lib/server-view'
@@ -214,8 +215,7 @@ servers.patch('/admin/servers/:id', async (c) => {
   return c.json({ ...serverRow(r), synced })
 })
 
-const secretName = /pass|secret|token|key|licen[cs]e/i
-const sealed = (v: ReturnType<typeof adminView>) => (v.value && (!v.viewable || secretName.test(v.env)) ? { ...v, value: '', hidden: true } : v)
+const sealed = (v: ReturnType<typeof adminView>) => (v.value && (!v.viewable || isSecret(v.env, v.value)) ? { ...v, value: '', hidden: true } : v)
 
 servers.get('/admin/servers/:id/variables', async (c) => {
   const s = await find(c)
