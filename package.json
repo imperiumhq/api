@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@node-saml/node-saml": "^5.2.0",
-    "@simplewebauthn/server": "13",
+    "@simplewebauthn/server": "14",
     "hono": "^4.13.27",
     "jose": "^6.3.1",
     "nodemailer": "^10.6.10"
