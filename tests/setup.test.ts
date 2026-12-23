@@ -46,7 +46,7 @@ describe('setup code', () => {
     expect(r.status).toBe(201)
     expect(r.data.user).toMatchObject({ username: 'boss', email: 'boss@example.com', admin: true, emailVerified: true })
     const cookie = r.headers.get('set-cookie')!.split(';')[0]!
-    expect((await api('GET', '/admin/setup', { cookie })).data.start).toBe(true)
+    expect((await api('GET', '/admin/setup', { cookie, headers: { 'x-forwarded-for': '192.0.2.1' } })).data.start).toBe(true)
     const [log] = await sql`select action, target, after from audit_log where action = 'users.first_admin'`
     expect(log.target).toBe('boss')
     expect(JSON.stringify(log.after)).not.toContain(code)

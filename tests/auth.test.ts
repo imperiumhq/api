@@ -82,7 +82,7 @@ describe('login', () => {
       expect(line).toContain('SameSite=Lax')
       expect(line).toContain('Path=/')
       expect(line).not.toContain('Secure')
-      const me = await api('GET', '/me', { cookie: line.split(';')[0] })
+      const me = await api('GET', '/me', { cookie: line.split(';')[0], headers: { 'x-forwarded-for': '203.0.113.9' } })
       expect(me.status).toBe(200)
       expect(me.data.id).toBe(u.id)
     }
