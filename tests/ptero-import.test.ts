@@ -473,7 +473,7 @@ describe('moving a machine', () => {
     expect(fingerprintOf(n.tls_cert)).toBe(fingerprintOf(cert))
     expect(n.api_url).toBe('https://node1.example.com:8090')
     const moving = await call(m.token, 'report', { state: 'moving', servers: {} }).send()
-    expect([moving.status, moving.signed]).toEqual([200, true])
+    expect([moving.status, moving.signed]).toEqual([401, true])
   })
 
   test('takes a signed call once, unchanged and in time', async () => {
@@ -508,11 +508,12 @@ describe('moving a machine', () => {
     const m = await command()
     const paired = await box(m.token, 'pair', { wingsUuid: NODE, apiUrl: 'http://node1.example.com:8090', version: '1.0.0', cpuThreads: 8 })
     expect(paired.data.nodeUuid).toBe(NODE)
+    const key = `${NODE}.${paired.data.token}`
     reply('GET /api/system', { version: '1.0.0' })
     expect((await box(m.token, 'reach')).data).toEqual({ reached: true, why: null })
-    await box(m.token, 'report', { state: 'moving', servers: { [SERVER]: { state: 'moving' } } })
+    await box(key, 'report', { state: 'moving', servers: { [SERVER]: { state: 'moving' } } })
     expect((await sql`select waiting_since from schedules`)[0].waiting_since).toBeNull()
-    await box(m.token, 'report', { state: 'partly', servers: { [SERVER]: { state: 'imperium' }, [OTHER]: { state: 'failed', note: 'busy' } } })
+    await box(key, 'report', { state: 'partly', servers: { [SERVER]: { state: 'imperium' }, [OTHER]: { state: 'failed', note: 'busy' } } })
     expect((await sql`select waiting_since from schedules`)[0].waiting_since).not.toBeNull()
     const view = (await api('GET', '/admin/import', { cookie: m.cookie })).data
     expect(view.open.machines[0].servers.map((s: any) => [s.name, s.state]).sort()).toEqual([['Creative', 'failed'], ['Survival', 'imperium']])
@@ -548,7 +549,7 @@ describe('the command of a machine', () => {
     const token = await fresh()
     const first = await pair(token)
     expect(first.status).toBe(201)
-    return { ...r, node: n.id as string, token, fresh }
+    return { ...r, node: n.id as string, token, fresh, key: `${NODE}.${first.data.token}` }
   }
   const pair = (token: string, host = 'node1.example.com') => box(token, 'pair', { wingsUuid: NODE, apiUrl: `http://${host}:8090`, version: '1.0.0' })
   const address = async (id: string) => (await sql`select api_url from nodes where id = ${id}`)[0].api_url
@@ -568,11 +569,39 @@ describe('the command of a machine', () => {
     expect((await pair(await m.fresh())).status).toBe(201)
   })
 
+  test('says nothing for a machine that is connected', async () => {
+    const m = await paired()
+    expect((await box(m.key, 'report', { state: 'partly', servers: { [SERVER]: { state: 'imperium' }, [OTHER]: { state: 'failed', note: 'busy' } } })).status).toBe(200)
+    await sql`update nodes set paired_at = now() - interval '5 hours' where id = ${m.node}`
+    const before = (await sql`select state, servers, message from ptero_takeovers`)[0]
+    for (const state of ['checked', 'moving', 'partly', 'done', 'failed', 'rolling_back', 'rolled_back']) {
+      expect((await box(m.token, 'report', { state, servers: { [SERVER]: { state: 'wings' }, [OTHER]: { state: 'wings' } } })).status).toBe(401)
+      expect((await pair(m.token, 'other.example.com')).status).toBe(409)
+    }
+    expect((await sql`select state, servers, message from ptero_takeovers`)[0]).toEqual(before)
+    expect(await address(m.node)).toBe('http://node1.example.com:8090')
+  })
+
+  test('goes on after a failure with a new command, and goes back and starts again', async () => {
+    const m = await paired()
+    expect((await box(m.key, 'report', { state: 'failed', message: 'port closed' })).status).toBe(200)
+    const next = await m.fresh()
+    expect((await box(next, 'plan', { wingsUuid: NODE })).status).toBe(200)
+    reply('GET /api/system', { version: '1.0.0' })
+    expect((await box(next, 'reach')).data.reached).toBe(true)
+    expect((await box(m.key, 'report', { state: 'partly', servers: { [SERVER]: { state: 'imperium' } } })).status).toBe(200)
+    for (const state of ['rolling_back', 'rolled_back']) expect((await box(m.key, 'report', { state })).status).toBe(200)
+    expect(await address(m.node)).toBeNull()
+    expect((await box(m.key, 'report', { state: 'moving' })).status).toBe(401)
+    expect((await box(next, 'report', { state: 'rolled_back' })).status).toBe(200)
+    expect((await pair(await m.fresh())).status).toBe(201)
+  })
+
   test('ends when the machine is done, and never disconnects it', async () => {
     const m = await paired()
     expect((await box(m.token, 'report', { state: 'rolled_back' })).status).toBe(401)
     expect((await box(m.token, 'report', { state: 'rolling_back' })).status).toBe(401)
-    expect((await box(m.token, 'report', { state: 'done', servers: { [SERVER]: { state: 'imperium' } } })).status).toBe(200)
+    expect((await box(m.key, 'report', { state: 'done', servers: { [SERVER]: { state: 'imperium' } } })).status).toBe(200)
     for (const path of ['plan', 'pair', 'reach', 'report']) expect((await box(m.token, path, { wingsUuid: NODE, apiUrl: 'http://x.example.com', state: 'rolled_back' })).status).toBe(401)
     expect(await address(m.node)).toBe('http://node1.example.com:8090')
   })

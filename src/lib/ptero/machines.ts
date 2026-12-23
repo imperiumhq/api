@@ -190,10 +190,6 @@ export async function reached(t: Takeover) {
 export async function report(t: Takeover, b: Record<string, unknown>) {
   const state = b.state as TakeoverState
   if (!states.includes(state)) throw bad('state is not known.', 'state')
-  if (!t.own && (state === 'rolling_back' || state === 'rolled_back')) {
-    const [n] = await sql`select 1 from nodes where id = ${t.node_id} and token_enc is not null`
-    if (n) throw new ApiError(401, 'takeover_token', 'Only the machine itself can say that it goes back to Wings.')
-  }
   const given = b.servers && typeof b.servers === 'object' && !Array.isArray(b.servers) ? (b.servers as Record<string, unknown>) : {}
   const servers: Record<string, { state: string; note: string | null }> = { ...(t.servers as Record<string, { state: string; note: string | null }>) }
   for (const [uuid, v] of Object.entries(given).slice(0, 5000)) {
@@ -202,6 +198,10 @@ export async function report(t: Takeover, b: Record<string, unknown>) {
   }
   const message = typeof b.message === 'string' ? b.message.slice(0, 1000) : null
   await sql.begin(async (tx) => {
+    if (!t.own) {
+      const [n] = await tx`select token_enc is not null as linked from nodes where id = ${t.node_id} for update`
+      if (n?.linked) throw new ApiError(401, 'takeover_token', 'This machine is connected, so it has to report with its own key.')
+    }
     if (state === 'rolled_back') {
       await tx`update nodes set token_enc = null, api_url = null, tls_cert = null, encrypted_at = null, tls_seen_at = null, tls_offered = null, tls_offered_at = null, plain_allowed = false, key_fixed = false, paired_at = null, token_next_enc = null, key_changed_at = null, last_seen_at = null where id = ${t.node_id}`
       await tx`update schedules set daemon_id = null, sent_cron = null, waiting_since = null, wait_error = null where server_id in (select id from servers where node_id = ${t.node_id})`
