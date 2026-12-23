@@ -117,9 +117,13 @@ export async function sendSchedule(id: string, daemonId: string | null, plan: Pl
       }
     }
     if (!kept) saved = idOf(await d.call<unknown>('POST', path, body))
-    if (paused)
+    if (paused) {
+      const title = `${plan.name} is paused on `
       await db`insert into notifications (user_id, server_id, kind, title, body)
-        select s.owner_id, s.id, 'update', ${`${plan.name} is paused on `}::text || s.name, ${paused} from schedules c join servers s on s.id = c.server_id where c.id = ${id} and c.sent_cron not like '%|paused'`
+        select s.owner_id, s.id, 'update', ${title}::text || s.name, ${paused} from schedules c join servers s on s.id = c.server_id
+        where c.id = ${id} and coalesce(c.sent_cron, '') not like '%|paused'
+          and (c.sent_cron is not null or c.daemon_id is not null or not exists (select 1 from notifications n where n.server_id = s.id and n.user_id = s.owner_id and n.body = ${paused}))`
+    }
     await db`update schedules set daemon_id = ${saved}, sent_cron = ${paused ? `${key}|paused` : key}, waiting_since = null, wait_error = null where id = ${id}`
     return { sent: true }
   } catch (e) {

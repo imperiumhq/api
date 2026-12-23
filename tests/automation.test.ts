@@ -418,6 +418,11 @@ describe('schedules that make backups', () => {
     const old = async () => (await w.list()).find((s: any) => s.id === id)
     expect(await old()).toMatchObject({ enabled: true, nextRunAt: null, paused: expect.stringContaining('at most every 15 minutes') })
     expect((await sql`select title, body from notifications`)[0]).toMatchObject({ title: 'Old is paused on Survival SMP', body: expect.stringContaining('at most every 15 minutes') })
+    await sql`delete from notifications`
+    await sql`update schedules set sent_cron = null where id = ${id}`
+    expect(await refreshSchedules()).toBe(1)
+    await deliverSchedules(w.node)
+    expect(await sql`select title from notifications`).toHaveLength(1)
     expect(await refreshSchedules()).toBe(0)
     expect((await w.put(id, { ...backup(), name: 'Old too', cron: '*/5 * * * *' })).status).toBe(200)
     expect((await w.put(id, { ...backup(), cron: '*/30 * * * *' })).data.paused).toBeNull()
