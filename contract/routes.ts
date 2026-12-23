@@ -299,6 +299,7 @@ export const plugins = [
   r('PATCH', '/plugins/:id/*', 'self'),
   r('DELETE', '/plugins/:id/*', 'self'),
   r('POST', '/admin/plugins', 'admin'),
+  r('POST', '/admin/plugins/confirm', 'admin'),
   r('POST', '/admin/plugins/:id/enable', 'admin'),
   r('POST', '/admin/plugins/:id/disable', 'admin'),
   r('PUT', '/admin/plugins/:id/trust', 'admin'),

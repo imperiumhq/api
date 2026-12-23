@@ -10,8 +10,10 @@ import { runDueJobs } from '../src/plugins/supervisor'
 import { api, calls, reply, signIn, user, world } from './helpers'
 import { fakeNetwork, manifest, outbound, pkg, raw, sandboxed, SERVER_JS, upload } from './plugin-kit'
 
+const PASSWORD = 'correct horse'
+
 async function boss() {
-  const u = await user({ username: 'boss', admin: true })
+  const u = await user({ username: 'boss', admin: true, password: PASSWORD })
   return { ...u, cookie: await signIn(u.id) }
 }
 
@@ -81,7 +83,7 @@ describe('install and lifecycle', () => {
     const off = await api('POST', '/admin/plugins/acme.notes/disable', { cookie: a.cookie })
     expect(off.data).toMatchObject({ enabled: false })
     expect(off.data.runtime.state).toBe('stopped')
-    const t = await api('PUT', '/admin/plugins/acme.notes/trust', { cookie: a.cookie, body: { trusted: true } })
+    const t = await api('PUT', '/admin/plugins/acme.notes/trust', { cookie: a.cookie, body: { trusted: true, password: PASSWORD } })
     expect(t.data.trusted).toBe(true)
     expect((await api('PUT', '/admin/plugins/acme.notes/trust', { cookie: a.cookie, body: { trusted: 'yes' } })).status).toBe(422)
     const [schema] = await sql`select 1 from pg_namespace where nspname = 'plugin_acme_notes'`

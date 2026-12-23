@@ -11,6 +11,7 @@ import { LIMITS } from '../../plugins/sdk/zip'
 import { removePackage } from '../../plugins/store'
 import { network, restart, runtimeState, stop } from '../../plugins/supervisor'
 import { audit } from './common'
+import { confirmed, confirmOptions } from './confirm'
 
 export const plugins = new Hono()
 
@@ -155,12 +156,15 @@ plugins.post('/admin/plugins/:id/disable', async (c) => {
   return c.json(await view(row.id))
 })
 
+plugins.post('/admin/plugins/confirm', async (c) => c.json(await confirmOptions(c, 'plugins')))
+
 plugins.put('/admin/plugins/:id/trust', async (c) => {
   fullAdmin(c)
   const row = await pluginOf(c)
   if (row.kind !== 'plugin') throw bad('Themes never run code, so there is nothing to trust.', 'trusted')
   const b = await body(c)
   const trusted = bool(b.trusted, 'trusted')
+  if (trusted) await confirmed(c, b, 'plugins')
   await sql`update plugins set trusted = ${trusted}, updated_at = now() where id = ${row.id}`
   await audit(c, 'plugins.trust', row.id, { trusted: row.trusted }, { trusted })
   if (row.enabled && trusted !== row.trusted) await restart(row.id).catch(() => {})
